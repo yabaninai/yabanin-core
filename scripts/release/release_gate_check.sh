@@ -101,13 +101,16 @@ mandate = (targets or ["yabanin"]) + [
     "delivered-inventory/license-bundle/license-bundle-manifest.json",
     "delivered-inventory/sbom-handoff.json"]
 gateways = {"yabanin", "yabanin-gateway"}
+profiles = []
 if gateways.intersection(mandate) or any(os.path.lexists(os.path.join(release, g)) for g in gateways):
-    for parent in ("packs", "packs/residency"):
+    for parent in ("packs", "packs/residency", "packs/verticals"):
         if os.path.islink(os.path.join(release, parent)):
-            violations.append("linked residency directory: %s" % parent)
-    for name in ("sg_pdpa_mas", "in_dpdp_rbi", "id_pdp", "jp_appi"):
-        rel = "packs/residency/%s.json" % name
-        mandate.append(rel)
+            violations.append("linked gateway pack directory: %s" % parent)
+    profiles = ["packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
+                "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
+                "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json"]
+    mandate.extend(profiles)
+    for rel in ["SHA256SUMS", "SHA256SUMS-FULL", *profiles]:
         path = os.path.join(release, rel)
         if os.path.islink(path) or not os.path.isfile(path):
             violations.append("expected regular file: %s" % rel)
@@ -119,6 +122,14 @@ if violations:
     for v in violations:
         print("  " + v)
     raise SystemExit(1)
+
+if profiles:
+    with open(os.path.join(release, "SHA256SUMS")) as fh:
+        lines = fh.read().splitlines()
+    for rel in profiles:
+        entries = [line[:64] for line in lines if line[64:] in ("  " + rel, " *" + rel)]
+        if entries != [fsha(os.path.join(release, rel))]:
+            violations.append("expected one matching SHA256SUMS entry: %s" % rel)
 
 # ------------------------------------------------------ SHA256SUMS-FULL
 full = {}

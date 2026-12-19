@@ -24,6 +24,10 @@ PACK_PINS = {
     SINGAPORE: "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
 }
 INPUTS = ("LICENSE", "NOTICE", *PACK_PINS)
+VERTICAL_PINS = {
+    "packs/verticals/education_ferpa.json": "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48",
+    "packs/verticals/legal_privilege.json": "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740",
+}
 
 
 class ResidencyBundleTest(unittest.TestCase):
@@ -38,7 +42,7 @@ class ResidencyBundleTest(unittest.TestCase):
 
     def copy_repo(self, name):
         repo = self.workspace / name
-        for relative in (*INPUTS, SCRIPT):
+        for relative in (*INPUTS, *VERTICAL_PINS, SCRIPT):
             target = repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
@@ -70,12 +74,53 @@ class ResidencyBundleTest(unittest.TestCase):
             result = self.stage()
             self.assertEqual(result.returncode, 0, result.stderr)
             files = {str(p.relative_to(release)) for p in release.rglob("*") if p.is_file()}
-            self.assertEqual(files, {"yabanin", *PACK_PINS})
+            self.assertEqual(files, {"yabanin", *PACK_PINS, *VERTICAL_PINS})
             self.assertEqual((release / "yabanin").read_bytes(), b"sentinel")
-            for relative, pin in PACK_PINS.items():
+            for relative, pin in {**PACK_PINS, **VERTICAL_PINS}.items():
                 path = release / relative
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), pin)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_release_checksums_cover_all_staged_profiles(self):
+        self.assertEqual(self.stage().returncode, 0)
+        release = self.output.parent
+        for binary in ("yabanin", "yabanin-gateway"):
+            (release / binary).write_bytes(b"fixture")
+        lines = (ROOT / "scripts/release/release-artifacts.sh").read_text().splitlines()
+        command, = (line for line in lines if line.startswith('(cd "$RELEASE_DIR" && shasum -a 256 yabanin '))
+        subprocess.run(["bash", "-ec", command], cwd=self.workspace, check=True, capture_output=True,
+                       env={"PATH": os.defpath, "RELEASE_DIR": str(release), "LC_ALL": "C"}, timeout=10)
+        records = (release / "SHA256SUMS").read_text().splitlines()
+        for name, pin in {**PACK_PINS, **VERTICAL_PINS}.items():
+            self.assertEqual([line for line in records if line.endswith(name)], [f"{pin}  {name}"])
+
+    def test_verticals_required_only_for_installation(self):
+        for relative in VERTICAL_PINS:
+            source = self.repo / relative
+            original = source.read_bytes()
+            source.write_bytes(original + b" ")
+            self.assertEqual(self.stage().returncode, 1)
+            source.unlink()
+            self.assertEqual(self.stage().returncode, 1)
+            self.assertFalse((self.output.parent / "packs").exists())
+            source.write_bytes(original)
+        shutil.rmtree(self.repo / "packs/verticals")
+        self.assertEqual(self.run_bundle(self.repo, self.output).returncode, 0)
+
+    def test_stage_never_repairs_a_modified_or_incomplete_installation(self):
+        self.assertEqual(self.stage().returncode, 0)
+        first, second = (self.output.parent / path for path in VERTICAL_PINS)
+        second.unlink()
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertFalse(second.exists())
+        second.symlink_to(self.repo / "packs/verticals" / second.name)
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertTrue(second.is_symlink())
+        second.unlink()
+        shutil.copyfile(self.repo / "packs/verticals" / second.name, second)
+        first.write_bytes(b"custom")
+        self.assertEqual(self.stage().returncode, 1)
+        self.assertEqual(first.read_bytes(), b"custom")
 
     def test_stage_preserves_unexpected_destination_files(self):
         self.assertEqual(self.stage().returncode, 0)

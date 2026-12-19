@@ -277,13 +277,15 @@ def fixture_subjects(td, ev, head):
     return images
 
 
-def fixture_residency_packs(root: Path, dist: Path) -> list[str]:
+def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
     for base in (root, dist):
         (base / "packs/residency").mkdir(parents=True)
+        (base / "packs/verticals").mkdir()
     sums = []
-    for name in ("sg_pdpa_mas.json", "in_dpdp_rbi.json", "id_pdp.json", "jp_appi.json"):
-        rel = f"packs/residency/{name}"
-        data = (json.dumps({"fixture": name}) + "\n").encode()
+    for rel in ("packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
+                "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
+                "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json"):
+        data = (json.dumps({"fixture": Path(rel).name}) + "\n").encode()
         (root / rel).write_bytes(data)
         (dist / rel).write_bytes(data)
         sums.append(f"{hashlib.sha256(data).hexdigest()}  {rel}")
@@ -300,7 +302,7 @@ def fixture_distribution(td: Path) -> tuple[dict, str]:
         bin_shas[name] = hashlib.sha256(data).hexdigest()
         (dr / (name + ".buildinfo")).write_text("go toolchain fixture\n")
         sums.append(bin_shas[name] + "  " + name)
-    sums.extend(fixture_residency_packs(td, dr))
+    sums.extend(fixture_gateway_packs(td, dr))
     (dr / "SHA256SUMS").write_text("\n".join(sums) + "\n")
     (dr / "THIRD-PARTY-NOTICES.md").write_text(DRAFT)
     (dr / "NOTICE").write_text(NOTICE)
@@ -610,6 +612,22 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(run_verify(*build_fixture(Path(td))), [])
 
+    def test_vertical_pack_bindings(self):
+        for name in ("education_ferpa", "legal_privilege"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                dist = root / "dist/release"
+                lines = fixture_gateway_packs(root, dist)
+                rel = f"packs/verticals/{name}.json"
+                self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
+                rest = [line for line in lines if not line.endswith(rel)]
+                self.assertIn(rel, re_ev._gateway_pack_failures(root, dist, rest)[0])
+                substituted = b"{}"
+                (dist / rel).write_bytes(substituted)
+                rest.append(f"{hashlib.sha256(substituted).hexdigest()}  {rel}")
+                self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
+                                 [f"distribution: {rel}: release copy differs from source"])
+
     def test_residency_pack_checksum_entry_required(self):
         rel = "packs/residency/sg_pdpa_mas.json"
 
@@ -676,6 +694,8 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             ("packs/residency", "packs/residency is not a non-symlink directory"),
             ("dist/release/packs", "dist/release/packs is not a non-symlink directory"),
             ("dist/release/packs/residency", "dist/release/packs/residency is not a non-symlink directory"),
+            ("packs/verticals", "packs/verticals is not a non-symlink directory"),
+            ("dist/release/packs/verticals", "dist/release/packs/verticals is not a non-symlink directory"),
             ("dist", "dist/release must not traverse symlink directories"),
             ("dist/release", "dist/release must not traverse symlink directories"),
             ("dist/release/SHA256SUMS", "dist/release/SHA256SUMS must not be a symlink"),

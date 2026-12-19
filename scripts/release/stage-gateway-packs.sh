@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+
+: "${1:?missing image payload directory}" "${SOURCE_DATE_EPOCH:?missing image epoch}"
+if [ -L "$1" ] || [ -L packs ] || [ -L packs/residency ] || [ -L packs/verticals ]; then
+    echo "Expected local gateway pack directories" >&2
+    exit 1
+fi
+packs=$1/packs
+mkdir "$packs"
+mkdir "$packs/residency" "$packs/verticals"
+chmod 0755 "$packs" "$packs/residency" "$packs/verticals"
+
+for name in residency/sg_pdpa_mas.json residency/in_dpdp_rbi.json residency/id_pdp.json residency/jp_appi.json \
+            verticals/education_ferpa.json verticals/legal_privilege.json; do
+    src=packs/$name
+    if [ ! -f "$src" ] || [ -L "$src" ]; then
+        echo "Expected regular gateway pack file: $src" >&2
+        exit 1
+    fi
+    cp "$src" "$packs/$name"
+    chmod 0644 "$packs/$name"
+done
+
+cd "$packs"
+sha256sum -c - <<'PINS'
+cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b  residency/sg_pdpa_mas.json
+ce7baa2d358fae96f9f4da3aca0c991382d50fbdafe152697a0daf21e71b3076  residency/in_dpdp_rbi.json
+f120fc23fddc4605b005c070431f23f43cb6962333a550f683db24a0bbf363ac  residency/id_pdp.json
+4fff0116294dbf2715857de8992f60249673c2b37e012be7597f958f6d1b0b5e  residency/jp_appi.json
+8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48  verticals/education_ferpa.json
+0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740  verticals/legal_privilege.json
+PINS
+touch -h -d "@${SOURCE_DATE_EPOCH}" . residency residency/*.json verticals verticals/*.json

@@ -46,7 +46,7 @@ profile.out
 artifacts/
 **/__pycache__
 
-# Only the public residency policies belong in the build context.
+# Keep operator packs out of gateway builds.
 packs/*
 !packs/residency
 packs/residency/*
@@ -54,3 +54,7 @@ packs/residency/*
 !packs/residency/in_dpdp_rbi.json
 !packs/residency/id_pdp.json
 !packs/residency/jp_appi.json
+!packs/verticals
+packs/verticals/*
+!packs/verticals/education_ferpa.json
+!packs/verticals/legal_privilege.json

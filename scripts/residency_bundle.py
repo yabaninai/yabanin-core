@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build the offline archive or stage its pinned policies beside a binary."""
+"""Build the residency archive or stage all pinned gateway policies beside a binary."""
 
 import argparse
 from contextlib import ExitStack
@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 
 
-INPUTS = (
+RESIDENCY_INPUTS = (
     ("LICENSE", None),
     ("NOTICE", None),
     (
@@ -30,6 +30,16 @@ INPUTS = (
     (
         "packs/residency/sg_pdpa_mas.json",
         "cdb73e1f7d9999bb2777abbc4e28ffc4fa66364186ea052e26d411f2eaf0d59b",
+    ),
+)
+VERTICAL_INPUTS = (
+    (
+        "packs/verticals/education_ferpa.json",
+        "8aa47876b61bffd10e31214faa10fbbef98016b2e6ea0128e54f2e5afc9d2f48",
+    ),
+    (
+        "packs/verticals/legal_privilege.json",
+        "0ca3916915c08b205fc76e3af78a2e02b77865bf2ce5de16dde8dc62a3084740",
     ),
 )
 MAX_BYTES = 65536
@@ -56,12 +66,12 @@ def read_input(root_fd, name):
     return data
 
 
-def bundle_members(root):
+def bundle_members(root, inputs):
     members = []
     sums = []
     root_fd = os.open(root, DIRECTORY_FLAGS)
     try:
-        for name, pin in INPUTS:
+        for name, pin in inputs:
             data = read_input(root_fd, name)
             digest = hashlib.sha256(data).hexdigest()
             if pin is not None and digest != pin:
@@ -87,6 +97,8 @@ def write_bundle(output, members):
 
 
 def stage_release(output, members):
+    if output.is_symlink():
+        raise ValueError("expected a local release directory")
     packs = output / "packs"
     profiles = {path: data for path, data in members if path.startswith("packs/")}
     if os.path.lexists(packs):
@@ -95,13 +107,15 @@ def stage_release(output, members):
 
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         staged = Path(scratch) / "packs"
-        directory = staged / "residency"
-        directory.mkdir(parents=True)
+        staged.mkdir()
+        for folder in ("residency", "verticals"):
+            directory = staged / folder
+            directory.mkdir()
+            directory.chmod(0o755)
         for path, data in profiles.items():
             target = Path(scratch) / path
             target.write_bytes(data)
             target.chmod(0o644)
-        directory.chmod(0o755)
         staged.chmod(0o755)
         staged.rename(packs)
 
@@ -116,9 +130,9 @@ def verify_staged(output, profiles):
     finally:
         os.close(root_fd)
     parent = output / "packs"
-    directory = parent / "residency"
     expected = {output / path for path in profiles}
-    if set(parent.iterdir()) != {directory} or set(directory.iterdir()) != expected:
+    directories = {path.parent for path in expected}
+    if set(parent.iterdir()) != directories or {p for d in directories for p in d.iterdir()} != expected:
         raise ValueError("unexpected entries in release packs, use an empty release directory")
 
 
@@ -129,11 +143,10 @@ def main():
     args = parser.parse_args()
     try:
         root = Path(__file__).resolve().parent.parent
-        members = bundle_members(root)
         if args.stage:
-            stage_release(args.output, members)
+            stage_release(args.output, bundle_members(root, RESIDENCY_INPUTS + VERTICAL_INPUTS))
         else:
-            write_bundle(args.output, members)
+            write_bundle(args.output, bundle_members(root, RESIDENCY_INPUTS))
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 
