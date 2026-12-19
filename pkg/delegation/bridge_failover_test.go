@@ -14,18 +14,58 @@ import (
 	"time"
 )
 
+func TestBridgeExecutor_TruncatedSummary(t *testing.T) {
+	root := t.TempDir()
+	bridgeURL := startFailureBridge(t, root, "truncate-summary")
+	b := NewBridgeExecutor("codex", bridgeURL)
+	out, err := b.Run(t.Context(), Request{Task: "truncate-summary", Mode: ModeImplement, Workspace: root})
+	assertBridgeSummary(t, out, err, strings.Repeat("a", 3999)+"\uFFFD")
+}
+
+func TestBridgeExecutor_UnguardedReplyMembers(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"legacy-summary-case", `{"status":"ok","Summary":"done"}`, "done"},
+		{"duplicate-summary", `{"status":"ok","summary":"first","summary":"last"}`, "last"},
+		{"nested-guards", `{"status":"ok","summary":"done","extra":{"wrote":null,"wrote":"unknown","Write_State":null}}`, "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tc.reply)
+			}))
+			defer server.Close()
+			b := NewBridgeExecutor("codex", server.URL)
+			out, err := b.Run(t.Context(), Request{Task: "summarize", Mode: ModeAnalyze})
+			assertBridgeSummary(t, out, err, tc.want)
+		})
+	}
+}
+
+func assertBridgeSummary(t *testing.T, out Result, err error, want string) {
+	t.Helper()
+	if err != nil || out.Status != "ok" {
+		t.Fatalf("expected a successful bridge result, got status %q (%v)", out.Status, err)
+	}
+	if out.Summary != want {
+		t.Fatalf("summary mismatch: got %d bytes, want %d bytes", len(out.Summary), len(want))
+	}
+}
+
 func TestBridgeExecutor_ImplementFailoverRequiresNotStarted(t *testing.T) {
 	for _, tc := range []struct{ name, wantErr, reply string }{
 		{"nonzero", "provider_not_authorized", ""},
 		{"lost-response", "bridge_unavailable", ""},
 		{"unreadable-response", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":"not a boolean"}`},
 		{"oversized-response", "bridge response exceeds body limit", `{"status":"error","write_state":"not_started"}` + strings.Repeat(" ", 1<<20) + "trailing garbage"},
+		{"duplicate-status", "invalid JSON", `{"status":"ok","status":"error","write_state":"not_started"}`},
 		{"duplicate-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":true,"wrote":false}`},
+		{"escaped-duplicate-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":true,"\u0077rote":false}`},
 		{"duplicate-write-state", "invalid JSON", `{"status":"error","write_state":"unknown","write_state":"not_started"}`},
 		{"duplicate-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":["written-before-failure"],"changed_files":[]}`},
+		{"case-variant-status", "invalid JSON", `{"Status":"error","write_state":"not_started"}`},
 		{"case-variant-write-state", "invalid JSON", `{"status":"error","Write_State":"not_started"}`},
 		{"case-variant-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","WROTE":true,"wrote":false}`},
 		{"case-variant-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","Changed_Files":["written-before-failure"]}`},
+		{"null-status", "invalid JSON", `{"status":null,"write_state":"not_started"}`},
 		{"null-wrote", "invalid JSON", `{"status":"error","write_state":"not_started","wrote":null}`},
 		{"null-write-state", "invalid JSON", `{"status":"error","write_state":null}`},
 		{"null-changed-files", "invalid JSON", `{"status":"error","write_state":"not_started","changed_files":null}`},

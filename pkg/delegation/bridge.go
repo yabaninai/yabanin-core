@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -116,7 +114,7 @@ func decodeBridgeResult(resp *http.Response) (Result, error) {
 		return Result{Status: "error"}, fmt.Errorf("bridge response exceeds body limit")
 	}
 	var out Result
-	if !unmarshalBridgeReply(body, &out) {
+	if !validBridgeReplyGuards(body) || json.Unmarshal(body, &out) != nil {
 		return Result{Status: "error"}, fmt.Errorf("bridge returned invalid JSON")
 	}
 	// Any non-2xx status is explicit — the error result carries the
@@ -134,39 +132,68 @@ func decodeBridgeResult(resp *http.Response) (Result, error) {
 	return out, nil
 }
 
-func unmarshalBridgeReply(body []byte, out *Result) bool {
-	// JSON v2 rejects duplicates. Inspect raw members because typed decoding
-	// accepts nulls and would ignore case variants as unknown fields.
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(body, &members); err != nil || members == nil {
-		return false
+// Scan only top-level failover fields so other data keeps json.Unmarshal's
+// legacy behavior, including summaries cut mid-surrogate by the sidecar.
+func validBridgeReplyGuards(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return true // The result decoder handles non-object input.
 	}
-	for name, value := range members {
-		if !validBridgeReplyMember(name, value) {
+	seen := make(map[string]bool, 4)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
 			return false
 		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false
+		}
+		name := key.(string)
+		guard := bridgeReplyGuard(name)
+		if guard == "" {
+			continue
+		}
+		if name != guard || seen[guard] || !validBridgeGuardType(guard, value) {
+			return false
+		}
+		seen[guard] = true
 	}
-	return jsonv2.Unmarshal(body, out) == nil
+	return true
 }
 
-func validBridgeReplyMember(name string, value jsontext.Value) bool {
+func bridgeReplyGuard(name string) string {
 	switch {
 	case strings.EqualFold(name, "status"):
-		return name == "status" && value.Kind() == '"'
+		return "status"
 	case strings.EqualFold(name, "write_state"):
-		return name == "write_state" && value.Kind() == '"'
+		return "write_state"
 	case strings.EqualFold(name, "wrote"):
-		return name == "wrote" && (value.Kind() == 't' || value.Kind() == 'f')
+		return "wrote"
 	case strings.EqualFold(name, "changed_files"):
-		return name == "changed_files" && validBridgeChangedFiles(value)
+		return "changed_files"
 	default:
-		return true
+		return ""
 	}
 }
 
-func validBridgeChangedFiles(value jsontext.Value) bool {
+func validBridgeGuardType(guard string, value json.RawMessage) bool {
+	// Decode has already checked the JSON tokens; the first byte gives the type.
+	switch guard {
+	case "status", "write_state":
+		return value[0] == '"'
+	case "wrote":
+		return value[0] == 't' || value[0] == 'f'
+	case "changed_files":
+		return validBridgeChangedFiles(value)
+	default:
+		return false
+	}
+}
+
+func validBridgeChangedFiles(value json.RawMessage) bool {
 	var paths []*string
-	if err := jsonv2.Unmarshal(value, &paths); err != nil || paths == nil {
+	if err := json.Unmarshal(value, &paths); err != nil || paths == nil {
 		return false
 	}
 	for _, path := range paths {

@@ -8,6 +8,10 @@ const agent = join(root, "local-agent.cjs");
 await writeFile(agent, `#!${process.execPath}
 const { writeFileSync } = require("node:fs");
 const task = process.argv.at(-1);
+if (task === "truncate-summary") {
+  process.stdout.write(JSON.stringify({ result: "a".repeat(3999) + "😀" }));
+  return;
+}
 if (task === "fallback") {
   writeFileSync("fallback-wrote", "second executor wrote\\n");
   process.exit(0);
