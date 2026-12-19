@@ -64,7 +64,8 @@ residency assets.
 
 `make release-artifacts` includes the four files in the same `SHA256SUMS` as the
 standalone binaries. Verify the release before installation. Copy the complete
-`packs/residency` directory next to `yabanin` or `yabanin-gateway` and keep the
+[vertical profiles](vertical-profiles.md) in `packs/verticals` and the
+`packs/residency` directory next to `yabanin` or `yabanin-gateway`. Keep the
 files together when rolling back. Use an empty release directory when the shipped
 profiles change. Rebuilding leaves customized or unexpected files untouched
 and stops if the existing inventory differs.
@@ -73,8 +74,12 @@ Gateway images already include the four files. To use a different
 directory for the shipped files, set `YABANIN_RESIDENCY_ASSETS` to an absolute
 path to the directory containing all four JSON files. An empty value is invalid.
 The gateway never searches the working directory or the source checkout.
-For development with `go run`, set `YABANIN_RESIDENCY_ASSETS="$PWD/packs/residency"`
-from the repository root.
+For development with `go run`, set both paths from the repository root.
+
+```bash
+export YABANIN_RESIDENCY_ASSETS="$PWD/packs/residency"
+export YABANIN_VERTICAL_ASSETS="$PWD/packs/verticals"
+```
 
 ### Override selected packs
 

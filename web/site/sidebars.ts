@@ -52,6 +52,7 @@ const sidebars: SidebarsConfig = {
       collapsed: false,
       items: [
         'residency-packs',
+        'vertical-profiles',
         'sovereign-models',
         'multi-region',
         'onprem/install-guide',
