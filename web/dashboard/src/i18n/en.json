@@ -2581,8 +2581,6 @@
     "userAbout": "One row per (server, agent key): the credential that agent actually uses. Statuses follow the gateway lifecycle.",
     "userEmpty": "No agent credentials stored yet.",
     "userCaption": "Per-user MCP credentials (masked).",
-    "userUnavailable": "Per-user credential rows are not available in this backend build.",
-    "userUnavailableDetails": "The admin list endpoint (GET …/mcp/user-credentials) is not mounted yet; the server credentials and grants above stay fully functional.",
     "submitValues": "Submit values",
     "beginOauth": "Begin OAuth",
     "reauth": "Re-auth",

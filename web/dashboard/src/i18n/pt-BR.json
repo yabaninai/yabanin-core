@@ -2572,8 +2572,6 @@
     "userAbout": "Uma linha por (servidor, chave de agente): a credencial que aquele agente realmente usa. Os status seguem o ciclo de vida do gateway.",
     "userEmpty": "Ainda não há credenciais de agente salvas.",
     "userCaption": "Credenciais MCP por usuário (mascaradas).",
-    "userUnavailable": "As credenciais por usuário não estão disponíveis nesta versão do backend.",
-    "userUnavailableDetails": "O endpoint de listagem (GET …/mcp/user-credentials) ainda não está montado; as credenciais de servidor e as concessões continuam funcionando.",
     "submitValues": "Enviar valores",
     "beginOauth": "Iniciar OAuth",
     "reauth": "Reautenticar",

@@ -2552,8 +2552,6 @@
     "userAbout": "（サーバー、エージェントキー）ごとに 1 行：そのエージェントが実際に使う認証情報。状態はゲートウェイのライフサイクルに従います。",
     "userEmpty": "保存済みのエージェント認証情報はありません。",
     "userCaption": "ユーザーごとの MCP 認証情報（マスク済み）。",
-    "userUnavailable": "このバックエンドビルドではユーザーごとの認証情報行を利用できません。",
-    "userUnavailableDetails": "管理用一覧エンドポイント（GET …/mcp/user-credentials）が未実装です。上のサーバー認証情報と許可はそのまま利用できます。",
     "submitValues": "値を送信",
     "beginOauth": "OAuth を開始",
     "reauth": "再認証",

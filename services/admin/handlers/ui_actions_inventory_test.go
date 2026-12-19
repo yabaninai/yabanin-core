@@ -985,10 +985,7 @@ var uiActionBaselines = struct {
 	// surfaces are skipped there); the route stays enforced by the gateway
 	// 41-route golden, which the tier check consults.
 	gatewayInfra map[string]string
-	// unserved: the UI renders an explicit unavailable state for an admin
-	// surface that is deliberately NOT served yet (MC-4 contract hole; the
-	// store method exists, the route does not). If one of these starts
-	// resolving anywhere, the hole is closed and the entry must be removed.
+	// unserved: deliberately unmounted UI targets must carry a reason.
 	unserved map[string]string
 }{
 	goldenOnly: map[string]string{}, // #nosec G101 -- URL-path inventory keys, not credentials
@@ -996,10 +993,7 @@ var uiActionBaselines = struct {
 		"POST /api/mcp/auth/{}/begin":  "gateway agent-principal OAuth begin; /api/mcp/* excluded from the public REST spec by design",
 		"POST /api/mcp/credentials/{}": "gateway agent-principal headers credential; /api/mcp/* excluded from the public REST spec by design",
 	},
-	unserved: map[string]string{ // #nosec G101 -- URL-path inventory keys, not credentials
-		"GET /api/organizations/{}/mcp/user-credentials":          "MC-4 contract hole: admin surface not served; UI renders the explicit unavailable state on 404",
-		"DELETE /api/organizations/{}/mcp/user-credentials/{}/{}": "MC-4 contract hole: proposed admin surface, route deliberately not registered",
-	},
+	unserved: map[string]string{},
 }
 
 // classifyUIAction resolves one action against the four surfaces and

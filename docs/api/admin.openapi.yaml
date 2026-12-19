@@ -40,11 +40,34 @@ servers:
   - url: http://localhost:9091
 
 components:
+  securitySchemes:
+    AdminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: yabanin_admin_session
   schemas:
     Error:
       type: object
       properties:
         error: {type: string}
+    MCPUserCredential:
+      type: object
+      additionalProperties: false
+      required: [id, org_id, server_id, server_name, agent_key_id, kind, secret_last4, has_secret, status, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        org_id: {type: string, format: uuid}
+        server_id: {type: string, format: uuid}
+        server_name: {type: string}
+        agent_key_id: {type: string, format: uuid}
+        kind: {type: string, enum: [headers, oauth]}
+        secret_last4: {type: string}
+        has_secret: {type: boolean}
+        status: {type: string, enum: [pending, active, orphaned, needs_reauth, needs_update]}
+        version: {type: integer, format: int64}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: Omitted if the credential does not expire}
+        updated_at: {type: string, format: date-time}
     SignedGuardPackCoverage:
       type: object
       additionalProperties: false
@@ -2068,6 +2091,58 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: name, in: path, required: true, schema: { type: string } }
       responses: { "200": { description: Credential deleted } }
+
+  /api/organizations/{id}/mcp/user-credentials:
+    get:
+      summary: List masked per-user MCP credentials for an organization
+      description: Returns all credential rows for the organization in the path, including orphaned rows. Returns an empty array if there are no rows. Credential values and ciphertext are never returned.
+      operationId: listMCPUserCredentials
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: Masked credential rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MCPUserCredential'}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator required}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
+  /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}:
+    delete:
+      summary: Revoke a per-user MCP credential
+      description: The organization is taken from the path. Deletion and the operator's audit journal entry commit together. A repeat request for the deleted row returns 404.
+      operationId: deleteMCPUserCredential
+      x-permission: root
+      security: [{AdminSessionCookie: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: server, in: path, required: true, schema: {type: string}}
+        - {name: agent_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}, description: Must match the yabanin_csrf_token cookie}
+        - {name: X-Audit-Reason, in: header, schema: {type: string, maxLength: 512}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation]
+              properties:
+                confirmation: {type: string, description: Exact server/agent_id pair from the path}
+      responses:
+        "204": {description: Credential deleted}
+        "400": {description: Invalid organization UUID or missing or incorrect confirmation}
+        "401": {description: Admin session missing or invalid}
+        "403": {description: Root operator or valid CSRF token required}
+        "404": {description: MCP server or credential not found}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
 
   # ── Root-only: tool policies ──────────────────────────────────────────
   /api/tool-policies:

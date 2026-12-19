@@ -2552,8 +2552,6 @@
     "userAbout": "Satu baris per (server, kunci agen): kredensial yang benar-benar dipakai agen itu. Status mengikuti siklus hidup gateway.",
     "userEmpty": "Belum ada kredensial agen tersimpan.",
     "userCaption": "Kredensial MCP per pengguna (tersamarkan).",
-    "userUnavailable": "Baris kredensial per pengguna tidak tersedia pada build backend ini.",
-    "userUnavailableDetails": "Endpoint daftar admin (GET …/mcp/user-credentials) belum terpasang; kredensial server dan hibah di atas tetap berfungsi.",
     "submitValues": "Kirim nilai",
     "beginOauth": "Mulai OAuth",
     "reauth": "Autentikasi ulang",

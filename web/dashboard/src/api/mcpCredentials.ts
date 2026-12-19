@@ -12,28 +12,15 @@
 //   DELETE /api/organizations/{org}/mcp/servers/{name}/grants/{agent}  (revoking a grant orphans the
 //                                                                      agent's user credentials server-side)
 //
-// Per-user credential rows (one per server × agent key, statuses
-// pending/active/orphaned/needs_reauth/needs_update) are read from
-//
-//   GET /api/organizations/{org}/mcp/user-credentials
-//
-// method exists (adminstore.Store.ListMCPUserCredentials) but no admin route
-// mounts it in the current backend build. The client answers `null` for a
-// 404 or a non-array body so the page can render its explicit
-// "endpoint not available" state instead of a fake empty table.
+// Per-user list and revoke use the same admin session as server credentials.
 //
 // Secrets are WRITE-ONLY everywhere: a submitted value rides the request
 // body exactly once and is never retained by this module (no module state,
-// no storage). Every read response carries the mask only (has_secret +
-// secret_last4) — a response shape carrying more is a backend breach and is
-// never rendered.
+// no storage). Server-level reads carry only a mask, never the full secret.
 //
 // The gateway flow endpoints (POST /api/mcp/credentials/{server},
 // POST /api/mcp/auth/{server}/begin) are agent-principal (yag_) surfaces.
-// They are exposed here for the page's per-row actions; in a deployment
-// where the dashboard origin does not proxy them the requests fail with the
-// backend's error and the page renders that honestly (the handoff records
-// the gap).
+// They are not part of operator credential administration.
 
 import { fetchJSON, postJSON } from './http.ts'
 import type { RequestOptions } from './transport.ts'
@@ -45,8 +32,10 @@ export { listMcpServers }
 /** Per-user credential statuses (migration 0007 vocabulary, adminstore). */
 export type McpUserCredStatus = 'pending' | 'active' | 'orphaned' | 'needs_reauth' | 'needs_update'
 
+const mcpCredKinds = ['headers', 'oauth'] as const
+
 /** Credential kinds the store validates. */
-export type McpCredKind = 'headers' | 'oauth'
+export type McpCredKind = (typeof mcpCredKinds)[number]
 
 /** Masked server-level credential row (adminstore.MCPServerCredential). */
 export interface McpServerCredential {
@@ -67,11 +56,11 @@ export interface McpUserCredential {
   server_id: string
   server_name: string
   agent_key_id: string
-  kind: string
+  kind: McpCredKind
   secret_last4: string
   status: McpUserCredStatus
   version: number
-  expires_at: string | null
+  expires_at?: string
   created_at: string
   updated_at: string
   has_secret: boolean
@@ -134,36 +123,35 @@ export async function deleteMcpGrant(orgId: string, name: string, agentId: strin
     {}, 'DELETE', opts)
 }
 
-/**
- * Lists the org's per-user credential rows. `null` = the admin list endpoint
- * is not available in this backend build (404) or answered a non-array body —
- * the page renders its explicit unavailable state, never a fake empty table.
- */
-export async function listMcpUserCredentials(orgId: string, opts?: RequestOptions): Promise<McpUserCredential[] | null> {
-  let rows: unknown
-  try {
-    rows = await fetchJSON<unknown>(`/organizations/${encodeURIComponent(orgId)}/mcp/user-credentials`, opts)
-  } catch (err) {
-    if (err instanceof Error && 'status' in err && (err as { status?: number }).status === 404) return null
-    throw err
-  }
-  if (Array.isArray(rows)) return rows as McpUserCredential[]
-  if (rows !== null && typeof rows === 'object' && Array.isArray((rows as { data?: unknown }).data)) {
-    return (rows as { data: McpUserCredential[] }).data
-  }
-  return null
+const userCredentialTextFields = [
+  'id', 'org_id', 'server_id', 'server_name', 'agent_key_id', 'secret_last4', 'created_at', 'updated_at',
+] as const
+const userCredentialKinds = new Set<unknown>(mcpCredKinds)
+const userCredentialStatuses = new Set<unknown>(['pending', 'active', 'orphaned', 'needs_reauth', 'needs_update'])
+const userCredentialFields = new Set<string>([...userCredentialTextFields, 'kind', 'status', 'has_secret', 'version', 'expires_at'])
+
+function isMcpUserCredential(value: unknown): value is McpUserCredential {
+  if (value === null || typeof value !== 'object') return false
+  const row = value as Record<string, unknown>
+  if (!userCredentialTextFields.every(field => typeof row[field] === 'string')) return false
+  return Object.keys(row).every(field => userCredentialFields.has(field)) &&
+    userCredentialKinds.has(row.kind) && userCredentialStatuses.has(row.status) &&
+    typeof row.has_secret === 'boolean' && Number.isSafeInteger(row.version) &&
+    (row.expires_at === undefined || typeof row.expires_at === 'string')
 }
 
-/**
- * Revokes (deletes) the agent's credential on the server. Same PROPOSED
- * admin surface as listMcpUserCredentials: the store method
- * adminstore.Store.DeleteMCPUserCredential exists; the route's availability
- * is documented as a known contract hole.
- */
-export async function deleteMcpUserCredential(orgId: string, server: string, agentId: string, opts?: RequestOptions): Promise<void> {
+export async function listMcpUserCredentials(orgId: string, opts?: RequestOptions): Promise<McpUserCredential[]> {
+  const rows = await fetchJSON<unknown>(`/organizations/${encodeURIComponent(orgId)}/mcp/user-credentials`, opts)
+  if (!Array.isArray(rows) || !rows.every(isMcpUserCredential) || rows.some(row => row.org_id.toLowerCase() !== orgId.toLowerCase())) {
+    throw new Error('Invalid MCP user credential list')
+  }
+  return rows
+}
+
+export async function deleteMcpUserCredential(orgId: string, server: string, agentId: string, confirmation: string, opts?: RequestOptions): Promise<void> {
   await postJSON(
     `/organizations/${encodeURIComponent(orgId)}/mcp/user-credentials/${encodeURIComponent(server)}/${encodeURIComponent(agentId)}`,
-    {}, 'DELETE', opts)
+    { confirmation }, 'DELETE', opts)
 }
 
 /**

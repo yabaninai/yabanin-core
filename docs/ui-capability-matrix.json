@@ -4669,33 +4669,31 @@
    "capability_id": "cap-u01-GET-api-organizations-id-mcp-user-credentials",
    "method": "GET",
    "path": "/api/organizations/{id}/mcp/user-credentials",
-   "handler": "no admin route (store method adminstore.Store.ListMCPUserCredentials exists)",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:142-150",
-   "grant_scope": "unreachable (would be root-only + org-scope family if mounted)",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:145]",
-   "state": "unavailable",
+   "handler": "h.listMCPUserCredentials",
+   "handler_ref": "services/admin/handlers/router_mcp.go:57",
+   "grant_scope": "revalidated root session; organization selected by the path",
+   "ui_surface": "mcp-credentials (masked per-user registry)",
+   "state": "verified",
    "evidence": {
-    "registration": "none \u2014 no route literal in services/admin/handlers (verified by grep over services/)",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:145 \u2014 client renders explicit \"endpoint not available\" state on 404"
+    "registration": "services/admin/handlers/router_mcp.go:57 (mountMCP)",
+    "openapi": "listMCPUserCredentials"
    },
-   "next_leaf": "backend wiring leaf: mount ListMCPUserCredentials (root-only + S01) or retire the client call"
+   "next_leaf": null
   },
   {
    "capability_id": "cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent",
    "method": "DELETE",
-   "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}",
-   "handler": "no admin route",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:163-171",
-   "grant_scope": "unreachable",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:165]",
-   "state": "unavailable",
+   "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}",
+   "handler": "h.deleteMCPUserCredential",
+   "handler_ref": "services/admin/handlers/router_mcp.go:58",
+   "grant_scope": "revalidated root session, CSRF and server/agent_id confirmation; organization selected by the path",
+   "ui_surface": "mcp-credentials (revoke with typed confirmation)",
+   "state": "verified",
    "evidence": {
-    "registration": "none",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:165 \u2014 same honest-404 handling as the list call"
+    "registration": "services/admin/handlers/router_mcp.go:58 (mountMCP)",
+    "openapi": "deleteMCPUserCredential"
    },
-   "next_leaf": "same wiring leaf as cap-u01"
+   "next_leaf": null
   },
   {
    "capability_id": "cap-u03-POST-api-mcp-credentials-server",
@@ -4704,12 +4702,12 @@
    "handler": "gateway mcpSubmitUserCredential (agent-principal yag_ surface, NOT admin service)",
    "handler_ref": "pkg/gateway/mcpcredflow.go:77; pkg/gateway/gateway.go:2018 family",
    "grant_scope": "gateway agent principal (yag_ key); deployment-dependent reachability from dashboard origin",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:176]",
+   "ui_surface": "none in the operator dashboard",
    "state": "unavailable",
    "evidence": {
     "registration": "gateway service, not the admin router",
     "openapi": "absent from admin snapshot (gateway surface)",
-    "ui": "mcpCredentials.ts:176 \u2014 exposed for per-row actions; fails honestly when origin does not proxy"
+    "ui": "operator registry does not initiate agent-principal credential submission"
    },
    "next_leaf": "deployment proxy decision + document as gateway capability (CUI-00-02 scope)"
   },
@@ -4720,12 +4718,12 @@
    "handler": "gateway mcpOAuthBegin (agent-principal surface, NOT admin service)",
    "handler_ref": "pkg/gateway/mcpcredflow.go:119; pkg/gateway/gateway.go:2018 family",
    "grant_scope": "gateway agent principal (yag_ key); deployment-dependent",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:183]",
+   "ui_surface": "none in the operator dashboard",
    "state": "unavailable",
    "evidence": {
     "registration": "gateway service, not the admin router",
     "openapi": "absent from admin snapshot (gateway surface)",
-    "ui": "mcpCredentials.ts:183"
+    "ui": "operator registry does not initiate agent-principal OAuth"
    },
    "next_leaf": "same as cap-u03"
   }

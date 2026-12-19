@@ -27,7 +27,7 @@ operations by method, path and `operationId`.
 | `protocol_only` | transport/protocol/health/data-plane endpoint excluded from the admin capability surface (per-entry reason below) |
 | `unavailable` | surface referenced by the dashboard (or gateway) with no admin-route registration |
 
-## Summary
+## Historical summary at `ffc01005`
 
 | metric | value |
 |---|---|
@@ -163,13 +163,11 @@ for one path is a contract hazard worth resolving in a follow-up leaf.
 snapshot has a single `me` operation. Both records are kept with their distinct
 grant scopes; no action needed beyond keeping both documented.
 
-### R5 — MCP user-credentials: dashboard calls with no admin route
+### R5 — MCP user-credentials: agent self-service only
 
-`mcpCredentials.ts` calls `GET`/`DELETE /api/organizations/{id}/mcp/user-credentials`.
-No admin route mounts them (verified across `services/`); the store method
-(`adminstore.Store.ListMCPUserCredentials`) exists and the client renders an honest
-"endpoint not available" state on 404. Recorded as `unavailable` (cap-u01/u02);
-suggested leaf: mount the read root-only+S01 or retire the client call.
+The list and single-row delete routes are now registered and documented (cap-u01/u02).
+They require an agent bearer key and enforce ownership and enabled server grants.
+A dashboard admin session does not provide that identity, even for root.
 
 ### R6 — Dashboard depends on gateway agent-principal MCP flows
 
@@ -265,16 +263,16 @@ registration. The drift is entirely in the undocumented-registered direction (R1
 | PUT | `/api/sovereign/policy/{org_id}` | `services/admin/handlers/router_models.go:41` | — |
 | GET | `/api/templates/marketplace` | `services/admin/handlers/router_ops.go:44` | — |
 
-## Unavailable records (4)
+## Current per-user MCP credential surfaces
 
-| id | method | path | why |
+| id | method | path | current status |
 |---|---|---|---|
-| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | no admin route; store method exists |
-| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}` | no admin route; store method exists |
-| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | gateway surface, not an admin route |
-| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | gateway surface, not an admin route |
+| cap-u01-GET-api-organizations-id-mcp-user-credentials | GET | `/api/organizations/{id}/mcp/user-credentials` | Root session; lists all masked rows for the path organization. |
+| cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent | DELETE | `/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}` | Root session, CSRF and typed `server/agent_id`; revocation and operator audit commit together. |
+| cap-u03-POST-api-mcp-credentials-server | POST | `/api/mcp/credentials/{server}` | Gateway agent surface; not offered in the root dashboard. |
+| cap-u04-POST-api-mcp-auth-server-begin | POST | `/api/mcp/auth/{server}/begin` | Gateway agent surface; not offered in the root dashboard. |
 
-## Capability families (all 307 records)
+## Historical capability families (307 records at `ffc01005`)
 
 | mount (guard family) | records | states |
 |---|---|---|
