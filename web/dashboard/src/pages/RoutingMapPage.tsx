@@ -47,6 +47,7 @@ import { type ReadFailure, type ScopedRead } from '../lib/scopedRead'
 import { formatPercentRatio } from '../lib/analyticsQuery'
 import { formatDateTime, formatNumber, uiLocale } from '../i18n/format'
 import { edgeDrillParams, edgeRowId, recordedWindow, requestsHref, type DrillFilter, type RecordedWindow, type ScopeWindow } from './routingMapModel'
+import { RoutingFlowSection } from './RoutingFlowSection'
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -134,6 +135,7 @@ export function RoutingMapPage() {
               configuration views — the graph and tables above show what is
               configured, these show what was logged and what was active
               when the snapshot was captured. */}
+          <RoutingFlowSection scope={gs} />
           <ActualPanel org={org} lookback={lookback} scope={scopeWindow} />
           <SnapshotPanel org={org} />
         </div>

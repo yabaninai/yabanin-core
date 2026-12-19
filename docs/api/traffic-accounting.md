@@ -682,3 +682,12 @@ with the same bounds and filters until it is null. Separate reads are not a
 frozen snapshot: newly persisted late rows or retention may change even an
 older window. Do not sum repeated coverage across pages or sum stage edges
 as if they were distinct calls.
+
+In the dashboard, **Routing map → Traffic flow** shows one page of at most
+25 transition groups, alongside coverage for the full filtered window.
+The bands represent terminal rows on that page; the table keeps all three
+counts and the attribution bucket for each group. Historical providers stay
+`unknown`, separate from the provider-health read and the configuration map.
+The view uses the dashboard's applied organization and concrete time bounds.
+Routing-map links can also carry the exact filters as `flow_route`,
+`flow_agent_id`, `flow_model_requested` and `flow_model_used` hash parameters.
