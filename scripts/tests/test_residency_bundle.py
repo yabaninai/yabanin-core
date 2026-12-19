@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = "scripts/residency_bundle.py"
+AUDIT_DIST = "scripts/release/audit-dist.sh"
 INDONESIA = "packs/residency/id_pdp.json"
 INDIA = "packs/residency/in_dpdp_rbi.json"
 JAPAN = "packs/residency/jp_appi.json"
@@ -25,7 +26,12 @@ PACK_PINS = {
 }
 INPUTS = ("LICENSE", "NOTICE", *PACK_PINS)
 VERTICAL_PINS = {
+    "packs/verticals/carbon_brsr.json": "2469bdc934cdac84d862acf85963889db00adf924d9209a3f1953b6b0f24f012",
+    "packs/verticals/defense_itar.json": "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29",
     "packs/verticals/education_ferpa.json": "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612",
+    "packs/verticals/finance_rbi.json": "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f",
+    "packs/verticals/halal_bpjph.json": "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3",
+    "packs/verticals/healthcare_phi.json": "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767",
     "packs/verticals/legal_privilege.json": "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424",
 }
 
@@ -107,20 +113,49 @@ class ResidencyBundleTest(unittest.TestCase):
         shutil.rmtree(self.repo / "packs/verticals")
         self.assertEqual(self.run_bundle(self.repo, self.output).returncode, 0)
 
+    def test_audit_distribution_binds_binaries_and_pinned_companion(self):
+        script = self.repo / AUDIT_DIST
+        script.parent.mkdir()
+        shutil.copyfile(ROOT / AUDIT_DIST, script)
+        fake_tools = self.workspace / "tools"
+        fake_tools.mkdir()
+        go = fake_tools / "go"
+        go.write_text('#!/bin/sh\nset -eu\nwhile [ "$1" != -o ]; do shift; done\nprintf "%s" fixture > "$2"\n')
+        go.chmod(0o755)
+        dist = self.repo / "dist"
+        dist.mkdir()
+        (dist / "yb-stale").write_bytes(b"not from this build")
+        result = subprocess.run(["bash", str(script)], cwd=self.repo, capture_output=True, text=True,
+                                env={"PATH": f"{fake_tools}:{os.defpath}", "LC_ALL": "C",
+                                     "AUDIT_DIST_PLATFORMS": "linux/amd64 darwin/arm64 linux/amd64"}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        notices = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in ("LICENSE", "NOTICE")}
+        expected = {**PACK_PINS, **VERTICAL_PINS, **notices,
+                    "yb-dev-linux-amd64": digest, "yb-dev-darwin-arm64": digest}
+        self.assertCountEqual((dist / "SHA256SUMS").read_text().splitlines(),
+                              [f"{pin}  {name}" for name, pin in expected.items()])
+        subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=dist, check=True,
+                       capture_output=True, timeout=10)
+
     def test_stage_never_repairs_a_modified_or_incomplete_installation(self):
         self.assertEqual(self.stage().returncode, 0)
-        first, second = (self.output.parent / path for path in VERTICAL_PINS)
-        second.unlink()
-        self.assertEqual(self.stage().returncode, 1)
-        self.assertFalse(second.exists())
-        second.symlink_to(self.repo / "packs/verticals" / second.name)
-        self.assertEqual(self.stage().returncode, 1)
-        self.assertTrue(second.is_symlink())
-        second.unlink()
-        shutil.copyfile(self.repo / "packs/verticals" / second.name, second)
-        first.write_bytes(b"custom")
-        self.assertEqual(self.stage().returncode, 1)
-        self.assertEqual(first.read_bytes(), b"custom")
+        for relative in VERTICAL_PINS:
+            with self.subTest(profile=relative):
+                installed = self.output.parent / relative
+                source = self.repo / relative
+                installed.unlink()
+                self.assertEqual(self.stage().returncode, 1)
+                self.assertFalse(installed.exists())
+                installed.symlink_to(source)
+                self.assertEqual(self.stage().returncode, 1)
+                self.assertTrue(installed.is_symlink())
+                installed.unlink()
+                installed.write_bytes(b"custom")
+                self.assertEqual(self.stage().returncode, 1)
+                self.assertEqual(installed.read_bytes(), b"custom")
+                shutil.copyfile(source, installed)
+        self.assertEqual(self.stage().returncode, 0)
 
     def test_stage_preserves_an_empty_destination(self):
         destination = self.output.parent / "packs"

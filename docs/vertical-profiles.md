@@ -1,12 +1,15 @@
 ---
 title: Vertical chat profiles
-description: Preview education and legal rules offline, then enable a verified revision for a specific organization.
+description: Install and verify vertical assets, preview shipped defaults, and assign verified education or legal chat profiles.
 ---
 
 # Vertical chat profiles
 
-The gateway loads two external chat profiles when it starts with a database.
-Neither runs on requests until you assign a revision to an organization.
+A database-backed gateway loads seven external Apache-2.0 assets at startup.
+Only education and legal are assignable to organization chat traffic, and
+neither runs on requests without an assignment. The other five register as
+library presets for library and administrative use, not as assignable chat
+profiles. An admin acknowledgement does not enable request enforcement.
 
 | Profile | Region | Effect of the shipped version 1 |
 | --- | --- | --- |
@@ -23,15 +26,21 @@ of legal compliance. Configure [residency](residency-packs.md) separately.
 ## Install and verify
 
 Verify your release and its `SHA256SUMS` before installing it. Keep
-`packs/verticals` and `packs/residency` beside the gateway executable.
-The gateway images include both directories. To relocate only the vertical
-files, set `YABANIN_VERTICAL_ASSETS` to the absolute directory containing
-both JSON files. The shipped SHA-256 values still apply.
+`packs/verticals` and `packs/residency` beside the gateway executable. Both
+gateway images include the complete inventory. To relocate the vertical files,
+set `YABANIN_VERTICAL_ASSETS` to the absolute directory containing the shipped
+JSON files; the shipped pins still apply. Unset it to use the executable-adjacent
+directory. The gateway does not search the working directory.
 
-| File | SHA-256 of the shipped bytes |
-| --- | --- |
-| `education_ferpa.json` | `67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612` |
-| `legal_privilege.json` | `3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424` |
+| ID | File in `packs/verticals` | Region | Gateway scope | SHA-256 of the shipped bytes |
+| --- | --- | --- | --- | --- |
+| [`carbon_brsr`](verticals/carbon.md) | `carbon_brsr.json` | `GLOBAL` | Library preset | `2469bdc934cdac84d862acf85963889db00adf924d9209a3f1953b6b0f24f012` |
+| [`defense_itar`](verticals/defense.md) | `defense_itar.json` | `US` | Library preset | `b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29` |
+| `education_ferpa` | `education_ferpa.json` | `US` | Assignable chat | `67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612` |
+| [`finance_rbi`](verticals/finance.md) | `finance_rbi.json` | `IN` | Library preset | `08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f` |
+| [`halal_bpjph`](verticals/halal.md) | `halal_bpjph.json` | `GLOBAL` | Library preset | `fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3` |
+| [`healthcare_phi`](verticals/healthcare.md) | `healthcare_phi.json` | `GLOBAL` | Library preset | `82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767` |
+| `legal_privilege` | `legal_privilege.json` | `GLOBAL` | Assignable chat | `3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424` |
 
 Missing, modified or invalid required files stop startup even without
 assignments. A gateway without a database needs no vertical files and
@@ -55,8 +64,14 @@ printf '%s\n' '{"prompt":"Draft note","system_prompt":"Attorney-client"}' |
 Expect `denied: true` and `metadata.privilege_term` equal to
 `attorney-client`. Remove the system message to get `denied: false` and
 empty metadata. Both decisions exit successfully. A failure to verify
-the file or read the sample exits with an error. The command evaluates
-the local transform only. It leaves gateway settings unchanged.
+the file or read the sample exits with an error. For any of the seven files,
+`--region` must match its profile region in the table; it is not a model
+residency decision. A preview of shipped defaults runs the local transform
+without live model, organization or gateway settings. It does not activate
+the profile or emit the input or transformed prompt as output fields.
+For education, use `--pack-id education_ferpa --region US` with its pin from
+the table. A synthetic prompt containing `student` returns both education
+flags with `denied: false`.
 
 For a proposed revision, keep the existing file intact. Put the new
 `legal_privilege.json` in a separate directory and set `NEXT_SHA` to its
@@ -70,11 +85,13 @@ printf '%s\n' '{"prompt":"Confidential legal advice"}' |
     --previous-dir "$PWD/packs/verticals" --expected-previous-digest "$LEGAL_SHA"
 ```
 
-The top-level decision describes the proposal. Inspect `previous` for
-the original result. A difference in denial, reason or metadata sets
-`decision_changed` to true. A version change alone leaves it false.
+For education and legal, the top-level decision describes the proposal.
+Inspect `previous` for the original result. A difference in denial, reason or
+metadata sets `decision_changed` to true. A version change alone leaves it false.
 The offline output can include a matched rule and its configured reason.
-The gateway returns a generic permission error on denial.
+The gateway returns a generic permission error on denial. Comparisons involving
+a library preset program return denial classification, finding counts and
+prompt/model change flags instead of returning metadata or transformed content.
 
 ## Enable a revision
 
@@ -104,13 +121,18 @@ export YABANIN_VERTICAL_PACK_PINS="legal_privilege=${NEXT_SHA:?}"
 export YABANIN_VERTICAL_ASSIGNMENTS="${ORG_ID:?}=legal_privilege@${NEXT_SHA:?}"
 ```
 
-Use lowercase SHA-256 values. Separate multiple pins with commas.
-Profiles without explicit pins still use the shipped files. Unknown profile IDs,
-duplicate entries and stale assignments stop startup. The gateway checks
-organization UUID syntax at startup. Confirm the target organization
-exists and has the intended UUID before adding an assignment. The running gateway
-keeps its snapshot until restart. To roll back, restore the previous
-files, pins and assignments as one set and restart.
+Use lowercase SHA-256 values. Separate multiple pins with commas. For education
+and legal, a listed pin selects that file from the override directory; it takes
+precedence over the shipped file with no fallback on verification failure.
+Unlisted profiles and all five library presets still use the shipped files.
+Unsupported profile IDs, duplicate entries and stale assignments stop startup.
+The gateway checks organization UUID syntax at startup. Confirm the target
+organization exists and has the intended UUID before adding an assignment. The
+running gateway keeps its snapshot until restart. To roll back, restore the
+previous executable, files, pins and assignments as a matching set and restart.
+To return an overridden chat profile to the shipped revision, remove its
+override pin and update or remove its assignments before restarting. Unset the
+override directory if no pins remain.
 
 Check `gateway_vertical_chat_outcomes_total` for aggregate `annotated`
 and `denied` outcomes. A request denied after an annotation counts once
@@ -118,9 +140,19 @@ as denied. The counter carries neither organization IDs nor matched terms.
 
 ## Go clients
 
-The `education` and `legal` packages load shipped bytes in `New()` and on
-first use of a zero-value pack. An unavailable revision denies evaluation
-and transformation. Construct a new instance after restoring the files.
-Use `Load(dir, digest)` for explicit error handling and an approved
-replacement or `Load("", "")` for the shipped version. `Digest()` identifies
-the loaded file. In-memory residency overrides leave that digest unchanged.
+Each of the seven Go packages provides `Load(dir, digest)` for explicit
+installation with an absolute directory and a trusted lowercase SHA-256 pin.
+`Load("", "")` verifies the shipped file using the same lookup as `New()`.
+An explicit load does not use the gateway's override settings. Education and
+legal also load on first use of a zero-value pack; initialize the other five
+with `New` or `Load`. If verification fails, `Load` returns an error, and an
+unavailable instance denies evaluation and transformation. Construct a new
+instance after restoring the files. The education and legal adapters expose the
+loaded pin through `Digest()`.
+
+A call-level residency override takes precedence over instance rules set by
+`SetRules`, which take precedence over the verified defaults. These overrides
+do not change the file digest. Each instance holds its own runtime state:
+recreating it or restarting the process resets rule overrides, defense pool
+entries, finance allow-list entries and pending markers, and carbon factor and
+budget changes. Rollback restores the selected files, not that runtime state.

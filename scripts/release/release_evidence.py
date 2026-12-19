@@ -1877,7 +1877,10 @@ def _notice_binding_failures(root: Path, dist: Path, d: dict) -> list:
 _GATEWAY_PACKS = (
     "packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
     "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
-    "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json",
+    "packs/verticals/carbon_brsr.json", "packs/verticals/defense_itar.json",
+    "packs/verticals/education_ferpa.json", "packs/verticals/finance_rbi.json",
+    "packs/verticals/halal_bpjph.json", "packs/verticals/healthcare_phi.json",
+    "packs/verticals/legal_privilege.json",
 )
 
 

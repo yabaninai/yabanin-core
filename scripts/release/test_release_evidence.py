@@ -277,6 +277,12 @@ def fixture_subjects(td, ev, head):
     return images
 
 
+VERTICAL_PACK_PATHS = tuple(f"packs/verticals/{name}.json" for name in (
+    "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
+    "halal_bpjph", "healthcare_phi", "legal_privilege",
+))
+
+
 def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
     for base in (root, dist):
         (base / "packs/residency").mkdir(parents=True)
@@ -284,7 +290,7 @@ def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
     sums = []
     for rel in ("packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
                 "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
-                "packs/verticals/education_ferpa.json", "packs/verticals/legal_privilege.json"):
+                *VERTICAL_PACK_PATHS):
         data = (HERE.parents[1] / rel).read_bytes()
         (root / rel).write_bytes(data)
         (dist / rel).write_bytes(data)
@@ -613,27 +619,41 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(run_verify(*build_fixture(Path(td))), [])
 
     def test_vertical_pack_bindings(self):
-        for name in ("education_ferpa", "legal_privilege"):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
-                root = Path(td)
-                dist = root / "dist/release"
-                lines = fixture_gateway_packs(root, dist)
-                rel = f"packs/verticals/{name}.json"
-                self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
-                rest = [line for line in lines if not line.endswith(rel)]
-                self.assertIn(rel, re_ev._gateway_pack_failures(root, dist, rest)[0])
-                substituted = b"{}"
-                (dist / rel).write_bytes(substituted)
-                rest.append(f"{hashlib.sha256(substituted).hexdigest()}  {rel}")
-                self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
-                                 [f"distribution: {rel}: release copy differs from source"])
+        for rel in VERTICAL_PACK_PATHS:
+            with self.subTest(profile=rel), tempfile.TemporaryDirectory() as td:
+                self.check_vertical_binding(Path(td), rel)
+
+    def check_vertical_binding(self, root, rel):
+        dist = root / "dist/release"
+        lines = fixture_gateway_packs(root, dist)
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines), [])
+        own, = (line for line in lines if line.endswith("  " + rel))
+        rest = [line for line in lines if line != own]
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
+                         [f"distribution: {rel}: expected exactly one SHA256SUMS entry, found 0"])
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, [*lines, own]),
+                         [f"distribution: {rel}: expected exactly one SHA256SUMS entry, found 2"])
+        staged = dist / rel
+        staged.unlink()
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines),
+                         [f"distribution: {rel}: release copy is not a regular file"])
+        staged.symlink_to(root / rel)
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, lines),
+                         [f"distribution: {rel}: release copy is not a regular file"])
+        staged.unlink()
+        neighbor = next(path for path in VERTICAL_PACK_PATHS if path != rel)
+        substituted = (root / neighbor).read_bytes()
+        staged.write_bytes(substituted)
+        rest.append(f"{hashlib.sha256(substituted).hexdigest()}  {rel}")
+        self.assertEqual(re_ev._gateway_pack_failures(root, dist, rest),
+                         [f"distribution: {rel}: release copy differs from source"])
 
     def test_gateway_profiles_cannot_repin_themselves(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dist = root / "dist/release"
             lines = fixture_gateway_packs(root, dist)
-            self.assertEqual(len(lines), 6)
+            self.assertEqual(len(lines), 11)
             for line in lines:
                 rel = line.split()[1]
                 with self.subTest(profile=rel):

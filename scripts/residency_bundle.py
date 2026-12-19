@@ -34,8 +34,28 @@ RESIDENCY_INPUTS = (
 )
 VERTICAL_INPUTS = (
     (
+        "packs/verticals/carbon_brsr.json",
+        "2469bdc934cdac84d862acf85963889db00adf924d9209a3f1953b6b0f24f012",
+    ),
+    (
+        "packs/verticals/defense_itar.json",
+        "b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29",
+    ),
+    (
         "packs/verticals/education_ferpa.json",
         "67fad89602578ea42165400d304376ca6f8c7d2bde322f19ab3547b485e19612",
+    ),
+    (
+        "packs/verticals/finance_rbi.json",
+        "08d62e661c549f412d62fe4f11a7d0c3767f63d42fa34aebfeec6a685238bc2f",
+    ),
+    (
+        "packs/verticals/halal_bpjph.json",
+        "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3",
+    ),
+    (
+        "packs/verticals/healthcare_phi.json",
+        "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767",
     ),
     (
         "packs/verticals/legal_privilege.json",

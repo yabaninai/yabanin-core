@@ -75,8 +75,9 @@ the evaluator in the verified program.
 
 The gateway does not accept pinned halal selections or assignments. Loading
 the asset through the Go API does not activate it for an organization.
-The gateway image and release bundle staging do not yet include the halal
-asset. Go callers must install the verified file separately.
+The [shipped inventory](../vertical-profiles.md#install-and-verify) includes
+the halal asset. Go callers running a separate executable must install the
+verified file where their executable can load it.
 
 The published admin enable route recognizes `halal` but refuses activation.
 Legacy acknowledgements do not persist an organization assignment, and the

@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,4 +114,61 @@ func (m verticalMetrics) check(t *testing.T, expected ...string) {
 		}
 	}
 	require.ElementsMatch(t, expected, got)
+}
+
+func TestVerticalInstalledStartupInventory(t *testing.T) {
+	t.Setenv("YABANIN_VERTICAL_ASSIGNMENTS", "")
+	t.Setenv("YABANIN_VERTICAL_PACK_DIR", "")
+	t.Setenv("YABANIN_VERTICAL_PACK_PINS", "")
+	t.Setenv("YABANIN_VERTICAL_ASSETS", "")
+	require.NoError(t, os.Unsetenv("YABANIN_VERTICAL_ASSETS"))
+	s := startStand(t)
+	s.killGatewaySIGKILL()
+	s.gatewayEnv = slices.DeleteFunc(s.gatewayEnv, func(entry string) bool {
+		return strings.HasPrefix(entry, "YABANIN_VERTICAL_ASSETS=")
+	})
+	dir := installVerticalStartupFixtures(t, s)
+	for _, id := range []string{"carbon_brsr", "defense_itar", "finance_rbi", "halal_bpjph", "healthcare_phi"} {
+		t.Run(id, func(t *testing.T) { requireVerticalStartupRefusals(t, s, dir, id) })
+	}
+	s.restartGateway()
+}
+
+func installVerticalStartupFixtures(t *testing.T, s *stand) string {
+	t.Helper()
+	dest := filepath.Join(filepath.Dir(s.binary), "packs", "verticals")
+	require.NoError(t, os.MkdirAll(dest, 0o755))
+	source := filepath.Join(repoRoot(t), "packs", "verticals")
+	for _, id := range []string{"carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi", "halal_bpjph", "healthcare_phi", "legal_privilege"} {
+		name := id + ".json"
+		data, err := os.ReadFile(filepath.Join(source, name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dest, name), data, 0o644))
+	}
+	return dest
+}
+
+func requireVerticalStartupRefusals(t *testing.T, s *stand, dir, id string) {
+	t.Helper()
+	path := filepath.Join(dir, id+".json")
+	data, err := os.ReadFile(filepath.Clean(path))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.WriteFile(path, data, 0o644)) })
+	t.Run("missing", func(t *testing.T) {
+		require.NoError(t, os.Remove(path))
+		assertVerticalStartupRefusal(t, s, id, "file unavailable")
+	})
+	t.Run("tampered", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(path, append(slices.Clone(data), '\n'), 0o644))
+		assertVerticalStartupRefusal(t, s, id, "digest mismatch")
+	})
+}
+
+func assertVerticalStartupRefusal(t *testing.T, s *stand, id, reason string) {
+	t.Helper()
+	out, err := s.runCmd(30*time.Second, s.gatewayEnv, nil, "gateway")
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "gateway did not refuse startup")
+	require.Equal(t, 1, exit.ExitCode(), "expected orderly startup refusal")
+	require.Contains(t, string(out), "vertical pack "+id+": vertical profile: "+reason)
 }
