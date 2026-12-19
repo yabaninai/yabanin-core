@@ -1,0 +1,26 @@
+{
+  "pack_schema_version": 1,
+  "catalog": {
+    "schema_version": 1,
+    "version": "offline-v1",
+    "generated_at": "2026-01-10",
+    "digest": "0f07e53099ed6baf307f5fabdd34ca3d0fda7892abb76fd9f2a1a2ead3b06de5",
+    "source": "synthetic offline pricing fixture",
+    "models": [
+      {
+        "provider": "offline-fixture",
+        "model": "known",
+        "currency": "USD",
+        "rates": [
+          {"axis": "input", "unit": "per_1m_tokens", "amount": 1.25},
+          {"axis": "output", "unit": "per_1m_tokens", "amount": 10.75}
+        ],
+        "verified_at": "2026-01-10",
+        "sources": [{"kind": "url", "ref": "https://pricing.example.test/offline-fixture", "verified_at": "2026-01-10"}],
+        "status": "active"
+      }
+    ]
+  },
+  "catalog_digest": "0f07e53099ed6baf307f5fabdd34ca3d0fda7892abb76fd9f2a1a2ead3b06de5",
+  "pack_sha256": "2c10ebbf7e0b1c7998423ad6a35775b99d1cffefff8ec264b4ea9fdb6e0c72c8"
+}

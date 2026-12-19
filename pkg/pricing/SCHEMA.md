@@ -190,6 +190,20 @@ Offline tooling: `yb pricing pack --catalog <sealed.json> --out <pack>`
 --prev <pack> --next <pack>`. The `verify` stdout is the provenance label
 form: `catalog: yabanin-catalog@<version> <generated_at> sha256:<digest>`.
 
+`yb pricing verify --pack <pack> --previous <trusted-predecessor> --json`
+checks the canonical pack and catalog digests and the direct predecessor link
+offline without importing anything; without `--previous` it reports
+`not_requested`. The JSON `token_rates` counts and the dashboard Rates column
+classify input/output token pairs:
+**known** when both amounts are set and at least one is positive, **free** only
+when both are explicitly zero, and **unknown** when either is null or absent.
+These are snapshot facts, not a serving or billing decision. With an admin
+session, `GET /api/rates/catalog` reads the validated active pack, using the
+bundled pack if there is no durable promotion (or no catalog store); a read
+error or invalid stored pack does not fall back to the bundled rates. The
+dashboard distinguishes an unavailable catalog from unknown model rates and
+from load failures.
+
 ## Validation
 
 `ValidateCatalog` reports every problem at once (`CatalogError.Problems`,

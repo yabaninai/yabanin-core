@@ -1,13 +1,11 @@
-// RatesPage source pins (node --test, no DOM — the JSX page is asserted at
-// source level, same convention as r101FailureStates.test.ts /
-// onboardingWizard.test.ts). The behavior surface that matters tonight:
-// read-only, session-scoped, distinct failure states, copyable digest.
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import type { RatesCatalogBody } from '../api/currencies'
+import { ApiError } from '../api/transport.ts'
+import { ratesCatalogFailure, tokenRateState } from './ratesPageState.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pageSource = readFileSync(join(here, 'RatesPage.tsx'), 'utf8')
@@ -21,11 +19,43 @@ test('catalog stays read-only — mutations live only in the root-gated promotio
   assert.ok(pageSource.includes('RatesPromotionSection'), 'slice 5 mounts the promotion workflow below the catalog')
 })
 
-test('distinct failure states: session error vs load error vs unavailable', () => {
-  assert.ok(pageSource.includes('status === 401 || error.status === 403'))
-  assert.ok(pageSource.includes("state=\"error\""), 'an error notice renders')
-  assert.ok(pageSource.includes('rates.sessionRequired'), '401/403 gets the session message, not a raw dump')
-  assert.ok(pageSource.includes('rates.notAvailable'), 'a catalog-less answer renders the unavailable notice, not a fake empty table')
+const offlinePack = JSON.parse(readFileSync(new URL(
+  '../../../../pkg/pricing/testdata/offline-rates-next.pack.json', import.meta.url,
+), 'utf8')) as { catalog: RatesCatalogBody }
+
+for (const [model, expected] of [['known', 'known'], ['free', 'free'], ['unknown', 'unknown']]) {
+  test(`catalog token rates: ${model}`, () => {
+    const entry = offlinePack.catalog.models.find(row => row.model === model)
+    assert.ok(entry)
+    assert.equal(tokenRateState(entry.rates), expected)
+  })
+}
+
+test('an absent token rate is unknown, even alongside an explicit zero', () => {
+  assert.equal(tokenRateState(undefined), 'unknown')
+  assert.equal(tokenRateState([{ axis: 'input', unit: 'per_1m_tokens', amount: 0 }]), 'unknown')
+})
+
+test('a zero and a positive token rate are known, not free', () => {
+  assert.equal(tokenRateState([
+    { axis: 'output', unit: 'per_1m_tokens', amount: 2.5 },
+    { axis: 'input', unit: 'per_1m_tokens', amount: 0 },
+  ]), 'known')
+})
+
+test('non-finite amounts do not count as known token rates', () => {
+  assert.equal(tokenRateState([
+    { axis: 'input', unit: 'per_1m_tokens', amount: Infinity },
+    { axis: 'output', unit: 'per_1m_tokens', amount: 0 },
+  ]), 'unknown')
+})
+
+test('an unavailable catalog is distinct from session and load failures', () => {
+  assert.deepEqual(ratesCatalogFailure(new ApiError(501, 'not mounted')), { kind: 'unavailable' })
+  assert.deepEqual(ratesCatalogFailure(new ApiError(401, 'unauthorized')), { kind: 'session' })
+  assert.deepEqual(ratesCatalogFailure(new ApiError(403, 'forbidden')), { kind: 'session' })
+  assert.deepEqual(ratesCatalogFailure(new ApiError(500, 'catalog failed')), { kind: 'failed', message: 'catalog failed' })
+  assert.deepEqual(ratesCatalogFailure(new TypeError('Failed to fetch')), { kind: 'failed' })
 })
 
 test('loading is a distinct state, never a blank panel', () => {
