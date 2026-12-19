@@ -31,12 +31,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// cv02RequiredJourneyCases is the FROZEN desktop browser-acceptance case
-// registry (the desktop recorded-journey cases plus the AC-RACE delayed-
-// old-tenant-response case). Every listed case ID MUST appear in the
-// Playwright results exactly once with a passed verdict; a missing, skipped,
-// duplicate, unknown or unnamed case FAILS the acceptance. Registry changes
-// are deliberate acceptance-scope decisions, never silent.
+// Every desktop case ID must appear exactly once with a passing verdict.
+// Missing, skipped, duplicate, unknown or unnamed cases fail the stand.
 var cv02RequiredJourneyCases = []string{
 	"AC-RT",
 	"AC-BLK",
@@ -47,6 +43,8 @@ var cv02RequiredJourneyCases = []string{
 	"AC-KB",
 	"AC-PERF",
 	"AC-RACE",
+	"AC-REQUEST-VIEW",
+	"AC-REJECTED-FILTER",
 }
 
 // cv02ArchivedJourneyCases is the archived mobile registry: the two 390px
