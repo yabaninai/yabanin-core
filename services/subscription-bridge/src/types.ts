@@ -8,6 +8,9 @@ export type DelegateRequest = {
   timeout_ms?: number;
 };
 
+export type OutputTruncation = { stdout_bytes?: number; stderr_bytes?: number };
+export type TerminationReason = "output_limit" | "timeout" | "abort";
+
 export type DelegateResult = {
   status: string;
   executor: string;
@@ -18,6 +21,9 @@ export type DelegateResult = {
   error?: string;
   wrote?: boolean;
   run_id?: string;
+  truncation?: OutputTruncation;
+  termination_reason?: TerminationReason;
+  termination_signal?: NodeJS.Signals;
 };
 
 export type Runner = {

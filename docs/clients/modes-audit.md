@@ -86,8 +86,8 @@ The **only** real coding-client binary evidence at this base is codex-cli:
 | --- | --- | --- |
 | SDK auth choice | Codex: `realCodexRunner` `src/runners.ts:81-110` constructs `new Codex()` with **no credentials** — ambient local login; `sandboxMode` read-only/workspace-write, `approvalPolicy "never"`, `networkAccessEnabled false`. Cursor: `cursorChildEnv :132` deletes `CURSOR_API_KEY` so the CLI uses subscription login; `buildCursorCliArgs :158` emits no key flags; `realCursorRunner :217` throws if any `--api-key` arg appears | verified at source; no key material on any child command line |
 | File-existence readiness | `codexLoggedIn :76-78` = `CODEX_API_KEY` env or `~/.codex/auth.json` **exists** — existence, not entitlement — existing names do not prove subscription rights. Cursor readiness runs `agent status` and string-matches `cursorStatusLooksLoggedIn :143` (`cursorCliLoggedIn :206-214`) | confirmed gap: readiness ≠ entitlement; `/readyz`,`/v1/status` surface it (`src/server.ts:69-84`) |
-| Bounded output | Summaries capped at 4000 chars (`boundText :314`; `parseCursorPrintJson :175`), but `spawnCaptured :269-312` buffers full child stdout/stderr in memory with **no byte cap** | partial — residual |
-| Child shutdown | AbortSignal/timeout → `SIGTERM` (`:289-299`); default timeout 14 min (`server.ts:139-140`); `close()` aborts all runs (`server.ts:184-189`); Codex SDK takes `{signal}` in `thread.run`. **No SIGKILL escalation** if SIGTERM is ignored | partial — residual |
+| Bounded output | `spawnCaptured` retains at most 1 MiB of raw output per Cursor CLI stream. When overflow triggers shutdown, the delegate returns `executor_error` and an empty summary. Optional `truncation.stdout_bytes` / `truncation.stderr_bytes` count bytes read from each overflowing stream, including discarded bytes; they do not count unread bytes. Normal summaries remain capped at 4,000 characters. | exercised with local Node children, not a provider CLI |
+| Child shutdown | On overflow, abort, or a capture timeout, the bridge sends the direct Cursor child `SIGTERM`, then `SIGKILL` after a 250 ms grace period if needed, and waits for the child to be reaped. An interrupted delegate may report `termination_reason` (`output_limit`, `abort`, or `timeout`) and `termination_signal` if the child exited by signal. The bridge request deadline (default 14 min) aborts the runner's signal; Codex SDK signal handling is unchanged. Process-group cleanup is not covered. | exercised with local Node children, not a provider CLI |
 | Launch-root constraint and concurrency limits | `confinePath server.ts:26-43` (realpath confinement; `workspace_escape :121-124`); changed-files post-filter `:146-148`; `WRITE_LIMIT=1`/`ANALYZE_LIMIT=2` `:7-8` admission `:125-135` (`concurrency_limit`); loopback-only bind `:22-24/:46-48` + Host-header check `:59-62` | verified at source; all bridge behavior evidence is fake-runner (`contract.test.ts`) |
 | (observed) no request authentication on the bridge | Loopback bind + Host header check are the only access controls (`server.ts:46-48,59-62`); any local process reaching the port may delegate | residual security note (§6.5) |
 | (observed) Cursor changed-file reporting absent | `realCursorRunner` returns `changed_files: []` unconditionally | residual (Codex extracts paths from SDK items, post-filtered) |
@@ -109,9 +109,9 @@ The **only** real coding-client binary evidence at this base is codex-cli:
    is removed, narrowed or owner-accepted.
 4. **Doc version staleness** — codex pin 0.167.0 in the test card vs 0.166.0 in
    `codex.md`, `compatibility.md:31`, `sdk-versions.md:220`.
-5. **Subscription-bridge**: unbounded child stdout/stderr buffering, no SIGKILL
-   escalation, Cursor changed-file reporting absent, no bridge request
-   authentication beyond loopback, readiness-by-file-existence semantics.
+5. **Subscription-bridge**: process-group cleanup and Cursor changed-file
+   reporting are absent, there is no bridge request authentication beyond
+   loopback, and file-existence readiness does not prove entitlement.
 6. **Claude Code live row** remains `not verified`; any claim that it is
    verified needs a dated real-binary run, not the fixture loop.
 

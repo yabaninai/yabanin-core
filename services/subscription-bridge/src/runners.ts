@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Runner } from "./types.ts";
+import type { Readable } from "node:stream";
+import type { DelegateResult, OutputTruncation, Runner, TerminationReason } from "./types.ts";
 
 export function envTruthy(v: string | undefined): boolean {
   if (!v) return false;
@@ -207,7 +208,7 @@ export async function cursorCliLoggedIn(): Promise<boolean> {
   const bin = findCursorAgent();
   try {
     const out = await spawnCaptured(bin, ["status"], { env: cursorChildEnv(), timeoutMs: 8000 });
-    if (out.error?.code === "ENOENT") return false;
+    if (out.error?.code === "ENOENT" || out.termination_reason) return false;
     return cursorStatusLooksLoggedIn(`${out.stdout}\n${out.stderr}`);
   } catch {
     return false;
@@ -238,9 +239,8 @@ export async function realCursorRunner(): Promise<Runner> {
         (err as { startup?: boolean }).startup = true;
         throw err;
       }
-      if (signal.aborted || out.signal === "SIGTERM" || out.signal === "SIGKILL") {
-        return { status: "error", executor: "cursor", summary: "", changed_files: [], error: "canceled" };
-      }
+      const interrupted = cursorInterrupted(out, signal);
+      if (interrupted) return interrupted;
       if (out.code !== 0) {
         const classified = classifyCursorCliError(out.stderr, out.code);
         const err = new Error(classified.error);
@@ -258,55 +258,103 @@ export async function realCursorRunner(): Promise<Runner> {
   };
 }
 
+function cursorInterrupted(out: SpawnResult, signal: AbortSignal): DelegateResult | undefined {
+  const canceled = signal.aborted || out.signal === "SIGTERM" || out.signal === "SIGKILL";
+  if (!canceled && !out.termination_reason) return;
+
+  const result: DelegateResult = {
+    status: "error", executor: "cursor", summary: "", changed_files: [],
+    error: out.termination_reason === "output_limit" ? "executor_error" : "canceled",
+  };
+  if (out.truncation) result.truncation = out.truncation;
+  if (out.termination_reason) result.termination_reason = out.termination_reason;
+  if (out.signal) result.termination_signal = out.signal;
+  return result;
+}
+
+const OUTPUT_LIMIT_BYTES = 1024 * 1024;
+const TERMINATION_GRACE_MS = 250;
+
 type SpawnResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   error?: NodeJS.ErrnoException;
+  truncation?: OutputTruncation;
+  termination_reason?: TerminationReason;
 };
 
-function spawnCaptured(
+function captureStream(stream: Readable, onOverflow: () => void) {
+  let bytes: Buffer | undefined;
+  let observed = 0;
+  stream.on("data", (chunk: Buffer) => {
+    const offset = observed;
+    observed += chunk.length;
+    if (offset > OUTPUT_LIMIT_BYTES) return;
+    if (offset < OUTPUT_LIMIT_BYTES) {
+      bytes ??= Buffer.alloc(OUTPUT_LIMIT_BYTES);
+      chunk.copy(bytes, offset, 0, Math.min(chunk.length, OUTPUT_LIMIT_BYTES - offset));
+    }
+    if (observed > OUTPUT_LIMIT_BYTES) onOverflow();
+  });
+  return {
+    text: () => bytes?.toString("utf8", 0, Math.min(observed, OUTPUT_LIMIT_BYTES)) ?? "",
+    overflowBytes: () => observed > OUTPUT_LIMIT_BYTES ? observed : undefined,
+  };
+}
+
+export function spawnCaptured(
   cmd: string,
   args: string[],
   opts: { cwd?: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<SpawnResult> {
+  if (opts.signal?.aborted) {
+    return Promise.resolve({ code: null, signal: null, stdout: "", stderr: "", termination_reason: "abort" });
+  }
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: opts.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (d: string) => {
-      stdout += d;
-    });
-    child.stderr?.on("data", (d: string) => {
-      stderr += d;
-    });
-    const onAbort = () => {
+    let terminationReason: TerminationReason | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const terminate = (reason: TerminationReason) => {
+      if (terminationReason) return;
+      terminationReason = reason;
       child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+        // Inherited pipes must not keep close pending after the child is reaped.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, TERMINATION_GRACE_MS);
     };
-    if (opts.signal) {
-      if (opts.signal.aborted) onAbort();
-      else opts.signal.addEventListener("abort", onAbort, { once: true });
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (opts.timeoutMs && opts.timeoutMs > 0) {
-      timer = setTimeout(() => child.kill("SIGTERM"), opts.timeoutMs);
-    }
+    const onOverflow = () => terminate("output_limit");
+    const stdout = captureStream(child.stdout, onOverflow);
+    const stderr = captureStream(child.stderr, onOverflow);
+    const onAbort = () => terminate("abort");
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const timeoutMs = opts.timeoutMs ?? 0;
+    const timer = timeoutMs > 0 ? setTimeout(() => terminate("timeout"), timeoutMs) : undefined;
+
+    let spawnError: NodeJS.ErrnoException | undefined;
     child.on("error", (error: NodeJS.ErrnoException) => {
-      if (timer) clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
-      resolve({ code: null, signal: null, stdout, stderr, error });
+      spawnError = error;
     });
-    child.on("close", (code, signal) => {
-      if (timer) clearTimeout(timer);
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      clearTimeout(killTimer);
       opts.signal?.removeEventListener("abort", onAbort);
-      resolve({ code, signal, stdout, stderr });
+      const result: SpawnResult = { code, signal, stdout: stdout.text(), stderr: stderr.text() };
+      if (spawnError) Object.assign(result, { code: null, signal: null, error: spawnError });
+      if (terminationReason) result.termination_reason = terminationReason;
+      const stdoutBytes = stdout.overflowBytes();
+      const stderrBytes = stderr.overflowBytes();
+      if (stdoutBytes !== undefined) (result.truncation ??= {}).stdout_bytes = stdoutBytes;
+      if (stderrBytes !== undefined) (result.truncation ??= {}).stderr_bytes = stderrBytes;
+      resolve(result);
     });
   });
 }
