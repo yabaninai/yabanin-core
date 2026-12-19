@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   beginMcpUserOAuth, deleteMcpGrant, deleteMcpServerCredential, deleteMcpUserCredential,
-  getMcpServerCredential, listMcpGrants, listMcpServers, listMcpUserCredentials,
+  getMcpServerCredential, listMcpGrants, listMcpServers,
   putMcpServerCredential, submitMcpUserHeaders,
   type McpCredKind, type McpGrant, type McpServer, type McpServerCredential,
   type McpUserCredential, type McpUserCredStatus,
@@ -23,7 +23,6 @@ import {
 } from './mcpcreds/mcpCredsHelpers'
 
 // Keep credential drafts in the open dialog only. Submit once and discard the draft.
-// A missing per-user endpoint must surface as an error, never as an empty list.
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -253,7 +252,8 @@ export function McpCredentialsPage() {
   const [servers, setServers] = useState<McpServer[] | null>(null)
   const [creds, setCreds] = useState<Record<string, McpServerCredential | null>>({})
   const [grants, setGrants] = useState<Record<string, McpGrant[]>>({})
-  const [userCreds, setUserCreds] = useState<McpUserCredential[] | null>(null)
+  // The root dashboard session is not an agent principal.
+  const userCreds = null as McpUserCredential[] | null
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -277,7 +277,6 @@ export function McpCredentialsPage() {
   const load = useCallback(async () => {
     const seenOrg = orgRef.current
     if (!seenOrg) return
-    // Fail-closed: every surface here is root-only server-side (router_mcp.go).
     if (perms.loading || !perms.isRoot) return
     abortRef.current?.abort()
     const ctrl = new AbortController()
@@ -286,16 +285,14 @@ export function McpCredentialsPage() {
     setLoading(true)
     try {
       const serverRows = await listMcpServers(seenOrg, opts)
-      const [credEntries, grantEntries, userRows] = await Promise.all([
+      const [credEntries, grantEntries] = await Promise.all([
         Promise.all(serverRows.map(async s => [s.name, await getMcpServerCredential(seenOrg, s.name, opts)] as const)),
         Promise.all(serverRows.map(async s => [s.name, await listMcpGrants(seenOrg, s.name, opts)] as const)),
-        listMcpUserCredentials(seenOrg, opts).catch(() => null),
       ])
       if (orgRef.current !== seenOrg || ctrl.signal.aborted) return
       setServers(serverRows)
       setCreds(Object.fromEntries(credEntries))
       setGrants(Object.fromEntries(grantEntries))
-      setUserCreds(userRows)
       setLoadError('')
     } catch (e: unknown) {
       if (ctrl.signal.aborted || orgRef.current !== seenOrg) return

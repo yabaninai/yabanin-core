@@ -12,21 +12,12 @@
 //   DELETE /api/organizations/{org}/mcp/servers/{name}/grants/{agent}  (revoking a grant orphans the
 //                                                                      agent's user credentials server-side)
 //
-// Per-user credential rows (one per server × agent key, statuses
-// pending/active/orphaned/needs_reauth/needs_update) are read from
-//
-//   GET /api/organizations/{org}/mcp/user-credentials
-//
-// method exists (adminstore.Store.ListMCPUserCredentials) but no admin route
-// mounts it in the current backend build. The client answers `null` for a
-// 404 or a non-array body so the page can render its explicit
-// "endpoint not available" state instead of a fake empty table.
+// The per-user self-service routes require an agent bearer key and expose
+// metadata only. They do not accept an admin session.
 //
 // Secrets are WRITE-ONLY everywhere: a submitted value rides the request
 // body exactly once and is never retained by this module (no module state,
-// no storage). Every read response carries the mask only (has_secret +
-// secret_last4) — a response shape carrying more is a backend breach and is
-// never rendered.
+// no storage). Server-level reads carry only a mask, never the full secret.
 //
 // The gateway flow endpoints (POST /api/mcp/credentials/{server},
 // POST /api/mcp/auth/{server}/begin) are agent-principal (yag_) surfaces.
@@ -155,10 +146,8 @@ export async function listMcpUserCredentials(orgId: string, opts?: RequestOption
 }
 
 /**
- * Revokes (deletes) the agent's credential on the server. Same PROPOSED
- * admin surface as listMcpUserCredentials: the store method
- * adminstore.Store.DeleteMCPUserCredential exists; the route's availability
- * is documented as a known contract hole.
+ * Revokes one credential. The mounted route requires the owning agent's
+ * bearer key; the dashboard session alone does not authorize it.
  */
 export async function deleteMcpUserCredential(orgId: string, server: string, agentId: string, opts?: RequestOptions): Promise<void> {
   await postJSON(

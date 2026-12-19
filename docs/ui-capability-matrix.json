@@ -4669,33 +4669,31 @@
    "capability_id": "cap-u01-GET-api-organizations-id-mcp-user-credentials",
    "method": "GET",
    "path": "/api/organizations/{id}/mcp/user-credentials",
-   "handler": "no admin route (store method adminstore.Store.ListMCPUserCredentials exists)",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:142-150",
-   "grant_scope": "unreachable (would be root-only + org-scope family if mounted)",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:145]",
-   "state": "unavailable",
+    "handler": "h.listMCPUserCredentials",
+    "handler_ref": "services/admin/handlers/router_mcp.go:62",
+    "grant_scope": "agent bearer key; own organization and credentials on enabled MCP grants",
+    "ui_surface": "none (agent API only)",
+    "state": "verified",
    "evidence": {
-    "registration": "none \u2014 no route literal in services/admin/handlers (verified by grep over services/)",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:145 \u2014 client renders explicit \"endpoint not available\" state on 404"
+     "registration": "services/admin/handlers/router_mcp.go:62 (mountMCPUserCredentials)",
+     "openapi": "listMCPUserCredentials"
    },
-   "next_leaf": "backend wiring leaf: mount ListMCPUserCredentials (root-only + S01) or retire the client call"
+    "next_leaf": null
   },
   {
    "capability_id": "cap-u02-DELETE-api-organizations-id-mcp-user-credentials-server-agent",
    "method": "DELETE",
-   "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agentId}",
-   "handler": "no admin route",
-   "handler_ref": "web/dashboard/src/api/mcpCredentials.ts:163-171",
-   "grant_scope": "unreachable",
-   "ui_surface": "mcp-credentials [mcpCredentials.ts:165]",
-   "state": "unavailable",
+    "path": "/api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}",
+    "handler": "h.deleteMCPUserCredential",
+    "handler_ref": "services/admin/handlers/router_mcp.go:63",
+    "grant_scope": "agent bearer key; own organization and agent ID, with an enabled grant on the named server",
+    "ui_surface": "none (agent API only)",
+    "state": "verified",
    "evidence": {
-    "registration": "none",
-    "openapi": "absent from snapshot",
-    "ui": "mcpCredentials.ts:165 \u2014 same honest-404 handling as the list call"
+     "registration": "services/admin/handlers/router_mcp.go:63 (mountMCPUserCredentials)",
+     "openapi": "deleteMCPUserCredential"
    },
-   "next_leaf": "same wiring leaf as cap-u01"
+    "next_leaf": null
   },
   {
    "capability_id": "cap-u03-POST-api-mcp-credentials-server",

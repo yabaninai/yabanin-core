@@ -196,12 +196,11 @@ func TestBoundaryCorpusOrgScopeMutations(t *testing.T) {
 	require.Contains(t, wNoRole.Body.String(), "do not have a role")
 }
 
-// TestBoundaryCorpusUIOnlyPinsRegression checks the unserved UI routes,
-// the documented alias and the accepted size of the admin inventory.
+// TestBoundaryCorpusUIOnlyPinsRegression catches accidental route removals.
 func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 	// Pin the inventory size independently of the route and spec comparison.
 	// Updating both sources together could otherwise hide accidental removals.
-	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 309,
+	require.Len(t, parseGoldenRoutes(t, adminRoutesGolden), 311,
 		"admin route inventory changed — update the golden/spec consciously, never silently")
 
 	// The T06 dashboard alias is served by the documented admin surface.
@@ -213,17 +212,14 @@ func TestBoundaryCorpusUIOnlyPinsRegression(t *testing.T) {
 		classifyUIAction(uiAction{Method: "POST", Path: "/api/tool-policies"}, adminSpec, gatewaySpec, adminGolden, gatewayGolden),
 		"the dashboard create must resolve through the documented API, not a golden-only surface")
 
-	// The remaining holes are exactly the pinned MC-4 pair, still unserved.
-	require.Len(t, uiActionBaselines.unserved, 2, "the pin set is the two MC-4 holes")
+	require.Empty(t, uiActionBaselines.unserved)
 	for _, probe := range []uiAction{
 		{Method: "GET", Path: "/api/organizations/{}/mcp/user-credentials"},
 		{Method: "DELETE", Path: "/api/organizations/{}/mcp/user-credentials/{}/{}"},
 	} {
-		require.Equal(t, "unserved",
+		require.Equal(t, "admin-spec",
 			classifyUIAction(probe, adminSpec, gatewaySpec, adminGolden, gatewayGolden),
-			"pinned hole became served — retire the pin consciously")
-		require.NotEmpty(t, uiActionBaselines.unserved[probe.key()],
-			"unserved action must keep its pin with a reason")
+			"agent self-service must resolve through the documented admin API")
 	}
 }
 

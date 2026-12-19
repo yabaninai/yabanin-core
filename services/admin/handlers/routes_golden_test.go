@@ -7,7 +7,7 @@ package handlers
 // management, the classifier feedback collector) and pins, per route, the
 // complete middleware chain in auth/CSRF/permission classes:
 //
-//	public | service | portal+portal-csrf | session[+csrf][+root][+global][+orgscope][+org]
+//	public | service | agent | portal+portal-csrf | session[+csrf][+root][+global][+orgscope][+org]
 //
 // A route added, removed, remounted, or moved to a different guard group
 // turns the test red with a line diff. Golden files are data: update them
@@ -124,37 +124,32 @@ func goldenHandlersWithStore(tb testing.TB) (*AdminHandlers, *mockStore) {
 // middleware (timeout, body limits, security headers, rate limits) is out of
 // scope. Case order matters: PortalCSRFValidation contains CSRFValidation.
 func chainClasses(middlewares []func(http.Handler) http.Handler) []string {
+	classes := []struct{ fragment, class string }{
+		{"PortalAuthMiddleware", "portal"},
+		{"PortalCSRFValidation", "portal-csrf"},
+		{"ChiAuthMiddleware", "session"},
+		{"CSRFValidation", "csrf"},
+		{"MustBeRoot", "root"},
+		{"RequireGlobalAuditRead", "global"},
+		{"OrgScopeMiddleware", "orgscope"},
+		{"RequireOrgPermission", "org"},
+		{"AuthFromHeader", "service"},
+		{"scimAuthMiddleware", "scim"},
+		{"mcpCredentialAgentAuth", "agent"},
+	}
 	var out []string
 	seen := make(map[string]bool)
-	add := func(class string) {
-		if !seen[class] {
-			seen[class] = true
-			out = append(out, class)
-		}
-	}
 	for _, mw := range middlewares {
 		name := runtime.FuncForPC(reflect.ValueOf(mw).Pointer()).Name()
-		switch {
-		case strings.Contains(name, "PortalAuthMiddleware"):
-			add("portal")
-		case strings.Contains(name, "PortalCSRFValidation"):
-			add("portal-csrf")
-		case strings.Contains(name, "ChiAuthMiddleware"):
-			add("session")
-		case strings.Contains(name, "CSRFValidation"):
-			add("csrf")
-		case strings.Contains(name, "MustBeRoot"):
-			add("root")
-		case strings.Contains(name, "RequireGlobalAuditRead"):
-			add("global")
-		case strings.Contains(name, "OrgScopeMiddleware"):
-			add("orgscope")
-		case strings.Contains(name, "RequireOrgPermission"):
-			add("org")
-		case strings.Contains(name, "AuthFromHeader"):
-			add("service")
-		case strings.Contains(name, "scimAuthMiddleware"):
-			add("scim")
+		for _, c := range classes {
+			if !strings.Contains(name, c.fragment) {
+				continue
+			}
+			if !seen[c.class] {
+				seen[c.class] = true
+				out = append(out, c.class)
+			}
+			break
 		}
 	}
 	return out
@@ -216,7 +211,7 @@ func goldenChains(tb testing.TB) []routeChain {
 func renderGolden(routes []routeChain) string {
 	var b strings.Builder
 	b.WriteString("# IMP-60 golden admin route inventory (fully-wired SetupRouter).\n")
-	b.WriteString("# Format: <METHOD> <pattern> <chain>; chain classes: public|service|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.\n")
+	b.WriteString("# Format: <METHOD> <pattern> <chain>; chain classes: public|service|agent|portal+portal-csrf|session+csrf[+root][+global][+orgscope][+org]|scim.\n")
 	b.WriteString("# Regenerate ONLY with: ROUTES_GOLDEN_UPDATE=1 go test ./services/admin/handlers/ -run TestAdminRoutesGolden\n")
 	fmt.Fprintf(&b, "# %d routes\n", len(routes))
 	for _, c := range routes {

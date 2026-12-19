@@ -49,7 +49,7 @@ describe('R101 failure wiring of the newly smoked screens', () => {
       'best-effort label chips fail to empty (documented; the detail view is authoritative)')
   })
 
-  it('McpCredentialsPage: fail-closed while /api/me is pending; load errors get a retry; a null user-credential list is an explicit unavailable notice', () => {
+  it('McpCredentialsPage: root registry reads fail closed and the agent-only API is not called', () => {
     const src = pageSrc('McpCredentialsPage.tsx')
     assert.ok(src.includes('if (perms.loading || !perms.isRoot) return'),
       'the root-only read never fires before the rights answer landed')
@@ -57,10 +57,10 @@ describe('R101 failure wiring of the newly smoked screens', () => {
       'a failed load clears the tables and records the server reason')
     assert.ok(src.includes('<StateNotice state="error" message={loadError} action={{ label: t(\'common.retry\'), onClick: () => void load() }} />'),
       'the load failure offers exactly one retry action')
-    assert.ok(src.includes('{userCreds === null ? ('),
-      'an unavailable per-user endpoint renders the explicit unavailable branch')
+    assert.doesNotMatch(src, /\blistMcpUserCredentials\b/,
+      'a dashboard session must not call the agent-only endpoint or trigger a sign-in prompt')
     assert.ok(src.includes("t('mcpCreds.userUnavailable')"),
-      '…with the documented unavailable copy (never a fake empty table)')
+      'the agent-only section keeps an explicit notice, never a fake empty table')
   })
 
   it('GuardrailsPage: the card gate is delegated to the pinned model (fail-closed while /api/me loads)', () => {

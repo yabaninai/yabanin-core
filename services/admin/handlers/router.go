@@ -282,9 +282,12 @@ type mcpDeps struct {
 	// The server-level MCP credential store (nil = the credential
 	// routes answer 503) and the gateway cache-invalidation bumper (nil =
 	// TTL-only staleness bound on the gateway side).
-	credStore          MCPCredentialStore
-	credsVersionBumper MCPCredsVersionBumper
-	userCredLifecycle  MCPUserCredLifecycle
+	credStore             MCPCredentialStore
+	credsVersionBumper    MCPCredsVersionBumper
+	userCredLifecycle     MCPUserCredLifecycle
+	userCredStore         MCPUserCredentialStore
+	userCredResolver      *auth.Resolver
+	userCredVersionBumper MCPCredsVersionBumper
 	// dnsResolver overrides SSRF-guard DNS resolution (QG2-D3 test seam,
 	// same-package tests only; nil = bounded default resolver in production).
 	dnsResolver func(ctx context.Context, host string) ([]net.IP, error)
@@ -732,6 +735,7 @@ func (h *AdminHandlers) SetupRouter() http.Handler {
 	h.mountAudit(protected)                   // root-only audit journal + cross-org aggregates
 	h.mountRootAdmin(protected)               // root-only CRUD, one mount per domain file
 	h.mountFeedback(r)                        // classifier feedback (API-key auth, not admin-only)
+	h.mountMCPUserCredentials(r)
 
 	r.Mount("/", protected)
 

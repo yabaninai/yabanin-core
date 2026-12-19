@@ -17,6 +17,8 @@ info:
     - `root` — MustBeRoot (platform operator only)
     - `scim` — OP-13 SCIM bearer token (scimAuthMiddleware, `/scim/v2`);
       organization-scoped to the token's org
+    - `agent` — agent-principal bearer key, limited to its own organization,
+      identity, and enabled MCP server grants; admin sessions do not bypass it.
     - `org:<perm>` — RequireOrgPermission, org-scoped role permission
       (pkg/adminstore/permissions.go); root bypasses.
 
@@ -40,11 +42,25 @@ servers:
   - url: http://localhost:9091
 
 components:
+  securitySchemes:
+    MCPAgentKey:
+      type: http
+      scheme: bearer
+      description: Active Yabanin agent-principal key (`yag_`).
   schemas:
     Error:
       type: object
       properties:
         error: {type: string}
+    MCPUserCredentialMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, name, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, description: MCP server name}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: Omitted if the credential does not expire}
     SignedGuardPackCoverage:
       type: object
       additionalProperties: false
@@ -2068,6 +2084,47 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: name, in: path, required: true, schema: { type: string } }
       responses: { "200": { description: Credential deleted } }
+
+  /api/organizations/{id}/mcp/user-credentials:
+    get:
+      summary: List your own MCP credential metadata
+      description: Only credentials owned by the calling agent on servers with an enabled grant are returned. Returns an empty array when no such credentials exist.
+      operationId: listMCPUserCredentials
+      x-permission: agent
+      security: [{MCPAgentKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: Credential metadata (no credential values or masks)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MCPUserCredentialMetadata'}
+        "401": {description: Agent bearer key missing}
+        "403": {description: "Inactive or wrong principal, wrong organization, or no enabled grant"}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
+  /api/organizations/{id}/mcp/user-credentials/{server}/{agent_id}:
+    delete:
+      summary: Revoke one of your own MCP credentials
+      description: The agent must own the credential and hold an enabled grant on the named server. A repeat request with the same grant returns 404.
+      operationId: deleteMCPUserCredential
+      x-permission: agent
+      security: [{MCPAgentKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: server, in: path, required: true, schema: {type: string}}
+        - {name: agent_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Audit-Reason, in: header, schema: {type: string, maxLength: 512}}
+      responses:
+        "204": {description: Credential deleted}
+        "401": {description: Agent bearer key missing}
+        "403": {description: "Inactive or wrong principal, wrong organization, or no enabled grant on this server"}
+        "404": {description: MCP server or credential not found}
+        "500": {description: Internal error}
+        "503": {description: Credential store not configured}
 
   # ── Root-only: tool policies ──────────────────────────────────────────
   /api/tool-policies:

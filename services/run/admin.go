@@ -563,12 +563,15 @@ func adminWireDataPlane(ctx context.Context, h *handlers.AdminHandlers, pool *pg
 	}
 
 	cacheStore := cache.NewStore(pool)
+	var mcpCredBumper handlers.MCPCredsVersionBumper
 	if rdb != nil {
+		mcpCredBumper = cli.NewMCPCredsVersionStore(rdb, logger.With("component", "mcpcreds-versions"))
 		redisStore := cache.NewRedisStore(rdb, 24*time.Hour)
 		h.SetCacheInvalidator(cache.NewInvalidator(redisStore, cacheStore, rdb))
 		// cache.Warmer was removed (it wrote unsigned entries the gateway
 		// always rejected); POST /api/cache/warm answers 410 from the handler.
 	}
+	h.SetMCPUserCredentialStore(store, pool, mcpCredBumper)
 	h.SetPolicyLoader(cache.NewPolicyCache(60 * time.Second))
 
 	// Unwired deployments answer 501 on the experiment routes.

@@ -163,13 +163,11 @@ for one path is a contract hazard worth resolving in a follow-up leaf.
 snapshot has a single `me` operation. Both records are kept with their distinct
 grant scopes; no action needed beyond keeping both documented.
 
-### R5 — MCP user-credentials: dashboard calls with no admin route
+### R5 — MCP user-credentials: agent self-service only
 
-`mcpCredentials.ts` calls `GET`/`DELETE /api/organizations/{id}/mcp/user-credentials`.
-No admin route mounts them (verified across `services/`); the store method
-(`adminstore.Store.ListMCPUserCredentials`) exists and the client renders an honest
-"endpoint not available" state on 404. Recorded as `unavailable` (cap-u01/u02);
-suggested leaf: mount the read root-only+S01 or retire the client call.
+The list and single-row delete routes are now registered and documented (cap-u01/u02).
+They require an agent bearer key and enforce ownership and enabled server grants.
+A dashboard admin session does not provide that identity, even for root.
 
 ### R6 — Dashboard depends on gateway agent-principal MCP flows
 
