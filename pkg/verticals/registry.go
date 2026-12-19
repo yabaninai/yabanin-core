@@ -3,6 +3,7 @@ package verticals
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 )
 
@@ -131,14 +132,22 @@ func (r *Registry) List() []string {
 	return ids
 }
 
+// MetadataReplacer lets a vertical return a complete metadata map, including
+// deletions, when ReplacesMetadata is true. Other verticals return updates
+// that the registry merges into the request.
+type MetadataReplacer interface {
+	ReplacesMetadata() bool
+}
+
 // PreTransform runs Transform on all enabled verticals for an org in sequence.
-// Each vertical's output becomes the next vertical's input.
+// The chain owns its metadata copy. Each output becomes the next input.
 func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (context.Context, Request, error) {
 	vIDs := r.EnabledFor(orgID)
 	if len(vIDs) == 0 {
 		return ctx, in, nil
 	}
 
+	in.Metadata = maps.Clone(in.Metadata)
 	for _, vid := range vIDs {
 		v := r.Get(vid)
 		if v == nil {
@@ -153,7 +162,6 @@ func (r *Registry) PreTransform(ctx context.Context, orgID string, in Request) (
 	return ctx, in, nil
 }
 
-// PreTransformSingle runs Transform on one vertical.
 func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Context, Request, error) {
 	newCtx, resp, err := v.Transform(ctx, in)
 	if err != nil {
@@ -164,11 +172,13 @@ func preTransformOne(ctx context.Context, v Vertical, in Request) (context.Conte
 	}
 	in.ModelRequested = resp.Model
 	in.Prompt = resp.Prompt
+	if replacer, ok := v.(MetadataReplacer); ok && replacer.ReplacesMetadata() {
+		in.Metadata = resp.Metadata
+		return newCtx, in, nil
+	}
 	if in.Metadata == nil && len(resp.Metadata) > 0 {
 		in.Metadata = make(map[string]string, len(resp.Metadata))
 	}
-	for k, mv := range resp.Metadata {
-		in.Metadata[k] = mv
-	}
+	maps.Copy(in.Metadata, resp.Metadata)
 	return newCtx, in, nil
 }
