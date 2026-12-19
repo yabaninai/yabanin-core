@@ -11,12 +11,13 @@ import (
 	"sync"
 )
 
-// ErrCapability means the verified program did not declare the requested operation.
+// ErrCapability means a required implementation or declared operation is unavailable.
 var ErrCapability = errors.New("vertical profile: capability unavailable")
 
 type programDoc struct {
 	Requires  map[string]majorRange     `json:"requires"`
 	Version   int                       `json:"version"`
+	Services  []jsontext.Value          `json:"services"`
 	State     map[string]jsontext.Value `json:"state"`
 	Matchers  map[string]jsontext.Value `json:"matchers"`
 	Evaluate  evaluation                `json:"evaluate"`
@@ -37,6 +38,8 @@ type Program struct {
 	pipeline       pipeline
 	export         export
 	cost           *costModel
+	services       []ServiceDecl
+	serviceCheck   string
 }
 
 // Program returns the instance's verified program, or ErrCapability if none is declared.
@@ -86,16 +89,18 @@ func invalidOperator(path, field, tag string, known ...string) error {
 	return invalidField(path + "." + field)
 }
 
-func compileProgram(raw jsontext.Value) (*Program, error) {
+func compileProgram(raw jsontext.Value, host CapabilitySet) (*Program, error) {
 	var d programDoc
 	if !variant(raw, &d, "version evaluate transform report") || hasNull(raw) {
 		return nil, invalidField("program")
 	}
-	if d.Version != 1 {
-		return nil, invalidField("program.version")
+	services, check, err := compileServices(&d, host)
+	if err != nil {
+		return nil, err
 	}
 	p := &Program{sets: make(map[string]map[string]bool), tables: make(map[string]map[string]string), matchers: make(map[string]*detector), evaluation: d.Evaluate, pipeline: d.Transform, export: d.Report}
-	if err := d.resolve(); err != nil {
+	p.services, p.serviceCheck = services, check
+	if err := d.resolve(host); err != nil {
 		return nil, err
 	}
 	if err := p.compileFields(&d); err != nil {

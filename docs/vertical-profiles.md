@@ -158,3 +158,41 @@ do not change the file digest. Each instance holds its own runtime state:
 recreating it or restarting the process resets rule overrides, defense pool
 entries, finance allow-list entries and pending markers, and carbon factor and
 budget changes. Rollback restores the selected files, not that runtime state.
+
+## Program service declarations
+
+`vertical.profile.v1` keeps its original marker and program v1 formats. For a
+service declaration, set the nested `program.version` to `2`. Keep the local
+program's `requires`, `evaluate`, `transform` and `report`. Add `services`
+with 1–16 unique logical IDs. Each declaration is a capability requirement;
+the installed major must fall between `min_major` and `max_major`, inclusive.
+Core supplies `local_operators` and `cost_records` at major 1. Neither
+`remote_lookup` nor `remote_evaluate` is installed, so `profile.Load` refuses
+a service program with `ErrCapability`. Inspection does not contact a service.
+
+Example `services` entry (synthetic schema pins):
+
+```json
+{
+  "id": "example.scan", "capability": "remote_evaluate", "min_major": 1, "max_major": 2,
+  "input": {"id": "input.v1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "output": {"id": "output.v1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+  "projection": {"field": "prompt", "wire": "text", "type": "string"},
+  "channel": "chat_input_text", "deadline": "250ms",
+  "request_byte_cap": 4096, "reply_byte_cap": 1024, "max_in_flight": 2,
+  "max_cost": 0, "effect": "mandatory"
+}
+```
+
+Only the string `prompt` may be projected. `wire` names one literal JSON member:
+an ASCII letter followed by up to 63 ASCII letters, digits or underscores.
+The deadline is a positive Go duration of at most 30 seconds. Each byte cap
+is 1–1,048,576; `max_in_flight` is 1–64. `max_cost` is a required nonnegative
+integer in micro-USD, including zero for no charge. `effect` is `mandatory` or
+`advisory`; both require the declared capability. Destination, credential and
+executable members are invalid.
+
+At most one `transform.steps` entry may reference a declared service:
+`{"op":"service_check","service_id":"example.scan"}`. A verified program's
+`Services()` returns a copy of its declarations; `ServiceCheck()` returns the
+selected ID or the empty string. A local transform cannot execute this check.

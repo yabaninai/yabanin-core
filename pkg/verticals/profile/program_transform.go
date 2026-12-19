@@ -81,6 +81,11 @@ func (x *pipeline) compile(p *Program) error {
 }
 func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
 	op := discriminator(raw, "op")
+	if op == "service_check" && p.serviceCheck != "" {
+		// Local transforms cannot discharge a scoped gateway service check.
+		x.actions = append(x.actions, func(*execution) error { return ErrCapability })
+		return nil
+	}
 	if op == "substitute_if_over" {
 		if err := validateNumbers(raw, "missing_current", "fraction"); err != nil {
 			return err
