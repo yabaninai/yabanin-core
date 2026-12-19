@@ -7,6 +7,7 @@ import (
 	"slices"
 )
 
+// MaxRequestAttempts is the number of dispatch ordinals one capture retains.
 const MaxRequestAttempts = 256
 
 var errAttemptMetadata = errors.New("invalid attempt metadata")
@@ -31,6 +32,7 @@ type AttemptRecord struct {
 	EndMS          *int64 `json:"end_ms"`
 }
 
+// AttemptCapture is the bounded per-request record of dispatched attempts.
 // Dispatched counts all dispatches, including those beyond the retention cap.
 // Records contains only retained ordinals; an explicitly witnessed zero can be complete.
 type AttemptCapture struct {
@@ -39,8 +41,10 @@ type AttemptCapture struct {
 	Records           []AttemptRecord `json:"records"`
 }
 
+// ValidTarget reports whether a dispatch target label is well formed.
 func ValidTarget(name string) bool { return len(name) <= 128 && attemptTarget.MatchString(name) }
 
+// Shape orders the retained records and reports the coverage class.
 func (c AttemptCapture) Shape() ([]AttemptRecord, string, error) {
 	if c.Dispatched < 0 || len(c.Records) > MaxRequestAttempts {
 		return nil, "", errAttemptMetadata

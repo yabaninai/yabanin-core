@@ -8,11 +8,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrAttemptPage reports an invalid attempt page request.
 var ErrAttemptPage = errors.New("invalid attempt page")
 
+// DefaultAttemptPageSize is the page size used when a caller sends none.
 const DefaultAttemptPageSize = 25
+
+// MaxAttemptPageSize bounds how many attempts one page may return.
 const MaxAttemptPageSize = 100
 
+// AttemptPage is one bounded page of sealed attempt records.
 type AttemptPage struct {
 	SchemaVersion int             `json:"schema_version"`
 	Coverage      string          `json:"coverage"`
@@ -21,6 +26,7 @@ type AttemptPage struct {
 	NextCursor    string          `json:"next_cursor,omitempty"`
 }
 
+// RequestAttempts reads one cursor-bound page for the organization and request.
 func (s *Store) RequestAttempts(ctx context.Context, org, request string, key int64, limit int, cursor string) (*AttemptPage, error) {
 	if limit < 1 || limit > MaxAttemptPageSize {
 		return nil, ErrAttemptPage

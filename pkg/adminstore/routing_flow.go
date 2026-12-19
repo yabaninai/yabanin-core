@@ -12,9 +12,11 @@ import (
 const (
 	// RoutingFlowDefaultLimit and RoutingFlowMaxLimit bound aggregate rows per page.
 	RoutingFlowDefaultLimit = 50
-	RoutingFlowMaxLimit     = 200
-	RoutingFlowMaxWindow    = 90 * 24 * time.Hour
-	routingFlowTimeout      = 5 * time.Second
+	// RoutingFlowMaxLimit bounds the transition rows one flow page may return.
+	RoutingFlowMaxLimit = 200
+	// RoutingFlowMaxWindow is the widest half-open window one flow read accepts.
+	RoutingFlowMaxWindow = 90 * 24 * time.Hour
+	routingFlowTimeout   = 5 * time.Second
 )
 
 // RoutingFlowQuery selects one organization's recorded terminal transitions.

@@ -24,8 +24,11 @@ type LoopConfig struct {
 type StepOutcome uint8
 
 const (
+	// StepSucceeded marks a step event whose outcome class is success.
 	StepSucceeded StepOutcome = iota + 1
+	// StepFailed marks a step event whose outcome class is failure.
 	StepFailed
+	// StepCanceled marks a step event canceled before completion.
 	StepCanceled
 )
 
@@ -48,9 +51,13 @@ type LoopStream struct {
 type LoopReason uint8
 
 const (
+	// LoopThresholdReached is the reason emitted when identical steps repeat too often.
 	LoopThresholdReached LoopReason = iota + 1
+	// LoopBelowThreshold is emitted when repetition stays within the threshold.
 	LoopBelowThreshold
+	// LoopEmptyStream is emitted when no usable step event was supplied.
 	LoopEmptyStream
+	// LoopTruncated is emitted when the stream was cut before its end.
 	LoopTruncated
 	LoopTooManySteps
 	LoopMissingRequestKey

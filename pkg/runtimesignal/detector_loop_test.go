@@ -18,8 +18,8 @@ func loopStream(steps ...signal.LoopStep) signal.LoopStream {
 	}
 }
 
-func loopStep(id string, ms time.Duration) signal.LoopStep {
-	return signal.LoopStep{Identity: id, At: epoch.Add(ms * time.Millisecond), Outcome: signal.StepSucceeded}
+func loopStep(id string, ms int64) signal.LoopStep {
+	return signal.LoopStep{Identity: id, At: epoch.Add(time.Duration(ms) * time.Millisecond), Outcome: signal.StepSucceeded}
 }
 
 func TestDetectAgentLoopWindow(t *testing.T) {

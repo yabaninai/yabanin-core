@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrAttemptConflict reports a replay that disagrees with sealed observations.
 var ErrAttemptConflict = errors.New("attempt set conflicts with sealed observations")
 
 const attemptColumns = `ordinal, hop, pass, candidate_id, provider, model_requested, outcome, no_send, http_status, termination, error_class, start_ms, first_byte_ms, end_ms`

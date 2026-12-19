@@ -44,7 +44,10 @@ func TestPricingVerifyOfflineRatesRefusesInvalidPack(t *testing.T) {
 	require.NotEqual(t, body, tampered)
 	dir := t.TempDir()
 	badPath := filepath.Join(dir, "tampered.pack.json")
-	require.NoError(t, os.WriteFile(badPath, tampered, 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile("tampered.pack.json", tampered, 0o600))
 
 	for _, tc := range []struct{ name, pack, previous, wantErr string }{
 		{"changed rate", badPath, offlineRatesPrevious, "pack_sha256 mismatch"},

@@ -28,7 +28,11 @@ func sequenceAbstention(previous, current uint64) DetectorAbstention {
 
 // A strictly increasing sequence with a wider span than its sample count has missing events.
 func sequenceHasGap(first, last uint64, count int) bool {
-	return last-first != uint64(count-1)
+	span := uint64(0)
+	if count > 1 {
+		span = uint64(count - 1)
+	}
+	return last-first != span
 }
 
 func validDetectorID(id string) bool {

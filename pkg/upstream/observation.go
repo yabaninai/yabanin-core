@@ -15,6 +15,7 @@ type ExchangeObserver interface {
 }
 type observerKey struct{}
 
+// WithExchangeObserver attaches a bounded per-exchange observer to the context.
 func WithExchangeObserver(ctx context.Context, o ExchangeObserver) context.Context {
 	return context.WithValue(ctx, observerKey{}, o)
 }

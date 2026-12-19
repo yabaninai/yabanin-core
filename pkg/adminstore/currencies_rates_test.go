@@ -243,8 +243,8 @@ func TestRatesCatalog_OfflineServingProjection(t *testing.T) {
 
 	known, ok := pricer.Lookup("offline-fixture", "known")
 	require.True(t, ok)
-	require.Equal(t, 2.5, known.InputPerM)
-	require.Equal(t, 10.75, known.OutputPerM)
+	require.InDelta(t, 2.5, known.InputPerM, 0)
+	require.InDelta(t, 10.75, known.OutputPerM, 0)
 	free, ok := pricer.Lookup("offline-fixture", "free")
 	require.True(t, ok)
 	require.Zero(t, free.InputPerM)
