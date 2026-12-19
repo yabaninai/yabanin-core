@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"time"
 
@@ -16,10 +15,11 @@ import (
 )
 
 type attemptJournal struct {
-	mu      sync.Mutex
-	origin  time.Time
-	hops    int
-	capture attemptmeta.AttemptCapture
+	mu         sync.Mutex
+	origin     time.Time
+	hops       int
+	dispatched int
+	capture    attemptmeta.CaptureBuilder
 }
 
 type attemptHop struct {
@@ -38,7 +38,6 @@ func observedCandidates(ctx context.Context, origin time.Time, fn router.Attempt
 	j := &h.attempts
 	j.mu.Lock()
 	j.origin = origin
-	j.capture.LifecycleComplete = true
 	j.mu.Unlock()
 	return func(ctx context.Context, mi resolver.ModelInfo) (int, error) {
 		j.mu.Lock()
@@ -64,7 +63,7 @@ type observedPass struct {
 	sent, notSent   bool
 	status          int
 	first           *int64
-	index           int
+	record          *attemptmeta.AttemptRecord
 }
 
 func (h *attemptHop) pass(mi resolver.ModelInfo) *observedPass {
@@ -73,7 +72,7 @@ func (h *attemptHop) pass(mi resolver.ModelInfo) *observedPass {
 	if provider == "" {
 		provider = "openai"
 	}
-	return &observedPass{hop: h, model: mi.ModelName, provider: provider, pass: h.passes, start: time.Now(), index: -1}
+	return &observedPass{hop: h, model: mi.ModelName, provider: provider, pass: h.passes, start: time.Now()}
 }
 
 func observePass(ctx context.Context, mi resolver.ModelInfo) (context.Context, *observedPass) {
@@ -92,15 +91,14 @@ func (p *observedPass) Dispatch() {
 }
 func (p *observedPass) Answer(status int) {
 	p.status = status
-	if p.index < 0 || status < 100 || status > 599 {
+	if p.record == nil || status < 100 || status > 599 {
 		return
 	}
 	j := p.hop.journal
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	r := &j.capture.Records[p.index]
-	r.Status = &status
-	r.Outcome = "executed"
+	p.record.Status = &status
+	p.record.Outcome = "executed"
 }
 func (p *observedPass) TransportFailure(err error) { p.notSent = retry.DefinitelyNotSent(err) }
 func (p *observedPass) FirstBodyByte()             { p.first = p.offset(time.Now()) }
@@ -116,15 +114,9 @@ func (p *observedPass) reserve() {
 	j := p.hop.journal
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	c := &j.capture
-	c.Dispatched++
-	if c.Dispatched > attemptmeta.MaxRequestAttempts || !attemptmeta.ValidTarget(p.hop.candidate) || !attemptmeta.ValidTarget(p.model) || !attemptmeta.ValidTarget(p.provider) {
-		c.LifecycleComplete = false
-		return
-	}
-	p.index = len(c.Records)
-	c.Records = append(c.Records, attemptmeta.AttemptRecord{
-		Ordinal: c.Dispatched, Hop: p.hop.hop, Pass: p.pass,
+	j.dispatched++
+	p.record = j.capture.Observe(attemptmeta.AttemptRecord{
+		Ordinal: j.dispatched, Hop: p.hop.hop, Pass: p.pass,
 		CandidateID: p.hop.candidate, Provider: p.provider, ModelRequested: p.model,
 		StartMS: p.offset(p.start), Outcome: "unknown", Termination: "unknown",
 	})
@@ -165,13 +157,13 @@ func (p *observedPass) end(at time.Time, term, class string) {
 	if !p.sent {
 		p.reserve()
 	}
-	if p.index < 0 {
+	if p.record == nil {
 		return
 	}
 	j := p.hop.journal
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	r := &j.capture.Records[p.index]
+	r := p.record
 	if !p.sent || p.notSent {
 		r.NoSend = true
 		r.Outcome = "not_executed"
@@ -188,14 +180,7 @@ func (j *attemptJournal) snapshot() *attemptmeta.AttemptCapture {
 	if j.origin.IsZero() {
 		return nil
 	}
-	c := j.capture
-	c.Records = slices.Clone(c.Records)
-	for _, row := range c.Records {
-		if row.EndMS == nil || row.Termination == "unknown" {
-			c.LifecycleComplete = false
-			break
-		}
-	}
+	c := j.capture.Snapshot()
 	return &c
 }
 

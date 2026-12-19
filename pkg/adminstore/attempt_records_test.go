@@ -3,6 +3,7 @@ package adminstore
 import (
 	"testing"
 
+	"github.com/reireirei/yabanin/pkg/attemptmeta"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,6 +47,23 @@ func TestAttemptCaptureBounds(t *testing.T) {
 	}
 	_, _, err := (AttemptCapture{Dispatched: 257, LifecycleComplete: true, Records: append(rows, answeredAttempt(257))}).Shape()
 	require.Error(t, err)
+}
+
+func TestAttemptCaptureBuilderRetainsFirstOrdinals(t *testing.T) {
+	var builder attemptmeta.CaptureBuilder
+	for n := 257; n >= 1; n-- {
+		builder.Observe(answeredAttempt(n))
+	}
+	c := builder.Snapshot()
+	require.Equal(t, 257, c.Dispatched)
+	require.Len(t, c.Records, 256)
+	for i, row := range c.Records {
+		require.Equal(t, i+1, row.Ordinal)
+	}
+	rows, coverage, err := c.Shape()
+	require.NoError(t, err)
+	require.Equal(t, c.Records, rows)
+	require.Equal(t, "partial", coverage)
 }
 
 func TestAttemptCaptureRejectsInvalidMetadata(t *testing.T) {
