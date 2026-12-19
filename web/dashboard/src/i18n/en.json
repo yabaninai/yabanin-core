@@ -1749,6 +1749,10 @@
       "limit": "At least one version reached 10,000 matches. Only the reported rows were compared.",
       "total": "Reported matches · {{total}}",
       "capped": "Limit reached",
+      "firstDifference": "First difference at match {{position}}",
+      "jumpCurrent": "Go to difference in current version",
+      "jumpPrevious": "Go to difference in previous version",
+      "missing": "No match at this position",
       "rule": "Rule ID"
     },
     "simulateTitle": "Simulate (detect-only preview)",
