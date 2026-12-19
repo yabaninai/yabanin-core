@@ -16,18 +16,39 @@ Keep it in `packs/verticals` beside the executable or set
 Use `carbon.Load("", "")` to check the shipped profile, or
 `carbon.Load(dir, digest)` with an absolute directory and independently trusted
 lowercase SHA-256 pin for a compatible `carbon_brsr` / `GLOBAL` cost program.
-`Load` returns an error if verification fails. `carbon.New()` uses the shipped
-pin and returns an unavailable instance on failure. An unavailable pack denies
-evaluation and transformation, returns no report, and exposes no active rules.
-Construct a new instance after restoring the asset; loaded instances do not
-reread it. The package-level `EstimateTokens` caches the shipped estimator on
-first use and panics with the load error if it cannot initialize.
+`Load` returns no pack and an error if verification fails. `carbon.New()` uses
+the shipped pin and returns an unavailable instance on failure. Construct a new
+instance after restoring the asset; existing instances do not reread it.
+
+Both a zero-value `carbon.Pack{}` (even if the shipped asset is present) and an
+instance created by `New` with a missing asset behave as follows:
+
+| API | Behavior |
+| --- | --- |
+| `ID`, `Region` | Return `carbon_brsr` and `GLOBAL`. |
+| `Name`, `Description` | Return empty strings. |
+| `Pack.DefaultRules`, `SetRules` | Return a zero rule; writes are ignored. |
+| `Evaluate` | Denies even with override rules and reports the availability error as its reason. |
+| `Transform` | Denies, returns the original context and an availability error, and leaves caller metadata unchanged. |
+| `Report` | Returns nil bytes and an availability error. |
+| `GetFactorChecked`, `GetBudgetChecked`, `EstimateGramsChecked` | Return a zero result and an availability error. |
+| `SetFactorChecked`, `SetBudgetChecked` | Return an availability error. |
+| `GetFactor`, `GetBudget`, `EstimateGrams`, `SetFactor`, `SetBudget` | Panic with the corresponding checked helper's error. |
+
+The zero-value error is `profile.ErrUnavailable`; a missing asset wraps that
+sentinel with the pack ID. Package-level `DefaultRules()` reads the shipped
+asset independently and returns a zero rule if verification fails.
+`EstimateTokensChecked` likewise uses the shipped asset, not a `Pack` receiver:
+it returns zero with the load error on failure, and `EstimateTokens` panics with
+the corresponding error. Both retry after failure and use the same cached
+estimator once verification succeeds.
 
 ## Estimates and bounds
 
-Each pack instance has its own in-memory model factors and organization budgets.
-Changing them does not affect other instances, and a new instance starts with
-seven shipped factors and no stored budgets. A missing budget defaults to
+Independent `New` or `Load` calls have independent state. A value copy of a
+`Pack` shares its revision (including rule overrides) and its mutable program
+(including factors and budgets) with the original. A new shipped instance
+starts with seven factors and no stored budgets. A missing budget defaults to
 1,000 grams. The estimator divides prompt bytes by four, rounding down. For a
 positive factor, estimated grams are the factor times the token count divided
 by one million; a missing or zero factor yields a flat 50 grams. These values
@@ -42,6 +63,7 @@ the byte lengths of `SystemPrompt`, `ModelRequested` and `OrgID`. Over-limit
 writes and transforms return `profile.ErrLimit`. Standalone `EstimateTokens`
 uses the length only and does not charge the transform's input limit.
 
+An empty requested model in `Transform` uses the missing-factor fallback.
 When estimated usage would exceed a budget, the transform can choose a
 configured model whose factor is below 70% of the current model's factor.
 For this comparison, a missing or zero current factor is treated as 50.
@@ -66,27 +88,26 @@ of the reporting methodology.
 
 ## Compatibility differences
 
-1. Negative or non-finite factors and limits, negative token counts and empty
-   model keys are rejected with `profile.ErrNumeric` rather than stored or
-   evaluated. Tokens are an `int`; non-finite arithmetic results are also
-   rejected. Use `SetFactorChecked`, `SetBudgetChecked` and
-   `EstimateGramsChecked` to handle errors. The legacy methods `SetFactor`,
-   `SetBudget` and `EstimateGrams` panic with the same error; `GetFactor` also
-   panics on an empty model key. The getters panic if the pack is unavailable.
+1. Negative or non-finite factors and limits, negative token counts, and empty
+   keys in `SetFactor`, `GetFactor` and `EstimateGrams` are rejected with
+   `profile.ErrNumeric`. Tokens are an `int`; non-finite arithmetic results are
+   also rejected. Use the `Checked` helpers to handle errors instead of panics.
 2. Only positive factors are eligible for substitution; a zero factor can be
    stored but is not a candidate.
 3. Equal lowest factors select the lexicographically first model key instead
    of depending on map iteration order.
 4. `SetRules` copies input slices and `DefaultRules` returns copies.
-5. A zero-value `carbon.Pack{}` is unavailable and fails closed even when the
-   shipped file is present. Use `New` or `Load` to initialize a pack.
+5. Aggregate reports sum usage in lexicographic budget-key order rather than
+   legacy map iteration order. Floating-point addition is not associative, so
+   nonzero stored usage can round differently. The public carbon API cannot
+   increment usage; this rounding case is tested with internally seeded records.
 6. Unchanged legacy behavior: the report uses a four-decimal JSON number and
    the `status` and `data` literals `experimental` and `in_memory_estimates`.
    On remap, `original_model` names the replacement and the usage and limit
    metadata use `%.2f` formatting. Factors are keyed by model, not provider;
    budgets are keyed by organization, and `SetBudget` resets usage and days.
    A non-finite aggregate total returns no report and a `*json.MarshalerError`
-   for `carbon.reportGrams`.
+   for the float64-backed `carbon.reportGrams`.
 
 Public Go constants remain as source-compatible identifiers, not an evaluator.
 
@@ -100,9 +121,11 @@ On the published route, enable requests for any other vertical name are
 refused. Disable requests are not answered on the published route: they
 fail with 400 and change nothing.
 An HTTP response does not prove that traffic is passing through this pack.
-The short handler name differs from the pack identifier. No copy-and-paste
-activation recipe is offered here because it would imply functionality the
-handler does not provide.
+The short handler name differs from the pack identifier. The gateway loads the
+shipped adapter but does not accept an explicit carbon pin or match a carbon
+assignment to a verified digest. Its chat transform applies prompt changes, not
+model substitutions, so the library's remap does not establish upstream model
+selection.
 
 Before using the library in an integration, verify organization isolation,
 configuration persistence, gateway invocation, denial behavior, restart
