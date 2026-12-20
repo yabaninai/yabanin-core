@@ -194,6 +194,56 @@ export interface RequestDetail {
   }
 }
 
+export interface RequestAttemptSelection {
+  orgId: string
+  requestId: string
+  rowKey: string
+}
+
+const ATTEMPT_OUTCOMES = ['executed', 'not_executed', 'unknown'] as const
+const ATTEMPT_TERMINATIONS = ['unknown', 'completed', 'client_cancel', 'upstream_error', 'idle_timeout', 'policy_denied', 'hedge_lost'] as const
+const ATTEMPT_ERRORS = ['', 'transport', 'upstream', 'timeout', 'canceled', 'policy', 'retry_suppressed_executed_outcome', 'retry_suppressed_unknown_outcome'] as const
+
+export interface RequestAttempt {
+  ordinal: number
+  hop: number
+  pass: number
+  candidate_id: string
+  provider: string
+  model_requested: string
+  outcome: typeof ATTEMPT_OUTCOMES[number]
+  no_send: boolean
+  http_status: number | null
+  termination: typeof ATTEMPT_TERMINATIONS[number]
+  error_class: typeof ATTEMPT_ERRORS[number]
+  start_ms: number | null
+  first_byte_ms: number | null
+  end_ms: number | null
+}
+
+export interface RequestAttemptPage {
+  schema_version: 1
+  coverage: 'unknown' | 'partial' | 'complete'
+  invocation_id?: string
+  attempts?: RequestAttempt[]
+  next_cursor?: string
+}
+
+export async function getRequestAttempts(
+  { orgId, requestId, rowKey }: RequestAttemptSelection,
+  { signal, limit, cursor }: Pick<RequestOptions, 'signal'> & { limit?: number; cursor?: string } = {},
+): Promise<RequestAttemptPage> {
+  const query = new URLSearchParams({ row_key: rowKey })
+  if (limit !== undefined) query.set('limit', String(limit))
+  if (cursor !== undefined) query.set('cursor', cursor)
+  const page = await readJSON<unknown>(
+    `/api/organizations/${encodeURIComponent(orgId)}/requests/${encodeURIComponent(requestId)}/attempts?${query}`,
+    { signal, cache: 'no-store' },
+  )
+  if (!isAttemptPage(page)) throw new Error('attempt page is missing or malformed')
+  return page
+}
+
 export async function getRequestDetail(
   orgId: string,
   requestId: string,
@@ -246,6 +296,52 @@ const textRecord: Shape = v => isRecord(v) && Object.values(v).every(isText)
 // Absent and null are one state for an optional field; a present one must
 // have the type the inspector renders it as.
 const optional = (v: unknown, is: Shape): boolean => v == null || is(v)
+
+const positiveInteger = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+const attemptTarget: Shape = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(v)
+const attemptClock: Shape = v => v === null || Number.isInteger(v)
+const nonEmptyText: Shape = v => typeof v === 'string' && v.length > 0
+
+const ATTEMPT_FIELDS: ReadonlyArray<[keyof RequestAttempt, Shape]> = [
+  ['ordinal', v => positiveInteger(v) && v <= 256], ['hop', positiveInteger], ['pass', positiveInteger],
+  ['candidate_id', attemptTarget], ['provider', attemptTarget], ['model_requested', attemptTarget],
+  ['outcome', v => ATTEMPT_OUTCOMES.some(code => code === v)], ['no_send', isBoolean],
+  ['http_status', v => v === null || (positiveInteger(v) && v >= 100 && v <= 599)],
+  ['termination', v => ATTEMPT_TERMINATIONS.some(code => code === v)],
+  ['error_class', v => ATTEMPT_ERRORS.some(code => code === v)],
+  ['start_ms', attemptClock], ['first_byte_ms', attemptClock], ['end_ms', attemptClock],
+]
+
+function isAttempt(v: unknown): v is RequestAttempt {
+  return isRecord(v) && ATTEMPT_FIELDS.every(([key, is]) => is(v[key]))
+    && v.no_send === (v.outcome === 'not_executed') && (v.http_status === null || v.outcome === 'executed')
+}
+
+function isAttemptList(v: unknown): boolean {
+  if (!Array.isArray(v) || v.length > 100) return false
+  let previous = 0
+  for (const attempt of v) {
+    if (!isAttempt(attempt) || attempt.ordinal <= previous) return false
+    previous = attempt.ordinal
+  }
+  return true
+}
+
+function isAttemptPage(v: unknown): v is RequestAttemptPage {
+  if (!isRecord(v) || v.schema_version !== 1) return false
+  if (v.coverage === 'unknown') {
+    return (v.invocation_id === undefined || nonEmptyText(v.invocation_id))
+      && v.attempts === undefined && v.next_cursor === undefined
+  }
+  if (v.coverage !== 'complete' && v.coverage !== 'partial') return false
+  return nonEmptyText(v.invocation_id) && isSealedAttemptPage(v)
+}
+
+function isSealedAttemptPage(v: Record<string, unknown>): boolean {
+  if (v.attempts !== undefined && !isAttemptList(v.attempts)) return false
+  if (v.next_cursor === undefined) return true
+  return nonEmptyText(v.next_cursor) && Array.isArray(v.attempts) && v.attempts.length > 0
+}
 
 const isInvocation: Shape = v => isRecord(v)
   && typeof v.seq === 'number' && typeof v.tool_name === 'string'

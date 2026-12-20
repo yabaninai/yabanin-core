@@ -3,6 +3,7 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { build } from 'vite'
+import type { RequestAttemptPage } from '../api/requests'
 
 // Real Chromium over the real inspector components; every /api and /auth call is a Playwright route shaped like the admin API contract. These controls prove the dashboard's fail-closed behavior only — the server's grant binding and retention enforcement are tested in Go.
 // Registered in package.json "test:browser" (the mandatory dashboard-browser gate), never in the unit "test" list, which must run without a browser runtime.
@@ -35,6 +36,25 @@ const GRANT_URL = '**/api/root/payload-grants'
 const SCOPED_READ = 'GET /api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17'
 const SCOPED_URL = '**/api/organizations/A/requests/r1?scope=payload.read_originals&row_key=17'
 const TOKEN = 'a3f1e2d3c4b5a697'.repeat(4)
+const ATTEMPT_URL = '**/api/organizations/A/requests/r1/attempts?*'
+const ATTEMPT_CURSOR = 'a8d0ef87-fe07-4c4f-ab0b-68fd173eec27'
+const ATTEMPT_FIRST: RequestAttemptPage = {
+  schema_version: 1, coverage: 'partial', invocation_id: '176c0cb0-10f9-4aaa-a8f5-b1e2dcf6cefd', next_cursor: ATTEMPT_CURSOR,
+  attempts: [{ ordinal: 1, hop: 1, pass: 1, candidate_id: 'recorded-primary', provider: 'fixture-a', model_requested: 'demo/chat',
+    outcome: 'executed', no_send: false, http_status: 503, termination: 'upstream_error', error_class: 'upstream',
+    start_ms: 10, first_byte_ms: null, end_ms: 90 }],
+}
+const ATTEMPT_NEXT: RequestAttemptPage = {
+  schema_version: 1, coverage: 'partial', invocation_id: '176c0cb0-10f9-4aaa-a8f5-b1e2dcf6cefd',
+  attempts: [
+    { ordinal: 2, hop: 2, pass: 1, candidate_id: 'recorded-overlap', provider: 'fixture-b', model_requested: 'demo/chat',
+      outcome: 'executed', no_send: false, http_status: 200, termination: 'completed', error_class: '',
+      start_ms: 40, first_byte_ms: 50, end_ms: 100 },
+    { ordinal: 4, hop: 3, pass: 1, candidate_id: 'recorded-refusal', provider: 'fixture-c', model_requested: 'demo/chat',
+      outcome: 'not_executed', no_send: true, http_status: null, termination: 'policy_denied', error_class: 'policy',
+      start_ms: 80, first_byte_ms: null, end_ms: null },
+  ],
+}
 const decision = (policy: string, org = 'A') => ({
   id: policy, org_id: org, request_id: 'r1', policy_id: policy, policy_version: 3,
   mode: 'enforce', verdict: 'deny', findings: [], findings_valid: true,
@@ -96,6 +116,7 @@ async function prepareInspector(page: Page, isRoot: boolean, row: object = detai
   await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
   await page.route('**/api/me', route => route.fulfill({ json: { id: 'tester', is_root: isRoot } }))
   await page.route('**/requests/r1?row_key=17', route => route.fulfill({ json: row }))
+  await page.route('**/requests/r1/attempts?*', route => route.fulfill({ json: { schema_version: 1, coverage: 'unknown' } }))
 }
 
 async function openInspector(page: Page) {
@@ -164,6 +185,138 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     browser = await chromium.launch({ chromiumSandbox: true })
   })
   after(async () => { await browser?.close() })
+
+  test('keyboard reads the table and appends the next sealed page to the same waterfall', async t => {
+    const page = await browser.newPage({ reducedMotion: 'reduce' })
+    const next = barrier()
+    t.after(async () => { next.release(); await page.close() })
+    await prepareInspector(page, false)
+    const queries: string[] = []
+    await page.route(ATTEMPT_URL, async route => {
+      const { search } = new URL(route.request().url())
+      queries.push(search)
+      if (search === '?row_key=17') return route.fulfill({ json: ATTEMPT_FIRST })
+      await next.promise
+      return route.fulfill({ json: ATTEMPT_NEXT })
+    })
+    await openInspector(page)
+    const dialog = page.getByRole('dialog')
+    const section = dialog.getByRole('region', { name: 'Attempts', exact: true })
+    await expect(section.getByText('Some attempt telemetry was not captured. Only recorded data is shown.')).toBeVisible()
+    const scrollRegion = section.getByRole('region', { name: 'Recorded attempts' })
+    const table = scrollRegion.getByRole('table', { name: 'Recorded attempts' })
+    await expect(table.getByRole('rowheader')).toHaveText(['1'])
+    await expect(table.getByText('Duration: 80 ms')).toBeVisible()
+    await scrollRegion.focus()
+    await page.keyboard.press('Tab')
+    const more = section.getByRole('button', { name: 'Load more attempts' })
+    await expect(more).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(section.getByRole('button', { name: 'Loading attempts…' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    next.release()
+    const last = section.getByRole('button', { name: 'No more pages' })
+    await expect(last).toBeFocused()
+    await expect(last).toBeDisabled()
+    await expect(table.getByRole('rowheader')).toHaveText(['1', '2', '4'])
+    const refusal = table.getByRole('row').filter({ hasText: 'recorded-refusal' })
+    await expect(refusal.getByRole('cell').last()).toHaveText('Yes')
+    await expect(refusal.getByText('End: Not recorded')).toBeVisible()
+    await expect(section.getByTestId('attempt-span-1')).toHaveAttribute('style', 'left: 10%; width: 80%;')
+    await expect(section.getByTestId('attempt-span-2')).toHaveAttribute('style', 'left: 40%; width: 60%;')
+    await expect(section.getByTestId('attempt-span-4')).toHaveCount(0)
+    assert.deepEqual(queries, ['?row_key=17', '?row_key=17&cursor=a8d0ef87-fe07-4c4f-ab0b-68fd173eec27'])
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+  })
+
+  const cases = [
+    { name: 'unknown', status: 200, json: { schema_version: 1, coverage: 'unknown' },
+      message: 'Attempt telemetry was not captured or is no longer available for this request.' },
+    { name: 'partial without rows', status: 200, json: { schema_version: 1, coverage: 'partial', invocation_id: ATTEMPT_FIRST.invocation_id },
+      message: 'Some attempt telemetry was not captured. Only recorded data is shown.' },
+    { name: 'measured zero', status: 200, json: { schema_version: 1, coverage: 'complete', invocation_id: ATTEMPT_FIRST.invocation_id },
+      message: 'The completed capture recorded zero attempts.' },
+    { name: 'forbidden', status: 403, json: { error: 'forbidden' },
+      message: 'You do not have permission to read attempt telemetry for this request.' },
+  ]
+
+  for (const { name, message, status, json } of cases) {
+    test(`attempts shows a distinct notice with no empty chart for ${name}`, async t => {
+      const page = await browser.newPage()
+      t.after(() => page.close())
+      await prepareInspector(page, false, { ...detail, attempt_count: 7, retry_count: 6 })
+      await page.route(ATTEMPT_URL, route => route.fulfill({ status, json }))
+      await openInspector(page)
+      const section = page.getByRole('region', { name: 'Attempts', exact: true })
+      await expect(section.getByRole('status').filter({ hasText: message })).toBeVisible()
+      await expect(section.getByRole('table')).toHaveCount(0)
+      await expect(section.getByTestId('attempt-waterfall')).toHaveCount(0)
+    })
+  }
+
+  test('paging failure stays distinct from missing capture and a refused retry clears the old page', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await prepareInspector(page, false)
+    let reads = 0
+    await page.route(ATTEMPT_URL, route => {
+      const answers = [
+        { status: 200, json: ATTEMPT_FIRST },
+        { status: 503, json: { error: 'attempt storage unavailable' } },
+        { status: 403, json: { error: 'forbidden' } },
+      ]
+      return route.fulfill(answers[reads++])
+    })
+    await openInspector(page)
+    const section = page.getByRole('region', { name: 'Attempts', exact: true })
+    await section.getByRole('button', { name: 'Load more attempts' }).click()
+    await expect(section.getByText('Could not load more attempts. Only previously loaded rows are shown.')).toBeVisible()
+    await expect(section.getByRole('rowheader')).toHaveText(['1'])
+    await section.getByRole('button', { name: 'Retry' }).click()
+    await expect(section.getByText('You do not have permission to read attempt telemetry for this request.')).toBeVisible()
+    await expect(section.getByRole('table')).toHaveCount(0)
+    await expect(section.getByTestId('attempt-waterfall')).toHaveCount(0)
+    assert.equal(reads, 3)
+  })
+
+  test('a correlation-only selection does not fetch attempts for an arbitrary sibling', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await prepareInspector(page, false)
+    await page.route('**/api/organizations/A/requests/r1', route => route.fulfill({ json: detail }))
+    const reads: string[] = []
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.endsWith('/attempts')) reads.push(request.url())
+    })
+    await page.goto(`${origin}/#requests-explorer?org=A&inspect=request:r1`)
+    await page.addScriptTag({ content: script })
+    const section = page.getByRole('region', { name: 'Attempts', exact: true })
+    await expect(section.getByText('Attempt capture cannot be checked from this link. Select a specific row in Requests.')).toBeVisible()
+    await expect(section.getByRole('table')).toHaveCount(0)
+    assert.deepEqual(reads, [])
+  })
+
+  test('changing the physical row discards the old table and cursor', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await prepareInspector(page, false)
+    await page.route('**/requests/r1?row_key=18', route => route.fulfill({ json: detail }))
+    const queries: string[] = []
+    await page.route(ATTEMPT_URL, route => {
+      const { search } = new URL(route.request().url())
+      queries.push(search)
+      return route.fulfill({ json: search === '?row_key=17' ? ATTEMPT_FIRST : { schema_version: 1, coverage: 'unknown' } })
+    })
+    await openInspector(page)
+    const section = page.getByRole('region', { name: 'Attempts', exact: true })
+    await expect(section.getByText('Candidate: recorded-primary')).toBeVisible()
+    await page.evaluate(() => { location.hash = '#requests-explorer?org=A&inspect=request:r1&row_key=18' })
+    await expect(section.getByText('Attempt telemetry was not captured or is no longer available for this request.')).toBeVisible()
+    await expect(section.getByRole('table')).toHaveCount(0)
+    await expect(section.getByRole('button', { name: 'Load more attempts' })).toHaveCount(0)
+    assert.deepEqual(queries, ['?row_key=17', '?row_key=18'])
+  })
 
   test('signature action preserves disabled, pending and result states', async t => {
     const page = await browser.newPage()
