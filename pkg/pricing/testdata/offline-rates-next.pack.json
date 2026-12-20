@@ -1,0 +1,50 @@
+{
+  "pack_schema_version": 1,
+  "catalog": {
+    "schema_version": 1,
+    "version": "offline-v2",
+    "generated_at": "2026-01-11",
+    "supersedes": "0f07e53099ed6baf307f5fabdd34ca3d0fda7892abb76fd9f2a1a2ead3b06de5",
+    "digest": "cc5c382afa2fd10282f54f8d6589863c3b56ba226182fb03e25058936189f6bc",
+    "source": "synthetic offline pricing fixture",
+    "models": [
+      {
+        "provider": "offline-fixture",
+        "model": "free",
+        "currency": "USD",
+        "rates": [
+          {"axis": "input", "unit": "per_1m_tokens", "amount": 0},
+          {"axis": "output", "unit": "per_1m_tokens", "amount": 0}
+        ],
+        "verified_at": "2026-01-10",
+        "sources": [{"kind": "url", "ref": "https://pricing.example.test/offline-fixture", "verified_at": "2026-01-10"}],
+        "status": "active"
+      },
+      {
+        "provider": "offline-fixture",
+        "model": "known",
+        "currency": "USD",
+        "rates": [
+          {"axis": "input", "unit": "per_1m_tokens", "amount": 2.5},
+          {"axis": "output", "unit": "per_1m_tokens", "amount": 10.75}
+        ],
+        "verified_at": "2026-01-10",
+        "sources": [{"kind": "url", "ref": "https://pricing.example.test/offline-fixture", "verified_at": "2026-01-10"}],
+        "status": "active"
+      },
+      {
+        "provider": "offline-fixture",
+        "model": "unknown",
+        "currency": "USD",
+        "rates": [
+          {"axis": "input", "unit": "per_1m_tokens", "amount": null},
+          {"axis": "output", "unit": "per_1m_tokens", "amount": 4}
+        ],
+        "sources": null,
+        "status": "draft"
+      }
+    ]
+  },
+  "catalog_digest": "cc5c382afa2fd10282f54f8d6589863c3b56ba226182fb03e25058936189f6bc",
+  "pack_sha256": "d835985a339545bfe2261f3f06f0ef830e4ea9e8b69875e2a775f505efb79222"
+}

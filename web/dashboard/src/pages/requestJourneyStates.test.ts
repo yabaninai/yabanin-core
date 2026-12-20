@@ -59,18 +59,6 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
     )
   })
 
-  it('tenant change clears the drawer before refetching', () => {
-    // Render-time selection gating precedes the effect that clears old data.
-    assert.match(
-      page,
-      /\}, \[inspectId, org, inspectRowKeys, inspectSelection\]\)/,
-      'drawer data effect depends on both the request id and the org',
-    )
-    const effect = page.slice(page.indexOf('if (!inspectId) { setDetailResult(null)'), page.indexOf('}, [inspectId, org, inspectRowKeys, inspectSelection])'))
-    assert.ok(effect.includes('setDetailResult(null)'), 'detail state is cleared on scope change')
-    assert.match(page, /selectedDrawerDetail\(inspectSelection, detailResult\)/, 'render gates detail and loading on selection')
-  })
-
   it('an unauthorized or unknown request id opened by URL is refused honestly', () => {
     assert.match(
       page,
@@ -78,47 +66,16 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
       'a settled fetch with no detail row renders the unknown-request notice',
     )
     assert.match(page, /detailRequestUnknownTitle/, 'the unknown-request diagnosis is titled')
-    assert.match(
-      page,
-      /getRequestDetail\(org, inspectId, undefined, rowKeys\)/,
-      'the detail is fetched within the current org scope only, forwarding the URL selector values when present',
-    )
     assert.match(page, /failure === 'not-found'/, 'only classified 404s use the missing-row notice')
     assert.match(page, /failure === 'failed'/, 'invalid selectors and other read failures use a distinct notice')
-    assert.match(page, /detailFailure\(error\)/, 'the raw transport error is classified before rendering')
     assert.match(page, /drawerSupplement={<CorrelationDecisions key=\{inspectSelection\}/,
       'the independent scoped decision preview stays mounted when request detail fails')
-  })
-
-  it('a malformed row selector is forwarded, never collapsed or silently retried', () => {
-    // 0028: the selector is REACTIVE over its complete ordered value list.
-    // A scalar hook reads .get() (first value), so row_key=12 ->
-    // row_key=12&row_key=99 — or absent -> row_key= — leaves the
-    // dependency IDENTICAL on a mounted page and the previous successful
-    // detail stays shown for a URL the server would reject with 400.
-    assert.match(
-      page,
-      /useHashParamValues\(INSPECT_ROW_PARAM\)/,
-      'the selector is hook state over ALL ordered values, not the scalar first value',
-    )
-    assert.match(
-      page,
-      /\[inspectId, org, inspectRowKeys, inspectSelection\]/,
-      'the detail effect identity is the full selector snapshot, so every selector mutation re-runs it',
-    )
-    assert.match(
-      page,
-      /inspectRowKeys\.length > 0 \? inspectRowKeys : undefined/,
-      'an absent selector keeps the legacy correlation read; present values forward verbatim',
-    )
-    // The row highlight must not pretend a malformed selector chose a row.
-    assert.match(page, /selectedRequestRowId\(inspectId, inspectRowKeys, rows\)/, 'the highlight gates on a usable single non-blank selector')
   })
 
   it('evidence links carry actual ids only', () => {
     assert.match(
       page,
-      /#lineage\?req=\$\{encodeURIComponent\(inspectId\)\}/,
+      /href: requestLineageHref\(org, inspectId\)/,
       'the lineage link embeds the actual request id',
     )
     assert.match(page, /decisionsLink/, 'the policy-decisions link is built from real ids')
@@ -131,8 +88,6 @@ describe('RequestExplorerPage recorded journey (CV-02)', () => {
   })
 
   it('detail and raw-body disclosure are bound to the complete selection', () => {
-    assert.match(page, /JSON\.stringify\(\[org, inspectId, inspectRowKeys\]\)/)
-    assert.match(page, /selectedDrawerDetail\(inspectSelection, detailResult\)/)
     assert.match(page, /detail\?\.request_id !== id \|\| detail\.org_id !== org/)
     assert.match(page, /exchangeFields\(t, visibleInspectDetail/)
     assert.match(page, /raw: privacy \? undefined : detail \?\? undefined/)

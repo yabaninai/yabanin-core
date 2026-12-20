@@ -938,6 +938,8 @@
   },
   "explorer": {
     "title": "Request explorer",
+    "viewLabel": "Request view",
+    "invalidLinkQuery": "This link contains an invalid query. Clear it or enter a valid filter to load requests.",
     "purpose": "Server-side filtered request list with lineage links and cost context.",
     "privacyOn": "Privacy mode: on",
     "privacyOff": "Privacy mode: off",
@@ -2734,7 +2736,7 @@
   },
   "rates": {
     "title": "Reference rates",
-    "purpose": "The committed reference pricing catalog every gateway request is priced with. Read-only citation and entries; promotion is a separate root workflow.",
+    "purpose": "The active reference pricing catalog, not the prices charged for individual requests. Promotion is a separate root workflow.",
     "citation": "Citation",
     "version": "Version",
     "generated": "Generated",
@@ -2759,7 +2761,9 @@
     "colRegion": "Region",
     "colTier": "Tier",
     "colCurrency": "Currency",
-    "colRates": "Priced axes",
+    "colRates": "Input/output token rates",
+    "tokenRateKnown": "Known",
+    "tokenRateFree": "Free",
     "colEffective": "Effective",
     "colVerified": "Verified",
     "emptyModels": "The catalog carries no model entries.",

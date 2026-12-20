@@ -71,10 +71,11 @@ type Metadata struct {
 	Scope      Scope
 }
 
-// Finding pairs a producer's signal kind with its raw action.
+// Finding pairs a signal kind with its raw action. A zero AgentLoop means no detector evidence was supplied.
 type Finding struct {
-	Kind   Kind
-	Action Action
+	Kind      Kind
+	Action    Action
+	AgentLoop LoopEvidence
 }
 
 // Signal is one finding with its request and replica metadata.
@@ -147,6 +148,9 @@ func validateFinding(f Finding) error {
 	}
 	if len(f.Action) > MaxActionBytes {
 		return &ValidationError{Reason: DropOversized, Field: "action"}
+	}
+	if f.AgentLoop != (LoopEvidence{}) && (f.Kind != KindAgentLoop || !f.AgentLoop.valid()) {
+		return &ValidationError{Reason: DropMalformed, Field: "agent_loop_evidence"}
 	}
 	return nil
 }

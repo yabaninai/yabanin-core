@@ -252,7 +252,11 @@ func TestNumberingContractCheckDetectsDrift(t *testing.T) {
 	scan := scanEmbeddedNumbering(t)
 	head := scan.versions[len(scan.versions)-1]
 
-	wrong := numberingContract{headVersion: "0001", headName: "init", nextFree: "0042"}
+	wrongNext := fmt.Sprintf("%04d", func() int {
+		n, _ := strconv.Atoi(head)
+		return n + 2
+	}())
+	wrong := numberingContract{headVersion: "0001", headName: "init", nextFree: wrongNext}
 	bad := contractMismatches(wrong, scan)
 	joined := strings.Join(bad, "; ")
 	for _, claim := range []string{"head version", "head name", "next free"} {

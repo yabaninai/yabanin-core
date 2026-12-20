@@ -40,7 +40,8 @@ func newCV02LiveEnv(t *testing.T) (context.Context, *pgxpool.Pool, *redis.Client
 			ON CONFLICT (id) DO NOTHING`, org.id, org.slug)
 		require.NoError(t, err)
 	}
-	_, err := pool.Exec(ctx, `TRUNCATE request_logs, sessions, messages, tool_calls, tool_call_invocations, event_inbox, settlement_jobs CASCADE`)
+	_, err := pool.Exec(ctx, `TRUNCATE request_logs, request_attempt_sets, request_attempts,
+		sessions, messages, tool_calls, tool_call_invocations, event_inbox, settlement_jobs CASCADE`)
 	require.NoError(t, err)
 	require.NoError(t, redisClient.FlushDB(ctx).Err())
 	return ctx, pool, redisClient

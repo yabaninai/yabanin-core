@@ -25,7 +25,7 @@ func payloadDisclosureNoStore(router *chi.Mux) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch router.Find(chi.NewRouteContext(), r.Method, requestRoutePath(r)) {
-			case payloadGrantRoute, requestExportRoute, requestDetailRoute, guardCompareSampleRoute:
+			case payloadGrantRoute, requestExportRoute, requestDetailRoute, requestDetailRoute + "/attempts", guardCompareSampleRoute:
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)

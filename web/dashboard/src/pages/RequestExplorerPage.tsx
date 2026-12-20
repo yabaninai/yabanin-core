@@ -1,21 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useHashParam, useHashParamValues } from '../hooks/useHashParam'
-import { useInspectParam } from '../hooks/useInspectParam'
+import { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey, requestDetailKey, requestFiltersKey,
+  setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
 import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
 import { CorrelationDecisions } from './CorrelationDecisions'
 import { requestBodyText } from './requestBodyText'
-import { detailFailure, selectedDrawerDetail, type DetailFailure } from './requestInspectorSelection'
+import { checkRequestSelection, readDrawerDetail, selectedDrawerDetail, selectionIsMissing,
+  type DetailFailure, type DrawerResult, type SelectionCheck } from './requestInspectorSelection'
 import { answerStatusText } from './answerStatusText'
-import { useRequestLabelKeys } from '../hooks/useRequestLabelKeys'
+import type { RequestDetail, RequestRow } from '../api/client'
+import { currentHashQuery, relatedListHref, selectedRequestRowId } from '../lib/inspectUrl'
+import { pinnedViewWindow, SELECTED_REQUEST_PARAM, type RequestSelection, type RequestViewState } from '../lib/viewState'
 import {
-  getRequestDetail, isRequestListStats, listRequests, requestStats, fetchSavingsReport,
-  type RequestDetail, type RequestListStats, type RequestRow,
-} from '../api/client'
-import { currentHashQuery, INSPECT_ROW_PARAM, relatedListHref, selectedRequestRowId } from '../lib/inspectUrl'
-import {
-  appendClause, parseYQL, serializeYQL, YQL_FIELDS, type YqlFieldMeta,
+  parseYQL, serializeYQL, YQL_FIELDS, type YqlFieldMeta,
 } from '../lib/queryLang'
 import type { SortState } from '../lib/tableSort'
 import { formatMoneyCell } from '../lib/columnFormat'
@@ -32,22 +30,13 @@ import { MetricStrip, type Metric, type MetricState } from '../components/astra/
 import { FilterBar, type FilterBarHandle } from '../components/astra/FilterBar'
 import { GlobalScopeBar } from '../components/GlobalScopeBar'
 import { Pagination } from '../components/Pagination'
-import { useGlobalScope } from '../lib/globalScope'
-import { resolveRequestFilters } from './requestExplorerWindow'
+import { useGlobalScope, type GlobalScopeApi } from '../lib/globalScope'
+import { useRequestExplorerResults } from './useRequestExplorerResults'
 import { useAutoRefresh, useAutoRefreshInterval, useDocumentHidden } from '../lib/freshness'
 import { FreshnessControl } from '../components/astra/FreshnessControl'
 import { useTablePrefs } from '../hooks/useTablePrefs'
 import { buildRequestJourney, decisionText, type StoredDecision } from '../lib/requestJourney'
 import { modelChanged } from './requestModelComparison'
-
-// The request explorer's data surfaces:
-//   - GET /api/organizations/{id}/requests — one YQL filter system (quick
-//     fields and the errors-only toggle compile into the committed query),
-//     honest pagination (server total);
-//   - the inspector is the right-side drawer, deep-linkable via
-//     ?inspect=request:<id>; a row click opens it;
-//   - GET /api/analytics/savings — model value hints for the quick filter.
-// Privacy mode masks error text and hides raw JSON.
 
 const PRIVACY_KEY = 'explorer-privacy-mode'
 // One «⋯» RowActions toggle per row — the page size keeps
@@ -84,9 +73,10 @@ function toRFC3339(local: string): string {
   return local ? `${local}:00Z` : ''
 }
 
-/** ISO Z timestamp -> datetime-local value (UTC inputs, minute precision). */
+/** Convert RFC3339 bounds to the UTC minute shown by datetime-local. */
 function toLocalInput(iso: string): string {
-  return iso ? iso.slice(0, 16) : ''
+  const date = new Date(iso)
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16) : ''
 }
 
 // Request-log detail fields for the inspector. The stored response
@@ -595,10 +585,12 @@ function inspectorTimeline(t: ExplorerTranslate, inspectorLoading: boolean, insp
   )
 }
 
-function RequestListStatus({ error, loaded, loading, onRetry }: {
-  error: string; loaded: boolean; loading: boolean; onRetry: () => void
+function RequestListStatus({ error, loaded, loading, onRetry, invalidQuery }: {
+  error: string; loaded: boolean; loading: boolean; onRetry: () => void; invalidQuery: boolean
 }) {
   const { t } = useTranslation()
+  if (invalidQuery) return <StateNotice state="error" message={t('explorer.invalidLinkQuery')}
+    action={{ label: t('explorer.queryClear'), onClick: () => applyRequestQuery('') }} />
   return (
     <>
       {error && <StateNotice state="error" message={error} action={{ label: t('common.retry'), onClick: onRetry }} />}
@@ -610,130 +602,145 @@ function RequestListStatus({ error, loaded, loading, onRetry }: {
   )
 }
 
-// Offered only once the loaded detail IS the selected row (identity, not
-// just selection) to a root operator outside privacy mode; the key remounts
-// the control for another row, which discloses what it was showing.
+// Disclosure belongs to the complete selection, not just its correlation ID.
 function exchangeFields(t: ExplorerTranslate, detail: RequestDetail | null, privacy: boolean,
-  isRoot: boolean | undefined, org: string, id: string, rowKeys: string[]): DetailField[] {
+  isRoot: boolean | undefined, org: string, id: string, rowKeys: string[], selection: string): DetailField[] {
   if (privacy || !isRoot || detail?.request_id !== id || detail.org_id !== org) return []
   return [{
     label: t('explorer.detailBodyNote'),
-    value: <RequestExchange key={JSON.stringify([org, id, rowKeys])} org={org} id={id} rowKeys={rowKeys} />,
+    value: <RequestExchange key={selection} org={org} id={id} rowKeys={rowKeys} selection={selection} />,
   }]
+}
+
+function RequestScopeControls({ scope }: { scope: GlobalScopeApi }) {
+  const { t } = useTranslation()
+  const [fromLocal, setFromLocal] = useState(() => toLocalInput(scope.from))
+  const [toLocal, setToLocal] = useState(() => toLocalInput(scope.to))
+  useEffect(() => {
+    setFromLocal(toLocalInput(scope.from))
+    setToLocal(toLocalInput(scope.to))
+  }, [scope.from, scope.to])
+  const commitWindow = (from: string, to: string) => {
+    setFromLocal(from)
+    setToLocal(to)
+    const range = pinnedViewWindow(
+      from === toLocalInput(scope.from) ? scope.from : toRFC3339(from),
+      to === toLocalInput(scope.to) ? scope.to : toRFC3339(to),
+    )
+    if (range) scope.setRange(range.from, range.to)
+  }
+  return <>
+    <GlobalScopeBar fields={['org', 'period']} orgLabel={t('explorer.organizationId')} />
+    {scope.period === 'custom' && <>
+      <label className="flex flex-col gap-1 text-sm">
+        <span className="text-[color:var(--astra-text-muted)]">{t('explorer.fromUtc')}</span>
+        <input type="datetime-local" value={fromLocal} onChange={e => commitWindow(e.target.value, toLocal)}
+          className="min-h-[44px] rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2" />
+      </label>
+      <label className="flex flex-col gap-1 text-sm">
+        <span className="text-[color:var(--astra-text-muted)]">{t('explorer.toUtc')}</span>
+        <input type="datetime-local" value={toLocal} onChange={e => commitWindow(fromLocal, e.target.value)}
+          className="min-h-[44px] rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2" />
+      </label>
+    </>}
+  </>
+}
+
+function RequestViewChooser({ view, selected }: Pick<RequestViewState, 'view' | 'selected'>) {
+  const { t } = useTranslation()
+  if (!selected) return null
+  return <label className="flex flex-col gap-1 text-sm">
+    <span className="text-[color:var(--astra-text-muted)]">{t('explorer.viewLabel')}</span>
+    <select value={view} onChange={e => setRequestView(e.target.value)} className="control">
+      <option value="table">{t('explorer.requestsHeading')}</option>
+      <option value="inspector">{t('inspector.requestDetails')}</option>
+    </select>
+  </label>
+}
+
+function requestLineageHref(org: string, requestId: string): string {
+  return `#lineage?${new URLSearchParams({ org, req: requestId })}`
+}
+
+function openInspector(id: string, rowKey?: string) {
+  setRequestView('inspector', { id, rowKeys: rowKey ? [rowKey] : [] })
+}
+
+function closeInspector() {
+  setRequestView('table')
+}
+
+const NO_ROW_KEYS: string[] = []
+
+function useExplorerSelection(view: RequestViewState['view'], selected: RequestSelection | undefined, filtersKey: string,
+  detailKey: string, rows: RequestRow[], hasResult: boolean) {
+  const [previous, setPrevious] = useState<SelectionCheck | null>(null)
+  const target = JSON.stringify(selected ?? null)
+  const rowId = selected && selectedRequestRowId(selected.id, selected.rowKeys, rows)
+  const next = checkRequestSelection(previous, filtersKey, target, rowId !== undefined)
+  if (next !== previous) setPrevious(next)
+  const missing = selectionIsMissing(next, hasResult, rowId !== undefined)
+  useEffect(() => {
+    if (missing) clearMissingRequestSelection(detailKey)
+  }, [detailKey, missing])
+  const selection = missing || next.status === 'pending' ? undefined : selected
+  // The URL keeps the drawer open: a carried selection waits for results, and only a confirmed absence closes it.
+  const inspectId = view === 'inspector' && selected && !missing ? selected.id : ''
+  return { rowId, selection, inspectId }
+}
+
+// `row` is undefined while a carried selection waits for the list: the drawer stays open but reads no detail.
+function useExplorerDetail(org: string, id: string, row: RequestSelection | undefined, scope: string) {
+  const flight = useRequestViewFlight(scope, readRequestDetailKey)
+  const [result, setResult] = useState<DrawerResult<RequestDetail> | null>(null)
+  if (result && (!id || !row || result.selection !== scope)) setResult(null)
+  useLayoutEffect(() => flight.cancel, [flight, id, row])
+  useEffect(() => {
+    if (!id || !row) return
+    const read = flight.start()
+    if (!read) return
+    if (!org) { setResult({ selection: scope, detail: null, failure: 'failed' }); return }
+    void readDrawerDetail(read, org, id, row.rowKeys, scope, setResult)
+  }, [flight, id, org, scope, row])
+  return selectedDrawerDetail(scope, result)
 }
 
 export function RequestExplorerPage() {
   const { t, i18n } = useTranslation()
-  // The org scope is the shared GlobalScope (hash ?org=, remembered
-  // across screens) — picked once, it follows the operator; the shared bar
-  // below renders its controls. A filtered view
-  // is a shareable link and survives reload/back-forward.
   const gs = useGlobalScope()
   const org = gs.org.trim()
   const { isRoot } = usePermissions()
-  // links (?model= / ?task= from Models/Tasks screens) are folded into it as
-  // clauses once at mount and their params are then dropped from the hash,
-  // so a reload can never resurrect a removed chip.
-  const [urlModel, setUrlModel] = useHashParam('model')
-  const [urlTask, setUrlTask] = useHashParam('task')
-  const [urlQuery, setUrlQuery] = useHashParam('query')
-  const [yqlCommitted, setYqlCommitted] = useState(() => {
-    let q = urlQuery
-    if (urlModel.trim()) q = appendClause(q, { kind: 'clause', field: 'model', op: '=', values: [urlModel.trim()] }, null)
-    if (urlTask.trim()) q = appendClause(q, { kind: 'clause', field: 'task', op: '=', values: [urlTask.trim()] }, null)
-    return q
-  })
-  const seededLegacyParams = urlModel.trim() !== '' || urlTask.trim() !== ''
-  useEffect(() => {
-    if (!seededLegacyParams) return
-    setUrlModel('')
-    setUrlTask('')
-    // One-time legacy-param cleanup after the mount-time fold-in.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  const requestView = useRequestView()
+  const { view, query: yqlCommitted } = requestView
+  const filtersKey = requestFiltersKey(gs, yqlCommitted)
+  const inspectSelection = requestDetailKey(filtersKey, view, requestView.selected)
   const filterBarRef = useRef<FilterBarHandle>(null)
-  const yqlParse = useMemo(() => parseYQL(yqlCommitted), [yqlCommitted])
+  const yqlParse = useMemo(() => parseYQL(yqlCommitted ?? ''), [yqlCommitted])
 
-  // The header sort indicator mirrors the order-by clause of the committed
-  // query; orderings without a table column (e.g. latency) show as the YQL
-  // chip only. Rewriting the committed value re-syncs the FilterBar draft
-  // (controlled `applied`) and the URL hash.
   const serverSort = explorerTableSort(yqlParse)
   const applyHeaderSort = (next: SortState | null) => {
-    // An invalid committed query cannot be rewritten reliably — the bar's
-    // inline parse error explains; fix the query first.
-    if (!yqlParse.ok) return
+    if (!yqlParse.ok || yqlCommitted === null) return
     if (next && !SORT_YQL_FIELD[next.key]) return
     const order = next ? { field: SORT_YQL_FIELD[next.key], desc: next.dir === 'desc' } : null
-    const query = serializeYQL(yqlParse.root, order)
-    setYqlCommitted(query)
-    setUrlQuery(query)
-  }
-  // The applied window is the GlobalScope period — ONE range field
-  // (the preset select in the shared bar). The datetime-local inputs appear
-  // only for a hand-pinned custom range and mirror the shared scope.
-  const [fromLocal, setFromLocal] = useState(() => toLocalInput(gs.from))
-  const [toLocal, setToLocal] = useState(() => toLocalInput(gs.to))
-  useEffect(() => {
-    setFromLocal(toLocalInput(gs.from))
-    setToLocal(toLocalInput(gs.to))
-  }, [gs.from, gs.to])
-  const commitWindow = (from: string, to: string) => {
-    setFromLocal(from)
-    setToLocal(to)
-    if (from && to) gs.setRange(toRFC3339(from), toRFC3339(to))
+    applyRequestQuery(serializeYQL(yqlParse.root, order))
   }
   const [privacy, setPrivacy] = useState<boolean>(() => {
     try { return localStorage.getItem(PRIVACY_KEY) === '1' } catch { return false }
   })
 
-  const [rows, setRows] = useState<RequestRow[]>([])
-  // Bulk selection for the export / add-to-filter actions. Requests
-  // are ephemeral (scope + page window), so the selection survives page
-  // changes but is dropped whenever the applied scope changes (the debounce
-  // effect below) — a stale id must never export or filter silently.
-  const [selectedRequestIds, setSelectedRequestIds] = useState<string[]>([])
-  const [total, setTotal] = useState(0)
-  const [totalPages, setTotalPages] = useState(1)
-  const [page, setPage] = useState(1)
-  const [requestedPage, setRequestedPage] = useState(1)
-  // Aggregate block over the SAME applied filters as the table below. The
-  // stats fetch is best-effort: a failure degrades the strip to "Failed to
-  // load" and never blocks or fakes the list.
-  const [stats, setStats] = useState<RequestListStats | null>(null)
-  const [statsFailed, setStatsFailed] = useState(false)
-
-  const [loading, setLoading] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  const [loadError, setLoadError] = useState('')
-  // Freshness — clock label of the last successful load and the
-  // honest stale marker when a REFRESH failed (the shown rows stay).
-  const [asOf, setAsOf] = useState<number | null>(null)
-  const [refreshStale, setRefreshStale] = useState(false)
+  const {
+    rows, total, totalPages, page, stats, statsFailed, loading, loaded, error: loadError, asOf, refreshStale,
+    modelHints, labelKeys, selectedIds: selectedRequestIds, setSelectedIds: setSelectedRequestIds, load,
+  } = useRequestExplorerResults(gs, yqlCommitted, filtersKey, PAGE_SIZE)
+  const { rowId: selectedRowId, selection: selected, inspectId } = useExplorerSelection(
+    view, requestView.selected, filtersKey, inspectSelection, rows, asOf !== null,
+  )
+  const inspectRowKeys = selected?.rowKeys ?? NO_ROW_KEYS
   const [autoRefreshMs, setAutoRefreshMs] = useAutoRefreshInterval()
   const tabHidden = useDocumentHidden()
-  const [topModels, setTopModels] = useState<Array<{ model: string; actual_cost_usd: number }>>([])
-  const { labelKeys, refreshLabels } = useRequestLabelKeys(org)
-  const [inspectParam, setInspectParam] = useInspectParam()
-  const inspectId = inspectParam.startsWith('request:') ? inspectParam.slice('request:'.length) : inspectParam
-  // 0028: which physical row of the (possibly shared) correlation the
-  // inspector targets — the list's row_key, kept next to the inspect id so
-  // a deep link reproduces the exact row the link author clicked. Absent
-  // param = '' like the inspect id; back/forward changes it and refetches.
-  // 0028: the row selector must be REACTIVE over its complete ordered value
-  // list. A scalar hook reads .get() (first value), so a same-mounted-page
-  // hash mutation like row_key=12 -> row_key=12&row_key=99 — or absent ->
-  // row_key= — leaves the scalar dependency identical and the previous
-  // successful detail stays shown for a URL the server would reject. The
-  // values hook re-renders on any list change (absent/blank/duplicates).
-  const [inspectRowKeys, setInspectRowKey] = useHashParamValues(INSPECT_ROW_PARAM)
-  const [detailResult, setDetailResult] = useState<{
-    selection: string; detail: RequestDetail | null; failure: DetailFailure | null
-  } | null>(null)
-  const inspectSelection = JSON.stringify([org, inspectId, inspectRowKeys])
   const { detail: visibleInspectDetail, loading: inspectorLoading, failure: inspectorFailure } =
-    selectedDrawerDetail(inspectSelection, detailResult)
-  const gen = useRef(0)
+    useExplorerDetail(org, inspectId, selected, inspectSelection)
+  const inspectorInScope = useCallback(() => readRequestDetailKey() === inspectSelection, [inspectSelection])
   // Per-table column visibility + density (compact is the
   // default; seeded once for operators without stored prefs).
   const tablePrefs = useTablePrefs(TABLE_ID)
@@ -751,15 +758,6 @@ export function RequestExplorerPage() {
     try { localStorage.setItem(PRIVACY_KEY, privacy ? '1' : '0') } catch { /* non-browser */ }
   }, [privacy])
 
-  // Commit parse-ok drafts (chip removals and builder adds land here too —
-  // they rewrite the text). The URL param tracks the committed value, not
-  // keystrokes; invalid drafts are held back by the FilterBar and never
-  // reach this handler.
-  const applyQuery = (next: string) => {
-    setYqlCommitted(next)
-    setUrlQuery(next)
-  }
-
   // The field registry is a prop — the base YQL registry plus the
   // org's live label keys (GET /api/analytics/label-keys), so the builder can
   // add label.<key> clauses without typing raw syntax.
@@ -768,182 +766,16 @@ export function RequestExplorerPage() {
     ...labelKeys.map(key => ({ name: `label.${key}`, kind: 'text' as const, nullable: true, orderable: false, aliases: [] })),
   ], [labelKeys])
 
-  // The shared filter params: the list and its aggregate strip must describe
-  // exactly the same applied scope (they are fetched together, generation-
-  // guarded by `gen`). The quick fields and the errors-only toggle live
-  // inside the committed query — there are no parallel filter params.
-  const buildFilterParams = () => resolveRequestFilters(gs, yqlCommitted, refreshLabels)
-
-  const load = async (p = 1) => {
-    if (!org) return
-    const g = ++gen.current
-    setLoading(true)
-    setLoaded(false)
-    setLoadError('')
-    setRefreshStale(false)
-    setRows([]); setTotal(0); setTotalPages(1); setPage(1); setRequestedPage(p)
-    setStats(null); setStatsFailed(false)
-    const filterParams = buildFilterParams()
-    try {
-      const [resp, statsRes] = await Promise.allSettled([
-        listRequests({ ...filterParams, page: p, pageSize: PAGE_SIZE }),
-        requestStats(filterParams),
-      ])
-      if (gen.current !== g) return
-      if (resp.status === 'fulfilled') {
-        setRows(resp.value.data ?? [])
-        setTotal(resp.value.pagination?.total ?? resp.value.data?.length ?? 0)
-        setTotalPages(resp.value.pagination?.total_pages ?? 1)
-        setPage(resp.value.pagination?.page ?? p)
-        setAsOf(Date.now())
-      } else {
-        setLoadError(resp.reason instanceof Error ? resp.reason.message : String(resp.reason))
-      }
-      // A stats payload that does not parse (empty body, shape drift) is
-      // treated exactly like a transport failure: the strip shows the honest
-      // "failed to load" state and never crashes on undefined fields.
-      if (statsRes.status === 'fulfilled' && isRequestListStats(statsRes.value)) setStats(statsRes.value)
-      else setStatsFailed(true)
-    } finally {
-      if (gen.current === g) { setLoading(false); setLoaded(true) }
-    }
-  }
-
-  // Refresh (manual ⟳ / auto tick): the SAME applied filters and page,
-  // nothing cleared or reset — sorting lives in the committed query, the open
-  // inspector (drawer) is untouched, rows are replaced in place on success.
-  // A failed refresh keeps the shown rows and sets the honest stale marker
-  // (asyncScope: the generation guard discards a superseded completion, and
-  // the hook skips ticks while a load is in flight — no parallel requests).
-  const refresh = async () => {
-    if (!org) return
-    const g = ++gen.current
-    setLoading(true)
-    const p = page || 1
-    const filterParams = buildFilterParams()
-    try {
-      const [resp, statsRes] = await Promise.allSettled([
-        listRequests({ ...filterParams, page: p, pageSize: PAGE_SIZE }),
-        requestStats(filterParams),
-      ])
-      if (gen.current !== g) return
-      if (resp.status === 'fulfilled') {
-        setRows(resp.value.data ?? [])
-        setTotal(resp.value.pagination?.total ?? resp.value.data?.length ?? 0)
-        setTotalPages(resp.value.pagination?.total_pages ?? 1)
-        setPage(resp.value.pagination?.page ?? p)
-        setAsOf(Date.now())
-        setRefreshStale(false)
-        // A SUCCESSFUL refresh is also the recovery path after a
-        // failed initial load — the list renders again, the error notice
-        // goes, and auto-refresh becomes active with the fresh data.
-        setLoadError('')
-        setLoaded(true)
-      } else {
-        setRefreshStale(true)
-      }
-      if (statsRes.status === 'fulfilled' && isRequestListStats(statsRes.value)) {
-        setStats(statsRes.value)
-        // An honest recovery: the earlier "failed to load" placeholder goes
-        // once the refresh actually brings the numbers back.
-        setStatsFailed(false)
-      }
-      else setStatsFailed(true)
-    } finally {
-      if (gen.current === g) setLoading(false)
-    }
-  }
-
-  // Model value hints for the quick field and the query builder (best-effort
-  // side fetch; failures just leave the datalist empty).
-  useEffect(() => {
-    if (!org) return
-    fetchSavingsReport({ org_id: org, days: 30 })
-      .then(rep => setTopModels((rep.top_models_by_cost ?? []).slice(0, 8)))
-      .catch(() => setTopModels([]))
-  }, [org])
-
-  // Value suggestions from existing endpoints: models come from the savings
-  // report already fetched for the hints.
-  const queryValueHints = (field: string): string[] => {
-    if (field === 'model' || field === 'model_requested') return topModels.map(m => m.model)
-    return []
-  }
-
-  // Page change refetch.
-  useEffect(() => {
-    if (!loaded || requestedPage === 1) return
-    void load(requestedPage)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedPage])
-
-  // Auto-search — any filter edit (org, window, YQL query) refetches
-  // page 1 after a 400ms debounce. Requires an org (the endpoint is
-  // org-scoped); pagination is not part of the debounce (its own effect).
-  // The YQL dependency is the COMMITTED value: invalid drafts are held back
-  // by the FilterBar and never reach this fetch. The window is the
-  // GlobalScope period: picking a preset anywhere moves it.
-  useEffect(() => {
-    if (!org) return
-    setSelectedRequestIds([])
-    const timer = setTimeout(() => { void load(1) }, 400)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [org, gs, yqlCommitted])
-
-  // Auto-refresh — the operator's interval (localStorage); paused
-  // while the tab is hidden OR the request inspector (drawer) is open; ticks
-  // landing on an in-flight load are skipped inside the hook.
+  const queryValueHints = (field: string) => field === 'model' || field === 'model_requested' ? modelHints : []
+  const changePage = (next: number) => { void load(next) }
+  const refresh = () => { void load(page, 'refresh') }
   useAutoRefresh({
     intervalMs: autoRefreshMs,
     paused: tabHidden || inspectId !== '',
-    active: loaded,
+    active: loaded && !loadError,
     loading,
-    onRefresh: () => { void refresh() },
+    onRefresh: refresh,
   })
-
-  // The effect (not a click
-  // handler) is what makes the ?inspect=request:<id> deep link work. The
-  // detail read forwards the URL's row_key values VERBATIM: one value
-  // selects the physical row of a possibly-shared correlation, while a
-  // blank or duplicated selector reaches the server's strict 400 (the
-  // drawer's honest unknown/failed notice) — the client never collapses
-  // duplicates to the first sibling and never silently falls back to the
-  // ambiguous correlation read.
-  useEffect(() => {
-    if (!inspectId) { setDetailResult(null); return }
-    let cancelled = false
-    setDetailResult(null)
-    const rowKeys = inspectRowKeys.length > 0 ? inspectRowKeys : undefined
-    const detail = org
-      ? getRequestDetail(org, inspectId, undefined, rowKeys)
-        .then(rec => ({ detail: rec, failure: null as DetailFailure | null }))
-        .catch(error => ({ detail: null, failure: detailFailure(error) }))
-      : Promise.resolve({ detail: null, failure: 'failed' as DetailFailure })
-    void detail.then(result => {
-      if (cancelled) return
-      setDetailResult({ selection: inspectSelection, ...result })
-    })
-    return () => { cancelled = true }
-  }, [inspectId, org, inspectRowKeys, inspectSelection])
-
-  // Opens the inspector on one physical row: the correlation id plus, when
-  // the row exposes one, its row_key — a click on a shared correlation must
-  // not be retargeted to whichever sibling the server happens to pick. The
-  // selector is cleared for legacy rows so it can never leak stale into the
-  // next inspector.
-  const openInspector = (requestId: string, rowKey?: string) => {
-    if (!requestId) return
-    setInspectRowKey(rowKey ?? '')
-    setInspectParam(`request:${requestId}`)
-  }
-  const closeInspector = () => {
-    setInspectParam(null)
-    setInspectRowKey('')
-    setDetailResult(null)
-  }
-
-  const selectedRowId = selectedRequestRowId(inspectId, inspectRowKeys, rows)
 
   // Chips, the add-filter builder, the YQL input with the error
   // highlight and the cheatsheet live in the shared FilterBar. The page
@@ -992,7 +824,7 @@ export function RequestExplorerPage() {
         label={`${t('common.actions')}: ${r.request_id}`}
         items={[
           { id: 'inspect', label: t('common.inspector'), onSelect: () => openInspector(r.request_id, r.row_key) },
-          { id: 'lineage', label: t('explorer.viewLineage'), onSelect: () => { window.location.hash = `#lineage?req=${encodeURIComponent(r.request_id)}` } },
+          { id: 'lineage', label: t('explorer.viewLineage'), onSelect: () => { window.location.hash = requestLineageHref(org, r.request_id) } },
           { id: 'copy', label: t('common.copy'), onSelect: () => { void copyText(r.request_id) } },
           ...sortedLabelEntries(r.labels).slice(0, 3).map(([key, value]) => ({
             id: `label-${key}`,
@@ -1133,7 +965,10 @@ export function RequestExplorerPage() {
   })()
 
   // The decisions link and preview use correlation identity, not physical row identity.
-  const decisionsLink = relatedListHref('policy-decisions', currentHashQuery(), { org, request: inspectId })
+  const relatedParams = currentHashQuery()
+  relatedParams.delete('view')
+  relatedParams.delete(SELECTED_REQUEST_PARAM)
+  const decisionsLink = relatedListHref('policy-decisions', relatedParams, { org, request: inspectId })
 
   return (
     // Density budget: ≥15 rows at 1440×900. One compact band carries the
@@ -1147,10 +982,8 @@ export function RequestExplorerPage() {
             asOf={asOf}
             stale={refreshStale}
             loading={loading}
-            // The requests endpoint is org-scoped: without an org there is
-            // nothing to refresh.
             disabled={!org}
-            onRefresh={() => { void refresh() }}
+            onRefresh={refresh}
             intervalMs={autoRefreshMs}
             onIntervalChange={setAutoRefreshMs}
           />
@@ -1167,21 +1000,8 @@ export function RequestExplorerPage() {
           native tooltip (what masking covers) plus the banner above. */}
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 rounded-[length:var(--astra-radius-panel)] border border-[color:var(--astra-rule)] bg-[color:var(--astra-surface)] px-4 py-1.5">
         <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-          <GlobalScopeBar fields={['org', 'period']} orgLabel={t('explorer.organizationId')} />
-          {gs.period === 'custom' && (
-            <>
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-[color:var(--astra-text-muted)]">{t('explorer.fromUtc')}</span>
-                <input type="datetime-local" value={fromLocal} onChange={e => commitWindow(e.target.value, toLocal)}
-                  className="min-h-[44px] rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2" />
-              </label>
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-[color:var(--astra-text-muted)]">{t('explorer.toUtc')}</span>
-                <input type="datetime-local" value={toLocal} onChange={e => commitWindow(fromLocal, e.target.value)}
-                  className="min-h-[44px] rounded-[length:var(--astra-radius-control)] border border-[color:var(--astra-rule-strong)] bg-[color:var(--astra-surface)] px-3 py-2" />
-              </label>
-            </>
-          )}
+          <RequestScopeControls scope={gs} />
+          <RequestViewChooser view={view} selected={requestView.selected} />
           <label title={t('explorer.privacyOnMessage')} className="flex min-h-[44px] items-center gap-2 pb-2 text-sm text-[color:var(--astra-ink)]">
             <input type="checkbox" checked={privacy} onChange={e => setPrivacy(e.target.checked)} />
             {privacy ? t('explorer.privacyOn') : t('explorer.privacyOff')}
@@ -1218,13 +1038,14 @@ export function RequestExplorerPage() {
           clause: { kind: 'clause', field: 'status', op: '>=', values: ['400'] },
         }]}
         fieldLabels={{ model: t('explorer.model'), task: t('explorer.taskFilter') }}
-        applied={yqlCommitted}
-        onApply={applyQuery}
+        applied={yqlCommitted ?? ''}
+        onApply={applyRequestQuery}
         debounceMs={0}
         valueHints={queryValueHints}
       />
 
-      <RequestListStatus error={loadError} loaded={loaded} loading={loading} onRetry={() => void load(1)} />
+      <RequestListStatus error={loadError} loaded={loaded} loading={loading} onRetry={() => void load(1)}
+        invalidQuery={yqlCommitted === null} />
 
       {loaded && (
         <section aria-label={t('explorer.requestsHeading')} className="flex flex-col gap-2">
@@ -1252,7 +1073,7 @@ export function RequestExplorerPage() {
             }}
             page={page}
             pageSize={PAGE_SIZE}
-            onPageChange={setRequestedPage}
+            onPageChange={changePage}
             pagination="external"
             sortMode="server"
             sort={serverSort}
@@ -1261,14 +1082,14 @@ export function RequestExplorerPage() {
             scopeNote={t('explorer.scopeNotePage', { page, totalPages })}
             caption={t('explorer.captionRequests')}
             empty={t('explorer.emptyRequests')}
-            emptyAction={{ label: t('explorer.clearModelFilter'), onClick: () => applyQuery('') }}
+            emptyAction={{ label: t('explorer.clearModelFilter'), onClick: () => applyRequestQuery('') }}
             density={tablePrefs.density}
             hiddenColumnIds={tablePrefs.hiddenColumnIds}
             onRowClick={r => openInspector(r.request_id, r.row_key)}
             selectedId={selectedRowId}
             renderActions={rowActions}
           />
-          <Pagination page={page} pageSize={PAGE_SIZE} total={total} totalPages={totalPages} loading={loading} onChange={setRequestedPage} />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} totalPages={totalPages} loading={loading} onChange={changePage} />
           {/* Applied-scope metrics under the table: same filters as the
               list (AUX-20 of the strip contract), kept off the rows'
               vertical budget (v2 item 8). */}
@@ -1282,14 +1103,14 @@ export function RequestExplorerPage() {
           loading={inspectorLoading}
           record={inspectorRecord(inspectId, inspectorLoading, visibleInspectDetail, privacy)}
           fields={[
-            ...exchangeFields(t, visibleInspectDetail, privacy, isRoot, org, inspectId, inspectRowKeys),
+            ...exchangeFields(t, visibleInspectDetail, privacy, isRoot, org, inspectId, inspectRowKeys, inspectSelection),
             ...buildDetailFields(t, visibleInspectDetail, privacy, (key, value) => addLabelClause(key, value)),
           ]}
           costProvenance={costProvenanceNode(t, visibleInspectDetail)}
           routeTimeline={inspectorTimeline(t, inspectorLoading, visibleInspectDetail, privacy, inspectorFailure)}
-          drawerSupplement={<CorrelationDecisions key={inspectSelection} org={org} requestId={inspectId} decisionsLink={decisionsLink} />}
+          drawerSupplement={<CorrelationDecisions key={inspectSelection} org={org} requestId={inspectId} decisionsLink={decisionsLink} inScope={inspectorInScope} />}
           links={[
-            { label: t('explorer.viewLineage'), href: `#lineage?req=${encodeURIComponent(inspectId)}` },
+            { label: t('explorer.viewLineage'), href: requestLineageHref(org, inspectId) },
             { label: t('explorer.decisionsOpenLog'), href: decisionsLink },
           ]}
           onClose={closeInspector}

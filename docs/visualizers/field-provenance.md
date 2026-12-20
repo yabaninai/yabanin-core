@@ -3,10 +3,11 @@
 Task slice: **CV-00-02** (visualizer family; successor inventory to
 [field-matrix.md](field-matrix.md), CV-00-01). Audited at product TASK_BASE
 `243ab5b34d04ba0e83fb10df7b206f88e42629d7`, branch `task/cv00-02`. All
-`file:line` citations in this document resolve to the named symbols at that
-revision. The Go package under `pkg/gateway` declares the historical package
-identifier `cli` (pkg/gateway/gateway.go:1); symbols are cited by file path
-regardless of package name.
+`file:line` citations in sections (a)–(h) refer to that audit. The current
+routing and inspector bindings below use `file:function` and supersede
+the earlier audit for those operations. The Go package under `pkg/gateway`
+declares the historical package identifier `cli` (pkg/gateway/gateway.go:1);
+symbols are cited by file path regardless of package name.
 
 Method: backend-first provenance. For each of the six families (attempt,
 tool, policy, region, price/cost, aggregate) the chain is traced from the
@@ -18,6 +19,57 @@ from producers and migrations alone, independent of any frontend type; a
 frontend module is never the authority for what a field means. Absence claims
 are negative controls: each cites the exhaustive search that established the
 absence.
+
+## Current routing and request inspector producers
+
+### Configured topology and recorded transitions
+
+The map, snapshot, recorded transitions and provider health are registered by
+`services/admin/handlers/router_models.go:mountRoutingViews`. The dashboard's
+`web/dashboard/src/lib/routingGraph.ts:buildRoutingGraph` consumes only the configuration map.
+
+| Surface / fields | Serving producer (`file:function`) | Meaning |
+| --- | --- | --- |
+| Map `org_id` | `services/admin/handlers/routing_map.go:RoutingMap` → `pkg/adminstore/routing_map.go:GetRoutingMap` | Authorized org scope. |
+| Map `models[].{model_name,display_name,tier,provider,enabled,fallback_model,failover_models,tier_pool}`, `aliases[].{alias,target_model}`, `rules[].{id,match_expr,target_model,priority,enabled}` | `pkg/adminstore/routing_map.go:GetRoutingMap`; aliases via `pkg/adminstore/model_aliases.go:ListModelAliases` | Live configuration. Registry and aliases are global; rules are org-scoped. Fallback, failover, tier-pool and override targets are possibilities, never traversals. |
+| Map `warnings[].{code,scope,source,target,message,peer_count}` | `pkg/adminstore/routing_map.go:computeRoutingWarnings` | Derived from current configuration, not a request event. |
+| Snapshot `org_id`, `captured_at`, `map`, `active_overrides[].{id,match_expr,target_model,priority}` | `services/admin/handlers/routing_snapshot.go:RoutingSnapshot`, `services/admin/handlers/routing_snapshot.go:activeRuleOverrides`, `pkg/adminstore/routing_map.go:GetRoutingMap` | UTC capture timestamp; enabled rules ordered by priority from the same map response. No request evaluation. |
+| Actual `org_id`, `period`, `from`, `to` | `services/admin/handlers/routing_actual.go:RoutingActual`, `services/admin/handlers/provider_health.go:parseHealthPeriod` | Org and rolling window `[from,to)`; bounds are UTC RFC3339. Window defaults to 24h and is capped at 90d. The period label can differ from the capped duration. |
+| Actual `edges[].{from,to,requests,share}` | `pkg/adminstore/routing_actual.go:GetActualRouting` → `pkg/adminstore/routing_actual.go:groupActualRouting` → `services/admin/handlers/routing_actual.go:RoutingActual` (wire) | Recorded `model_requested` → `model_used`; `requests` counts non-shadow log rows in this org/window, not attempts or distinct correlations. Edge share divides by attributed rows. An empty `to` is no recorded used model, not a successful hop. Configuration never supplies an edge. |
+| Actual `coverage.{total_requests,attributed_requests,unattributed_requests,share}` | `pkg/adminstore/routing_actual.go:groupActualRouting` → `services/admin/handlers/routing_actual.go:RoutingActual` (wire) | Total is all matching non-shadow rows; attributed has non-empty `model_requested`; unattributed has no requested model and contributes no edge. Coverage share divides attributed by total (0 for an empty input). This measures attribution among returned log rows, not retention or capture completeness. |
+| Health `org_id`, `period`, `from`, `to`, `providers[].{provider,requests,errors,error_rate}` and nested `models[].{model,requests,errors,error_rate,p50_ms,p95_ms,last_error,last_error_at}` | `services/admin/handlers/provider_health.go:ProviderHealth`, `pkg/adminstore/provider_health.go:GetProviderHealth`, `pkg/adminstore/provider_health.go:groupProviderHealth` | Separate recorded aggregates with a current-registry provider join, not request-time provider attribution. Percentiles are request wall time in ms; rates are fractions. |
+
+Map and snapshot require `routing.manage`; actual and health require
+`analytics.read` (`services/admin/handlers/routing_map.go:requireOrgRead` allows
+platform root). Actual and health only see retained `request_logs` in the
+served window (`services/loggerd/consumer/retention.go:exportAndDeleteRequestLogs`).
+
+### Request row selection and inspector evidence
+
+`services/admin/handlers/router_analytics.go:mountExplorer` registers the
+request list and detail behind `requests.read` (platform root bypasses the
+route gate, not the store's row visibility checks). The list's `request_id`
+is a client correlation, not a physical row identifier. A picked row is
+addressed by org + correlation + `row_key`;
+`web/dashboard/src/api/requests.ts:getRequestDetail` forwards the
+selector to the API. An omitted selector uses the legacy correlation lookup
+and does not distinguish siblings.
+
+| Fields / boundary | Serving producer (`file:function`) | Meaning |
+| --- | --- | --- |
+| List `row_key`, `request_id`, `org_id` | `services/admin/handlers/request_list.go:apiOrgRequests` → `pkg/adminstore/request_list.go:ListRequests` → `pkg/adminstore/request_list.go:listRequestsOn` / `pkg/adminstore/request_list.go:scanRequestListRow` | `request_logs.id` is an exact decimal **string** on the wire; the other two fields scope the selection. |
+| Detail `row_key` query | `services/admin/handlers/request_list.go:selectedRequestRowKey` → `services/admin/handlers/request_list.go:readRequestDetailRow` → `pkg/adminstore/request_detail.go:GetRequestDetailRowInCorrelation` for a selected read without a grant | One positive int64 selector; a present invalid or repeated selector is 400, not a fallback. The store loads the exact org/key and verifies correlation. A grant instead uses its bound row key and rejects a conflicting selector. |
+| Detail `request_id`, `org_id`, `model_requested`, `model_used`, `method`, `status_code`, `duration_ms`, `tokens_in`, `tokens_out`, `created_at`, `prompt_hash`, `cache_hit_type`, `cost_in_usd`, `counterfactual_cost_usd`, `classifier_class`, `classifier_confidence`, `classifier_source`, `tier_used`, `ab_group`, `task_id`, `agent_id`, `session_id`, `labels`, `home_region`, `routing_decision`, `first_token_ms`, `attempt_count`, `retry_count` | `pkg/adminstore/request_detail.go:getRequestDetailOnKey` → `pkg/adminstore/request_detail.go:loadRequestDetail` → `pkg/adminstore/request_detail.go:MarshalJSON` | Facts from the selected `request_logs` row (full projection: `services/loggerd/consumer/event_mapper.go:fullRequestLogRow`). `pkg/gateway/gateway.go:decisionJSON` produces a decision snapshot, not a fresh evaluation at read time. Attempt counters and TTFT are nullable; no per-attempt timeline. The detail doc does not echo `row_key`. |
+| Detail `error`, `response`, `upstream_url`, `upstream_request`, `upstream_response`, `response_view.{status,reason,model,content,reasoning_content,tool_calls,finish_reason,truncated}` (response tool fields: `index`, `id`, `name`, `arguments`) | `services/admin/handlers/request_list.go:requestDetailAccess`, `pkg/adminstore/request_detail.go:loadRequestDetail`, `pkg/adminstore/response_view.go:ParseResponseEnvelope` | Payload fields depend on row access; upstream originals also require originals authorization and retention. `response_view` is derived only from the authorized, stored v1 response envelope. Missing/denied data is not evidence of an empty response. |
+| Detail `tool_calls[].tool_name`, `tool_call_invocations[].{seq,call_id,tool_name,arguments}` | `services/loggerd/consumer/tool_calls.go:insertToolCalls`, `services/loggerd/consumer/tool_calls.go:insertToolCallInvocations` → `pkg/adminstore/request_detail.go:finalizeRequestDetail` / `pkg/adminstore/request_detail.go:attachRequestChildren` | Payload-authorized tool occurrences, joined by org, correlation and invocation identity. A legacy tool fact without an invocation ID attaches only when `pkg/adminstore/request_detail.go:uniqueCorrelationCarrier` finds one row in that org for the correlation. `[]` means no facts disclosed, not that a tool did not execute. |
+| Hidden, foreign, wrong-correlation, missing or purged row | `pkg/adminstore/request_detail.go:GetRequestDetailRowInCorrelation` / `pkg/adminstore/request_detail.go:requestDetailHidden` → `services/admin/handlers/request_list.go:respondRequestDetailReadError` | The same 404, no row facts; `services/admin/handlers/request_list.go:apiOrgRequestDetail` sets `Cache-Control: no-store`. |
+
+The producer tests are `TestGetActualRouting_ObservedPairsAndCoverage`,
+`TestRoutingActual_DoesNotReportConfiguredFallback`, and
+`TestRequestInspector_ExactRowAndBlindMisses`. The PostgreSQL cases
+`TestIntegration_ActualRoutingExcludesConfiguredOnlyEdge` and
+`TestIntegration_RequestInspectorBindsOnlyVisibleRowEvidence` use the actual
+store queries, including the tool-evidence association.
 
 ## (a) Attempt family
 
@@ -46,7 +98,7 @@ and the tool-policy gate that can deny a call before it is made.
 | Persistence gate | loggerd binds `ev.upstreamResponse` **only** under explicit org originals retention (services/loggerd/consumer/event_mapper.go:418 `retainOriginal`; the default-off contract is stated at :425) | with retention off the sample stays empty, so no tool rows are extracted — see negative control NC6 |
 | Extraction | `extractToolCallNames` (services/loggerd/consumer/tool_calls.go:25) → `insertToolCalls` (:118, `INSERT INTO tool_calls` :130); `extractToolCallInvocations` (services/loggerd/consumer/tool_call_invocations.go:33) with per-call argument cap `maxInvocationArgsChars = 2000` (:14); fail-soft call site inside the log transaction (services/loggerd/consumer/stream.go:1062) | a tool-extraction failure never breaks the request log |
 | Tables | `tool_calls` (migrations/0001_init.up.sql:2087), `tool_call_invocations` (:2057); both carry `request_id` + `org_id` | org-scoped by construction; invocation `arguments` are secrets-scrubbed (`ScrubSecrets`) then truncated at the 2000-char cap before insert |
-| Read views | request detail second/third queries (pkg/adminstore/request_detail.go:300, :321; struct :172, :176); request list correlated org-scoped subquery (pkg/adminstore/request_list.go:330); org report `GetToolCallsReport` (pkg/adminstore/tool_calls.go:36) → `apiOrgToolCalls` (services/admin/handlers/request_list.go:406) → `GET /api/organizations/{id}/tool-calls` (services/admin/handlers/router_analytics.go:60) | empty list = none recorded (positive fact); the list subquery is org-scoped twice (`tc.org_id = rl.org_id`) so mirror rows of a foreign org can never leak names |
+| Read views | `pkg/adminstore/request_detail.go:attachRequestChildren`; `pkg/adminstore/request_list.go:listRequestsOn`; `pkg/adminstore/tool_calls.go:GetToolCallsReport` → `services/admin/handlers/request_list.go:apiOrgToolCalls` | List and detail bind tool facts by org, correlation and invocation, with a unique-carrier rule for legacy facts. Consider payload access and attribution before interpreting an empty list. |
 
 ## (c) Policy family
 
@@ -212,5 +264,5 @@ Each control states the exhaustive search that established the absence.
   recorded traffic.
 
 This inventory covers the six families at the audited revision; the frozen
-twenty-view matrix and producer-gap assignments are follow-up slices and are
-not pre-decided here.
+dashboard-route inventory is separate from the
+[canonical visualization types and producer gaps](view-contract-matrix.md#8-canonical-visualization-types-and-producer-gaps).

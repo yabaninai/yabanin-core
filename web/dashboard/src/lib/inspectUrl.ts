@@ -65,6 +65,8 @@ export function relatedListHref(
   const params = new URLSearchParams(typeof query === 'string' ? new URLSearchParams(query) : query)
   params.delete(INSPECT_PARAM)
   params.delete(INSPECT_ROW_PARAM)
+  // A source page's view enum must not override a new request inspector target.
+  if (target === 'requests-explorer') params.delete('view')
   for (const [key, value] of Object.entries(extra)) {
     if (value.trim() !== '') params.set(key, value.trim())
   }

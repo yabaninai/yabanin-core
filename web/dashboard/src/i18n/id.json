@@ -913,6 +913,8 @@
     "headerRegionClaim": "Klaim wilayah"
   },
   "explorer": {
+    "viewLabel": "Tampilan permintaan",
+    "invalidLinkQuery": "Tautan ini berisi kueri yang tidak valid. Hapus kueri atau masukkan filter yang valid untuk memuat permintaan.",
     "title": "Eksplorasi permintaan",
     "purpose": "Daftar permintaan terfilter sisi server dengan tautan silsilah dan konteks biaya.",
     "privacyOn": "Mode privasi: aktif",
@@ -2705,7 +2707,7 @@
   },
   "rates": {
     "title": "Tarif referensi",
-    "purpose": "Katalog harga referensi terkomit yang dipakai menetapkan harga setiap permintaan gateway. Sitasi dan entri hanya-baca; promosi adalah alur kerja root terpisah.",
+    "purpose": "Katalog harga referensi aktif, bukan harga yang ditagihkan untuk setiap permintaan. Promosi adalah alur kerja root terpisah.",
     "citation": "Sitasi",
     "version": "Versi",
     "generated": "Dibuat",
@@ -2730,7 +2732,9 @@
     "colRegion": "Wilayah",
     "colTier": "Tingkat",
     "colCurrency": "Mata uang",
-    "colRates": "Sumbu bertarif",
+    "colRates": "Tarif token masukan dan keluaran",
+    "tokenRateKnown": "Diketahui",
+    "tokenRateFree": "Gratis",
     "colEffective": "Berlaku",
     "colVerified": "Terverifikasi",
     "emptyModels": "Katalog tidak memuat entri model.",

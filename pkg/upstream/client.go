@@ -485,6 +485,10 @@ func (c *Client) Do(ctx context.Context, path string, body []byte, apiKey string
 }
 
 func (c *Client) doRequest(req *http.Request) (*http.Response, error) {
+	return observeExchange(req, c.roundTrip)
+}
+
+func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
 	var wrote atomic.Bool
 	trace := &httptrace.ClientTrace{
 		WroteRequest: func(httptrace.WroteRequestInfo) {

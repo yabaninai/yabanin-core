@@ -36,7 +36,7 @@ type jointScenarioWalk struct {
 }
 
 var jointScenario = jointScenarioWalk{
-	headVersion:      40, // 0040_guard_pack_revision; 0023 is the reserved gap
+	headVersion:      41,
 	cohortStamp:      1,
 	downTarget:       12,
 	belowTargetVer:   12,

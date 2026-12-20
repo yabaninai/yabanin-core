@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0040** (`guard_pack_revision`). A successful
-  migration to this release records `version = 40` and `dirty = false`.
-- Next available migration number: **0041**.
-- The shipped set contains **39 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0040`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0041** (`request_attempts`). A successful
+  migration to this release records `version = 41` and `dirty = false`.
+- Next available migration number: **0042**.
+- The shipped set contains **40 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0041`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -59,6 +59,7 @@ The later additions include:
 | `0038` | CSV observation identity (expand): nullable `csv_external_id` on `dimensional_components`, CSV-only bounded identity fields, and a partial unique index over `(org_id, tenant_id, meter, source_kind, source_ref, csv_external_id)`; legacy/JSON rows remain NULL |
 | `0039` | Verified chat routes (expand). Existing organization models start unverified. Disabling or changing a route clears its proof. |
 | `0040` | Guard pack revision and exact manifest hashes. Legacy rows start unpinned at revision zero. Switch to the built-in chain before downgrade. |
+| `0041` | Sealed per-invocation attempt sets and bounded metadata rows. Apply before enabling readers/writers; no staged observations or counter backfill. Parent retention cascades atomically. Downgrade drops all attempt evidence; retire readers and writers first. |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL

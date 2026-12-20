@@ -923,6 +923,8 @@
     "headerRegionClaim": "Alegação de região"
   },
   "explorer": {
+    "viewLabel": "Visualização de requisições",
+    "invalidLinkQuery": "Este link contém uma consulta inválida. Limpe a consulta ou insira um filtro válido para carregar as requisições.",
     "title": "Explorador de requisições",
     "purpose": "Lista de requisições filtrada no servidor, com links de origem jurisdicional e contexto de custo.",
     "privacyOn": "Modo de privacidade: ativado",
@@ -2725,7 +2727,7 @@
   },
   "rates": {
     "title": "Tarifas de referência",
-    "purpose": "O catálogo de preços de referência confirmado com que cada requisição do gateway é tarifada. Citação e entradas somente leitura; a promoção é um fluxo separado de root.",
+    "purpose": "O catálogo de preços de referência ativo, não os preços cobrados por cada requisição. A promoção é um fluxo separado de root.",
     "citation": "Citação",
     "version": "Versão",
     "generated": "Gerado",
@@ -2750,7 +2752,9 @@
     "colRegion": "Região",
     "colTier": "Camada",
     "colCurrency": "Moeda",
-    "colRates": "Eixos tarifados",
+    "colRates": "Tarifas de tokens de entrada e saída",
+    "tokenRateKnown": "Conhecidas",
+    "tokenRateFree": "Gratuitas",
     "colEffective": "Vigência",
     "colVerified": "Verificado",
     "emptyModels": "O catálogo não contém entradas de modelos.",

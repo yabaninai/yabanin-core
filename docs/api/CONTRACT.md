@@ -219,14 +219,36 @@ the documented surface, not against folklore.
 
 ## 10. Dashboard hash contract (policy decisions ↔ request explorer)
 
-The dashboard keeps page state in the hash query (`#<page>?<params>`) and
-rewrites it param-by-param: opening the request inspector writes or clears
-only the `inspect` param (`replaceState` — view state, not navigation), and
-every other param (page id, org scope, filters, sort, locale) survives.
-`inspect=request:<id>` is the EntityDrawer deep link: a shared URL opens
-the drawer on load. This is the same contract as `useHashParam` /
-`useTableUrlState` (web/dashboard/src/hooks/useInspectParam.ts,
-AUX-17).
+The dashboard keeps page state in the hash query (`#<page>?<params>`).
+Most pages rewrite it param-by-param with `replaceState`
+(web/dashboard/src/hooks/useInspectParam.ts, `useHashParam`,
+`useTableUrlState`): opening an inspector writes or clears only `inspect`,
+every other param survives, and no history entry is added.
+`inspect=request:<id>` remains the EntityDrawer deep link: a shared URL
+opens the drawer on load.
+
+The request explorer keeps its whole view in the hash instead
+(web/dashboard/src/hooks/useRequestView.ts, src/lib/viewState.ts): `view`
+(`table` | `inspector`), the selection (`selected=request:<id>` in the
+table view, `inspect=request:<id>` in the inspector, each with one
+`row_key` per physical row), the `org`, the window (`period`, or a pinned
+`from`/`to` pair) and the `query` (YQL, including its `order by`).
+
+- Opening or closing the inspector and the view chooser serialize the
+  complete view and assign `location.hash`: every view change is a new
+  history entry, so Back and Forward step between the table and the
+  inspector. Sidebar navigation carries the scope to another page but never
+  the view or its selected row.
+- Filter and sort commits, the invalid-link "Clear" action and dropping a
+  selection whose row the new results exclude use `replaceState`: they edit
+  the current entry and add none.
+- Org and period changes from the shared scope store also `replaceState`.
+  An explicit org change drops the view and the selection: a selected row
+  cannot transfer to another organization.
+- Older links still open. `inspect=request:<id>` without `view` is read as
+  the inspector view, an unknown `view` falls back to the table with no
+  selection, and a rejected `query` survives a view change until it is
+  corrected.
 
 Cross-page links never copy params by hand; they are built by
 `relatedListHref` (web/dashboard/src/lib/inspectUrl.ts), which starts from

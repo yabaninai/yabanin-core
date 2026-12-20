@@ -80,8 +80,8 @@ func newTwoOrgJoint(t *testing.T) *twoOrgJointTest {
 
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `
-		TRUNCATE request_logs, sessions, messages, tool_calls, tool_call_invocations,
-		         event_inbox, settlement_jobs, policy_decisions CASCADE`)
+		TRUNCATE request_logs, request_attempt_sets, request_attempts,
+		         sessions, messages, tool_calls, tool_call_invocations, event_inbox, settlement_jobs, policy_decisions CASCADE`)
 	require.NoError(t, err)
 	require.NoError(t, rdb.FlushDB(ctx).Err())
 

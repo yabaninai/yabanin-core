@@ -61,6 +61,7 @@ type fixtureBody struct {
 // ones — so any provider contact (first attempt, retry or fallback hop) is
 // observable.
 type fixtureRecord struct {
+	Status    int       `json:"status,omitempty"`
 	RequestID string    `json:"request_id"`
 	Path      string    `json:"path"`
 	AuthOK    bool      `json:"auth_ok"`
@@ -96,6 +97,7 @@ type fixture struct {
 	postTerm       map[string]chan struct{}
 	realtimeFrames map[string][]string
 	writeErr       error
+	failFirstChat  string
 
 	srv *http.Server
 }
@@ -275,11 +277,26 @@ func (f *fixture) serveMessages(w http.ResponseWriter, rid, model, path string, 
 }
 
 func (f *fixture) serveChat(w http.ResponseWriter, rid, path string, body fixtureBody) {
+	if f.consumeChatFailure(rid) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		f.append("receipts", fixtureRecord{RequestID: rid, Path: path, AuthOK: true, Status: 503})
+		return
+	}
 	if body.Stream {
 		f.serveStream(w, rid, body.Model, path)
 		return
 	}
 	f.serveChatJSON(w, rid, body.Model, path)
+}
+
+func (f *fixture) consumeChatFailure(rid string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failFirstChat != rid {
+		return false
+	}
+	f.failFirstChat = ""
+	return true
 }
 
 // serveChatJSON delivers the buffered chat-completions reply.
@@ -708,7 +725,7 @@ func (f *fixture) serveStream(w http.ResponseWriter, rid, model, path string) {
 		}
 		flusher.Flush()
 	}
-	f.append("receipts", fixtureRecord{RequestID: rid, Path: path, AuthOK: true})
+	f.append("receipts", fixtureRecord{RequestID: rid, Path: path, AuthOK: true, Status: 200})
 }
 
 // streamFrame encodes one SSE data frame from a JSON payload.

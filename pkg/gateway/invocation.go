@@ -110,6 +110,7 @@ type invocationStore interface {
 // pattern) so stream finishers, native finishers, the judge client and
 // the shadow runner reach it without signature churn.
 type invocationIdentity struct {
+	attempts        attemptJournal
 	id              string
 	orgID           string
 	clientRequestID string
@@ -624,6 +625,7 @@ func (gw *gateway) stampAndCommitInvocationTerminal(ctx context.Context, ev *eve
 		return nil
 	}
 	ev.InvocationID = h.ID()
+	ev.AttemptCapture = h.attempts.snapshot()
 	if ev.TS == 0 {
 		ev.TS = time.Now().UnixMilli()
 	}

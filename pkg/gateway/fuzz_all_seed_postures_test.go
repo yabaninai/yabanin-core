@@ -17,8 +17,9 @@ import "testing"
 // FuzzGatewayTrafficSeedPostures covers the chat admission ledger, the paid
 // unary routes and buffered replies; the Messages and prompt rewrites, the
 // native SSE relay and the client request modes; the native streaming tool
-// gate and streaming policy boundaries; the streaming oracles; the realtime
-// relay and the speech and transcription endpoints.
+// gate and streaming policy boundaries; the streaming oracles and the stream
+// attempt capture; the realtime relay and the speech and transcription
+// endpoints.
 func FuzzGatewayTrafficSeedPostures(f *testing.F) {
 	fuzzSeedTarget(f,
 		fuzzSeedChatAdmission,
@@ -51,6 +52,7 @@ func FuzzGatewayTrafficSeedPostures(f *testing.F) {
 		fuzzSeedStreamCache,
 		fuzzSeedStreamRelay,
 		fuzzSeedStreamTerminal,
+		fuzzSeedStreamAttemptCapture,
 
 		fuzzSeedRealtimeAdmission,
 		fuzzSeedRealtimeRelay,

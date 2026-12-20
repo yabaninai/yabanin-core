@@ -31,12 +31,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// cv02RequiredJourneyCases is the FROZEN desktop browser-acceptance case
-// registry (the desktop recorded-journey cases plus the AC-RACE delayed-
-// old-tenant-response case). Every listed case ID MUST appear in the
-// Playwright results exactly once with a passed verdict; a missing, skipped,
-// duplicate, unknown or unnamed case FAILS the acceptance. Registry changes
-// are deliberate acceptance-scope decisions, never silent.
+// Every desktop case ID must appear exactly once with a passing verdict.
+// Missing, skipped, duplicate, unknown or unnamed cases fail the stand.
 var cv02RequiredJourneyCases = []string{
 	"AC-RT",
 	"AC-BLK",
@@ -47,6 +43,8 @@ var cv02RequiredJourneyCases = []string{
 	"AC-KB",
 	"AC-PERF",
 	"AC-RACE",
+	"AC-REQUEST-VIEW",
+	"AC-REJECTED-FILTER",
 }
 
 // cv02ArchivedJourneyCases is the archived mobile registry: the two 390px
@@ -282,11 +280,11 @@ func cv02TreeSHA256(root string) (string, int, error) {
 const cv02BarrierHoldLimit = 45 * time.Second
 
 // cv02Barrier is the AC-RACE stand hook. While ARMED it parks every API
-// request scoped to the old tenant (orgPrefix) instead of answering, so a
-// genuinely in-flight old-tenant response reaches the browser only when the
-// stand releases it — in AC-RACE, after the real org switcher has already
-// moved the session to tenant B. The control endpoints under /_cv02/barrier
-// are stand test surface, NOT product API.
+// request scoped to the old tenant (orgPrefix) instead of answering, so the
+// old-tenant reads are still in flight when AC-RACE moves the session to
+// tenant B through the real org switcher — the page must abort them there.
+// The control endpoints under /_cv02/barrier are stand test surface, NOT
+// product API.
 type cv02Barrier struct {
 	mu        sync.Mutex
 	orgPrefix string

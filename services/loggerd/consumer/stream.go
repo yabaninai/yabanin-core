@@ -972,7 +972,11 @@ func (c *StreamConsumer) insertTerminalRequestLog(ctx context.Context, tx InboxT
 	row := fullRequestLogRow(ev, sessionIDStr.sqlValue(), errorValue, statusCode)
 	row.setAttribution(c.attributionID(msg.Values, "api_key_id"), c.attributionID(msg.Values, "session_key_id"))
 	row.setInvocation(ev.invocationIDValue)
-	return tx.Exec(ctx, row.insertSQL(), row.args()...)
+	result, err := tx.Exec(ctx, row.insertSQL(), row.args()...)
+	if err == nil && ev.attemptCapture != nil {
+		err = sealAttemptCapture(ctx, tx, ev)
+	}
+	return result, err
 }
 
 // finishDuplicateInvocation closes a redelivered terminal whose request log
@@ -1043,7 +1047,7 @@ func (c *StreamConsumer) persistFailedDelivery(ctx context.Context, tx InboxTx, 
 	// The admission binding parks before any write when the event would
 	// charge an org other than the one that admitted the invocation, or
 	// claims a positive charge with no bound admission at all.
-	if _, err := c.bindAdmission(ctx, tx, ev, plan); err != nil {
+	if _, err := c.bindAdmission(ctx, tx, &ev, plan); err != nil {
 		return err
 	}
 
@@ -1145,7 +1149,7 @@ func (c *StreamConsumer) persistShadowCompleteProfile(ctx context.Context, tx In
 	// shadow dispatch before mirroring); the shadow plan never charges, so
 	// the paid-without-admission gate cannot fire here — an org conflict or
 	// a voided mirror still parks.
-	if _, err := c.bindAdmission(ctx, tx, ev, nil); err != nil {
+	if _, err := c.bindAdmission(ctx, tx, &ev, nil); err != nil {
 		return err
 	}
 
@@ -1415,7 +1419,7 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 	// The admission binding parks before any write when the event would
 	// charge an org other than the one that admitted the invocation, or
 	// claims a positive charge with no bound admission at all.
-	if _, err := c.bindAdmission(ctx, tx, ev, plan); err != nil {
+	if _, err := c.bindAdmission(ctx, tx, &ev, plan); err != nil {
 		return err
 	}
 
@@ -1750,11 +1754,11 @@ func (c *StreamConsumer) resolveAdmission(ctx context.Context, tx InboxTx, ev re
 // bindAdmission resolves and enforces the admission binding before any
 // accounting write in the delivery transaction. Legacy-domain events (no
 // invocation id) have no admission by definition and pass untouched.
-func (c *StreamConsumer) bindAdmission(ctx context.Context, tx InboxTx, ev requestEvent, plan []scopeCharge) (admissionBinding, error) {
+func (c *StreamConsumer) bindAdmission(ctx context.Context, tx InboxTx, ev *requestEvent, plan []scopeCharge) (admissionBinding, error) {
 	if ev.invocationIDValue == nil {
 		return admissionBinding{}, nil
 	}
-	b, err := c.resolveAdmission(ctx, tx, ev)
+	b, err := c.resolveAdmission(ctx, tx, *ev)
 	if err != nil {
 		return b, err
 	}
@@ -1767,7 +1771,7 @@ func (c *StreamConsumer) bindAdmission(ctx context.Context, tx InboxTx, ev reque
 			)
 			return b, errPaidWithoutAdmission
 		}
-		if !genuineCacheHit(ev) || planHasPayableScope(plan) {
+		if !genuineCacheHit(*ev) || planHasPayableScope(plan) {
 			// Zero-charge, unpriced and provider-BYOK terminals are not
 			// cache history: without an admission row the identity is
 			// unaccounted for, and recording it as cache would silently
@@ -1811,10 +1815,7 @@ func (c *StreamConsumer) bindAdmission(ctx context.Context, tx InboxTx, ev reque
 	// of truth: the delivery compares against it (locked) before any live
 	// write, so a divergent or missing fact can neither resolve the
 	// admission nor charge from the stream.
-	if err := c.verifyTerminalFacts(ctx, tx, ev); err != nil {
-		return b, err
-	}
-	return b, nil
+	return b, c.verifyTerminalFacts(ctx, tx, ev, b)
 }
 
 // genuineCacheHitKind enumerates the cache kinds the gateway actually mints
@@ -1871,7 +1872,7 @@ func genuineCacheHit(ev requestEvent) bool {
 // publishing, so equality is the expected outcome of a genuine delivery;
 // a missing row or any field divergence parks the event (recovery owns
 // fact-authoritative materialization, never the live stream).
-func (c *StreamConsumer) verifyTerminalFacts(ctx context.Context, tx InboxTx, ev requestEvent) error {
+func (c *StreamConsumer) verifyTerminalFacts(ctx context.Context, tx InboxTx, ev *requestEvent, b admissionBinding) error {
 	// The gateway stores the canonical facts map (all values stringified)
 	// as jsonb; scanning into a string keeps the value bytes exact.
 	var factsJSON string
@@ -1899,6 +1900,12 @@ func (c *StreamConsumer) verifyTerminalFacts(ctx context.Context, tx InboxTx, ev
 			slog.String("error", err.Error()),
 		)
 		return errTerminalFactsDivergent
+	}
+	ev.attemptCapture = takeAttemptCapture(facts)
+	// A reconciled admission already committed its capture. Late notification
+	// must not recreate children after parent retention.
+	if b.state == "reconciled" {
+		ev.attemptCapture = nil
 	}
 	if diff, ok := compareAccountingFields(facts, ev.raw); !ok {
 		c.logger.Error("wire event accounting fields diverge from the terminal facts — parking, never resolving or charging from the stream",

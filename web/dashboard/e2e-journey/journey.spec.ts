@@ -435,13 +435,14 @@ test('AC-STALE tenant switch clears the previous tenant journey from the drawer'
 })
 
 // ---------------------------------------------------------------------------
-// AC-RACE — a DELAYED in-flight old-tenant response arriving after the org
-// switch produces ZERO protected effects. The stand barrier
+// AC-RACE — an in-flight old-tenant read still parked at the stand when the
+// org switches produces ZERO protected effects. The stand barrier
 // (fixture.control) parks org A's list/stats requests mid-flight; the
 // switch to tenant B goes through the REAL org switcher while they are
-// parked; only then are they released, so the late org-A payload arrives
-// after the switch. The page's scope guard must discard it: no org-A
-// marker may render and B's rows must remain.
+// parked. The page's scope guard aborts them in the browser, so the
+// delayed org-A payload can never arrive: both reads must fail as aborted,
+// no org-A response may be observed, no org-A marker may render and B's
+// rows must remain.
 // ---------------------------------------------------------------------------
 
 test('AC-RACE delayed old-tenant list response after org switch produces no cross-org render', async ({ page }) => {
@@ -449,9 +450,19 @@ test('AC-RACE delayed old-tenant list response after org switch produces no cros
   const orgA = fixture.orgs.a.id
   const orgB = fixture.orgs.b.id
   const ctl = fixture.control
+  const oldTenantRead = (url: string) => new URL(url).pathname.startsWith(`/api/organizations/${orgA}/requests`)
   // Tenant A's list is loaded and showing A rows.
   await p.goto(`/#requests-explorer?org=${orgA}`)
   await expect(p.locator('table')).toContainText(fixture.rows.served.oracle.model_used, { timeout: 20_000 })
+  // From here on the parked refresh holds the only org-A list/stats reads.
+  const aborted: Array<[string, string | null]> = []
+  const answered: string[] = []
+  p.on('requestfailed', request => {
+    if (oldTenantRead(request.url())) aborted.push([new URL(request.url()).pathname, request.failure()?.errorText ?? null])
+  })
+  p.on('response', response => {
+    if (oldTenantRead(response.url())) answered.push(new URL(response.url()).pathname)
+  })
   // Arm the stand barrier, then refresh: A's list+stats requests are now
   // genuinely in flight and PARKED at the stand.
   expect((await p.request.post(ctl.barrier_arm)).status(), 'arming the stand barrier').toBe(204)
@@ -463,19 +474,16 @@ test('AC-RACE delayed old-tenant list response after org switch produces no cros
   // Switch org through the REAL switcher while A's responses are parked.
   await p.getByRole('button', { name: /org switcher/i }).click()
   await p.locator(`#org-switcher-option-${orgB}`).click()
-  // From here on, any org-A list RESPONSE observed must have arrived AFTER
-  // the switch (the parked refresh is the only org-A response left).
-  const lateAList = p.waitForResponse(
-    res => new URL(res.url()).pathname === `/api/organizations/${orgA}/requests`,
-    { timeout: 20_000 },
-  )
-  // B's own list loads normally (the barrier only parks org-A paths); its
-  // appearance also proves B's load finished — the scope guard is armed.
+  // B's own list loads normally (the barrier only parks org-A paths).
   await expect(p.locator('table')).toContainText(fixture.rows.tenantb.oracle.model_used, { timeout: 20_000 })
-  // Release: the delayed old-tenant responses finally arrive at the page.
+  // The scope switch aborts the parked old-tenant reads: the delayed payload cannot reach the page.
+  await expect.poll(() => [...aborted].sort(), { timeout: 10_000 }).toEqual([
+    [`/api/organizations/${orgA}/requests`, 'net::ERR_ABORTED'],
+    [`/api/organizations/${orgA}/requests/stats`, 'net::ERR_ABORTED'],
+  ])
+  // Release: the stand flushes the parked requests to a browser that already dropped them.
   expect((await p.request.post(ctl.barrier_release)).status(), 'releasing the stand barrier').toBe(204)
-  const late = await lateAList
-  expect(late.status(), 'the parked old-tenant list response completes with real org-A data').toBe(200)
+  expect(answered, 'no old-tenant list or stats response reaches the page').toEqual([])
   // ZERO protected effects: B's rows stay and no org-A marker renders
   // (innerText: hidden datalist hints do not count as rendering).
   await expect(p.locator('table')).toContainText(fixture.rows.tenantb.oracle.model_used)

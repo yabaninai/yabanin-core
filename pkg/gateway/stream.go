@@ -194,6 +194,7 @@ type streamRun struct {
 	attempts         []router.AttemptOutcome
 	lastErr          error
 	streamResp       *http.Response
+	winningPass      *observedPass
 	sentBody         []byte // the body actually sent upstream (final chain hop)
 	clientWantsUsage bool
 	totalRetries     int
@@ -274,6 +275,7 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 	gw.maybeShadowStream(ctx, r.body, r.finalInfo.ModelName, orgID, teamID, sessionID, reqID) //nolint:contextcheck // fireShadow -> shadow.Run owns its own context
 
 	usage, drainErr := r.drain(r.wrapWriters())
+	drainEnd := time.Now()
 
 	// Time-to-first-token (observability parity): the tee saw the first
 	// upstream byte, so TTFT is final even when the drain later errors.
@@ -291,6 +293,7 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 	if r.streamPolicy != nil {
 		r.streamPolicy.finishStream()
 		if r.streamPolicy.policyAborted() {
+			r.winningPass.end(drainEnd, "policy_denied", "policy")
 			r.finishStreamPolicyDenied(usage, ttftMs, hasTTFT)
 			return
 		}
@@ -299,6 +302,7 @@ func (gw *gateway) serveStream(w http.ResponseWriter, ctx context.Context, info 
 		}
 	}
 
+	r.endObservedStream(drainEnd, drainErr)
 	// P4: after a successful stream the captured chunks go to the cache.
 	// H3 (saw-terminal contract): the drainErr gate is what refuses
 	// truncated streams — a handler that saw EOF without its provider
@@ -390,52 +394,27 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	attemptNum := 0 // tracks retries within this model's chain hop
 	res := retry.Do(ctx, r.gw.retryPolicy, func(ctx context.Context) retry.Result {
 		attemptNum++
+		// The pass observer must ride the context before the dial: the
+		// upstream reports dispatch, status and first byte through it.
+		ctx, p := observePass(ctx, mi)
 		resp, serr := client.Stream(ctx, reqBody, key) //nolint:bodyclose // body ownership transfers to the fallback chain, drained by the caller below
-		if serr != nil {
-			if capErr, ok := provider.Refusal(serr); ok {
-				// Adapter capability refusal: the feature check failed
-				// before any byte left the gateway. Client-shaped 400 on a
-				// terminal policy carrier — no retry, no failover to
-				// another model (no silent downgrade), no breaker or
-				// credential penalty, no upstream accounting.
-				return retry.Result{
-					StatusCode: http.StatusBadRequest,
-					Err:        capabilityPolicy(capErr),
-					Safety:     retry.OutcomeNotExecuted,
-				}
-			}
-			// Connection-phase failure. Retry policy applies (transport /
-			// 429 / 5xx per DefaultClassifier). streamResp stays nil so a
-			// later fallback model gets a clean slate. The failed attempt's
-			// headers (nil for refusals / not-sent) ride along so Retry-After
-			// hints feed the retry scheduler.
-			result := retry.Result{StatusCode: extractUpstreamStatus(serr), Err: serr, Headers: upstreamFailureHeaders(serr)}
-			switch {
-			case result.StatusCode > 0 || retry.DefinitelyNotSent(serr):
-				result.Safety = retry.OutcomeNotExecuted
-			case provider.IsUnsupportedFeature(serr):
-				// Deterministic pre-flight capability rejection — keep the typed error
-				// unwrapped so the terminal handler answers an explicit 400
-				// unsupported_feature SSE frame instead of the opaque
-				// upstream_outcome_unknown 502.
-			case retry.IsRequestNotSent(serr):
-				// Translate-layer refusal: typed proof the request never left this process.
-				// Safety stays Unknown — MayRepeat forbids repeating Unknown attempts (a
-				// deterministic refusal must not be retried) — while retry.Classify still
-				// reports NotExecuted to the fallback chain. The error stays unwrapped so
-				// the terminal render can errors.As the typed proof and surface the exact
-				// reason.
-			default:
-				result.Err = unknownOutcomeError(serr)
-			}
-			return result
-		}
-		// Got a 200 response — return success. The caller drains resp.Body
-		// after the fallback chain returns. No retry from here: a partial
-		// stream cannot be transparently restarted.
-		r.streamResp = resp
-		return retry.Result{StatusCode: http.StatusOK}
+		return r.openStreamPass(ctx, p, resp, serr)
 	})
+	return r.finishStreamHop(ctx, mi, use, url, hopWantsUsage, attemptNum, res)
+}
+
+// openStreamPass finishes a failed dial with its error or adopts the open
+// stream as the response serveStream drains and closes.
+func (r *streamRun) openStreamPass(ctx context.Context, p *observedPass, resp *http.Response, err error) retry.Result {
+	if err != nil {
+		p.finish(ctx, err)
+		return chatRetryError(err)
+	}
+	r.streamResp, r.winningPass = resp, p
+	return retry.Result{StatusCode: http.StatusOK}
+}
+
+func (r *streamRun) finishStreamHop(ctx context.Context, mi resolver.ModelInfo, use orgCredentialUse, url string, hopWantsUsage bool, attemptNum int, res retry.Result) (int, error) {
 
 	// Capability refusals ride the terminal policy carrier: nothing was
 	// sent, the chain stops here, and no upstream accounting applies —
@@ -557,7 +536,7 @@ func (r *streamRun) connect(info resolver.ModelInfo) {
 		chainInfo.FailoverModels = nil
 	}
 
-	r.finalInfo, r.lastCode, r.attempts, r.lastErr = r.gw.executeFallback(r.streamCtx, chainInfo, r.dialAttempt)
+	r.finalInfo, r.lastCode, r.attempts, r.lastErr = r.gw.executeFallback(r.streamCtx, chainInfo, observedCandidates(r.streamCtx, r.start, r.dialAttempt))
 
 	for i := 1; i < len(r.attempts); i++ {
 		from := r.attempts[i-1].ModelName

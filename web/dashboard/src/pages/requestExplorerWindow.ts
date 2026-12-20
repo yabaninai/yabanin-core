@@ -11,10 +11,8 @@ export function requestExplorerWindow(scope: Pick<GlobalScopeState, 'period' | '
 export function resolveRequestFilters(
   scope: Pick<GlobalScopeState, 'org' | 'period' | 'from' | 'to'>,
   query: string,
-  onWindow: (window: RequestWindow) => void,
   now = new Date(),
 ): { orgId: string; from: string; to: string; query?: string } {
   const window = requestExplorerWindow(scope, now)
-  onWindow(window)
   return { orgId: scope.org.trim(), from: window.from, to: window.to, query: query || undefined }
 }

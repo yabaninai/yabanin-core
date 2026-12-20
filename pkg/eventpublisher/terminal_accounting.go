@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/reireirei/yabanin/pkg/attemptmeta"
 	"github.com/reireirei/yabanin/pkg/money"
 )
 
@@ -111,6 +112,9 @@ func (event *Event) TerminalAccountingFields() (map[string]string, error) {
 
 func (event *Event) terminalFields(reservations string) map[string]string {
 	fields := event.accountingFields(event.TS)
+	if event.AttemptCapture != nil {
+		fields[attemptmeta.Field] = event.AttemptCapture.Encode()
+	}
 	fields["reservations"] = reservations
 	fields["invocation_id"] = event.InvocationID
 	fields["api_key_id"] = event.APIKeyID
@@ -154,7 +158,6 @@ func validCounterfactualCost(usd float64) bool {
 	return usd >= 0 && usd <= math.MaxFloat64
 }
 
-// Reservations are the one nested wire field permitted in durable facts.
 // Re-encode the typed tuples so ignored or overwritten JSON text cannot persist.
 type terminalReservation struct {
 	ScopeKind     string  `json:"scope_kind"`

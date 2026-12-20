@@ -96,7 +96,7 @@ func n03p1t08Front(t *testing.T, gw *gateway, gate *reservationGate, reqID strin
 			return
 		}
 		info := resolver.ModelInfo{ModelName: n03p1t08Model, Provider: "openai", Enabled: true}
-		ctx := r.Context()
+		ctx := withInvocationIdentity(r.Context(), newInvocationIdentity(n03p1t08Org, reqID, "t08-sess", "", "", n03p1t08Model))
 		if gate != nil {
 			ctx = withReservationGate(ctx, gate)
 		}
@@ -229,6 +229,13 @@ func TestN03P1T08_ClientDisconnect_CaptureIntegrity(t *testing.T) {
 	assert.Equal(t, "request.failed", ev.EventType)
 	assert.Equal(t, "client_cancel", ev.Termination,
 		"the disconnect must be attributed to the client, not the upstream")
+	require.NotNil(t, ev.AttemptCapture)
+	require.Len(t, ev.AttemptCapture.Records, 1)
+	row := ev.AttemptCapture.Records[0]
+	require.Equal(t, "client_cancel", row.Termination)
+	require.Equal(t, "executed", row.Outcome)
+	require.NotNil(t, row.Status)
+	require.Equal(t, 200, *row.Status)
 	assert.Equal(t, prefix, ev.UpstreamResponse,
 		"the capture keeps every byte the upstream flushed before the abort — no loss")
 	assert.Equal(t, 0, ev.RetryCount, "mid-stream failure never retries")
@@ -420,6 +427,8 @@ func TestN03P1T08_RetryExhausted_FallbackServesOnce(t *testing.T) {
 	// without it hop 2 is a name-only ModelInfo and never dials the
 	// fallback endpoint.
 	gw.fallback = fallbackrouter.NewFallbackExecutor(gw.res, 3, nil)
+	store := &fakeInvocationStore{}
+	gw.invocations = store
 	cap := captureAll(t)
 
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost,
@@ -445,6 +454,8 @@ func TestN03P1T08_RetryExhausted_FallbackServesOnce(t *testing.T) {
 	ev := evs[0]
 	assert.Equal(t, "request.completed", ev.EventType)
 	assert.Equal(t, "fallback", ev.ModelUsed, "the event attributes the winning hop")
+	require.Len(t, store.facts, 1)
+	assertRetryFallbackCapture(t, store.facts[0].Fields["attempt_capture_v1"])
 	assert.Equal(t, 2, ev.AttemptCount, "two chain outcomes: primary exhausted, fallback won")
 	assert.Equal(t, 1, ev.RetryCount, "exactly the primary's single in-hop dial retry")
 	assert.Equal(t, "provider", ev.UsageSource)

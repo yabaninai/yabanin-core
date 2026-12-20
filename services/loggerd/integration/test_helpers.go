@@ -68,15 +68,10 @@ func NewLoggerdTestRedis(t testing.TB, _ context.Context) *redis.Client {
 	return testdb.Redis(t)
 }
 
-// ResetLoggerdTables clears the per-binary disposable request_logs (and the
-// AF-04 durable inbox/settlement tables) so each e2e test starts from a clean
-// slate. GetRequestLogs asserts exact row counts with no WHERE clause, and
-// the pool is a package-wide singleton, so rows would otherwise accumulate
-// across the e2e cases in one binary. request_logs is a leaf table (no other
-// table references it), so a plain TRUNCATE is safe.
+// ResetLoggerdTables isolates exact row-count assertions on the shared disposable stand.
 func ResetLoggerdTables(ctx context.Context, t testing.TB, db *pgxpool.Pool) {
 	t.Helper()
-	if _, err := db.Exec(ctx, `TRUNCATE request_logs, event_inbox, settlement_jobs`); err != nil {
+	if _, err := db.Exec(ctx, `TRUNCATE request_logs, request_attempt_sets, request_attempts, event_inbox, settlement_jobs`); err != nil {
 		t.Fatalf("failed to truncate loggerd tables: %v", err)
 	}
 }
