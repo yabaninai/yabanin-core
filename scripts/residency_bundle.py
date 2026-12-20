@@ -62,6 +62,12 @@ VERTICAL_INPUTS = (
         "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424",
     ),
 )
+EMISSION_INPUTS = (
+    (
+        "packs/emissions/emission_factors_synthetic.json",
+        "098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99",
+    ),
+)
 MAX_BYTES = 65536
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -124,7 +130,7 @@ def stage_release(output, members):
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         staged = Path(scratch) / "packs"
         staged.mkdir()
-        for folder in ("residency", "verticals"):
+        for folder in ("residency", "verticals", "emissions"):
             directory = staged / folder
             directory.mkdir()
             directory.chmod(0o755)
@@ -166,7 +172,7 @@ def main():
     try:
         root = Path(__file__).resolve().parent.parent
         if args.stage:
-            stage_release(args.output, bundle_members(root, RESIDENCY_INPUTS + VERTICAL_INPUTS))
+            stage_release(args.output, bundle_members(root, RESIDENCY_INPUTS + VERTICAL_INPUTS + EMISSION_INPUTS))
         else:
             write_bundle(args.output, bundle_members(root, RESIDENCY_INPUTS))
     except (OSError, ValueError) as exc:

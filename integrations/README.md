@@ -14,11 +14,11 @@ store. `yb` does not print it.
 
 Where those binaries are hosted is an owner decision. `make audit-dist`
 uses Go and Python 3. It builds `dist/yb-<version>-linux-amd64` and the other
-platforms in `AUDIT_DIST_PLATFORMS` and stages the verified `packs/residency` and
-`packs/verticals` directories beside them, with `LICENSE` and `NOTICE`. To use
-the packs offline, keep the tree with the binaries and verify it with
-`(cd dist && shasum -a 256 -c SHA256SUMS)` after authenticating the manifest.
-The `yb ci` integrations below only need a binary.
+platforms in `AUDIT_DIST_PLATFORMS` and stages the verified `packs/residency`,
+`packs/verticals` and `packs/emissions` directories beside them, with `LICENSE`
+and `NOTICE`. To use the packs offline, keep the tree with the binaries and
+verify it with `(cd dist && shasum -a 256 -c SHA256SUMS)` after authenticating
+the manifest. The `yb ci` integrations below only need a binary.
 
 ## GitLab
 

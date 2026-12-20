@@ -17,7 +17,8 @@ PROFILES = tuple(f"packs/residency/{name}.json" for name in (
 )) + tuple(f"packs/verticals/{name}.json" for name in (
     "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
     "halal_bpjph", "healthcare_phi", "legal_privilege",
-))
+)) + ("packs/emissions/emission_factors_synthetic.json",)
+PACK_DIRECTORIES = ("packs", "packs/residency", "packs/verticals", "packs/emissions")
 
 
 class ResidencyRelease(unittest.TestCase):
@@ -33,8 +34,9 @@ class ResidencyRelease(unittest.TestCase):
         sentinel = root / binary
         sentinel.write_bytes(b"#!/bin/sh\nexit 99\n")
         sentinel.chmod(0o755)
-        (root / "packs/residency").mkdir(parents=True)
-        (root / "packs/verticals").mkdir()
+        (root / "packs").mkdir(parents=True)
+        for directory in PACK_DIRECTORIES[1:]:
+            (root / directory).mkdir()
         for path in PROFILES:
             shutil.copyfile(REPO / path, root / path)
         return root, (binary, *PROFILES)
@@ -116,7 +118,7 @@ class ResidencyRelease(unittest.TestCase):
                 self._assert_refused(root, [other if entry == path else entry for entry in inventory])
 
     def test_symlink_directories(self):
-        for directory in ("packs", "packs/residency", "packs/verticals"):
+        for directory in PACK_DIRECTORIES:
             with self.subTest(directory=directory):
                 root, inventory = self._standalone()
                 self._link_outside_artifacts(root, directory)

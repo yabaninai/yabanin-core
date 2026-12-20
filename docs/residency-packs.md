@@ -62,15 +62,17 @@ digests. If a required file is missing or its digest does not match, startup
 fails. A gateway with neither a database nor operator-pinned packs needs no
 residency assets.
 
-`make release-artifacts` includes all four residency files and all seven
-[vertical assets](vertical-profiles.md#install-and-verify) in the standalone
-binaries' `SHA256SUMS`. Verify the release before installation. Copy both
-directories next to `yabanin` or `yabanin-gateway`. Keep the
-files together when rolling back. Use an empty release directory when the shipped
-profiles change. Rebuilding leaves customized or unexpected files untouched
-and stops if the existing inventory differs.
+`make release-artifacts` includes all four residency files, all seven
+[vertical assets](vertical-profiles.md#install-and-verify) and the synthetic
+[emission-factor pack](usage-and-impact.md#emission-factor-packs-data-with-explicit-uncertainty)
+in the standalone binaries' `SHA256SUMS`. Verify the release before
+installation. Copy the whole `packs` tree next to `yabanin` or
+`yabanin-gateway`. Keep the files together when rolling back. Use an empty
+release directory when the shipped profiles change. Rebuilding leaves
+customized or unexpected files untouched and stops if the existing inventory
+differs.
 
-Gateway images already include both directories. To use a different
+Gateway images already include all three directories. To use a different
 directory for the shipped files, set `YABANIN_RESIDENCY_ASSETS` to an absolute
 path to the directory containing all four JSON files. An empty value is invalid.
 The gateway never searches the working directory or the source checkout.
@@ -138,8 +140,9 @@ python3 scripts/residency_bundle.py residency.tar && sha256sum residency.tar
 Compare the archive digest with a trusted copy on the destination before
 extracting it. Extract into a new directory, check the files and keep the
 trusted pins above. The tar contains the four residency packs, LICENSE, NOTICE
-and SHA256SUMS, not the vertical assets. For a container, mount the verified
-directory read-only and use the absolute path inside the container.
+and SHA256SUMS, not the vertical assets or the emission-factor pack. For a
+container, mount the verified directory read-only and use the absolute path
+inside the container.
 
 ```bash
 mkdir residency-preview &&

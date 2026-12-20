@@ -259,7 +259,10 @@ func (u emissionUncertaintyDoc) admit(value *Decimal) (emissionValue, Uncertaint
 		return emissionValue{}, "", err
 	}
 	if u.Class == UncertaintyUnknown {
-		return emissionValue{}, u.Class, u.refuseQuantified(value)
+		if err := u.refuseQuantified(value); err != nil {
+			return emissionValue{}, "", err
+		}
+		return emissionValue{}, u.Class, nil
 	}
 	if value == nil || IsZero(*value) {
 		return emissionValue{}, "", errors.New("a measured or modeled factor carries a positive value")

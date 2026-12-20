@@ -103,7 +103,7 @@ mandate = (targets or ["yabanin"]) + [
 gateways = {"yabanin", "yabanin-gateway"}
 profiles = {}
 if gateways.intersection(mandate) or any(os.path.lexists(os.path.join(release, g)) for g in gateways):
-    for parent in ("packs", "packs/residency", "packs/verticals"):
+    for parent in ("packs", "packs/residency", "packs/verticals", "packs/emissions"):
         if os.path.islink(os.path.join(release, parent)):
             violations.append("linked gateway pack directory: %s" % parent)
     profiles = {
@@ -118,6 +118,7 @@ if gateways.intersection(mandate) or any(os.path.lexists(os.path.join(release, g
         "packs/verticals/halal_bpjph.json": "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3",
         "packs/verticals/healthcare_phi.json": "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767",
         "packs/verticals/legal_privilege.json": "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424",
+        "packs/emissions/emission_factors_synthetic.json": "098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99",
     }
     mandate.extend(profiles)
     for rel in ["SHA256SUMS", "SHA256SUMS-FULL", *profiles]:

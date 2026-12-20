@@ -58,6 +58,12 @@ for file names, regions, SHA-256 pins, and assignment scope. A missing or
 tampered required asset prevents database-backed startup, even without
 assignments. `yb evaluate vertical` takes an explicit `--dir` for offline use.
 
+Images and standalone distributions also stage `packs/emissions`, the
+synthetic [emission-factor pack](usage-and-impact.md#emission-factor-packs-data-with-explicit-uncertainty).
+No startup step loads it. Code that loads it from a checkout with
+`LoadShippedEmissionPack("", "")` sets `YABANIN_EMISSION_ASSETS` to
+`$PWD/packs/emissions` the same way.
+
 ## Source layout
 
 | Path | Responsibility |

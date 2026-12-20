@@ -3,19 +3,19 @@
 set -eu
 
 : "${1:?missing image payload directory}" "${SOURCE_DATE_EPOCH:?missing image epoch}"
-if [ -L "$1" ] || [ -L packs ] || [ -L packs/residency ] || [ -L packs/verticals ]; then
+if [ -L "$1" ] || [ -L packs ] || [ -L packs/residency ] || [ -L packs/verticals ] || [ -L packs/emissions ]; then
     echo "Expected local gateway pack directories" >&2
     exit 1
 fi
 packs=$1/packs
 mkdir "$packs"
-mkdir "$packs/residency" "$packs/verticals"
-chmod 0755 "$packs" "$packs/residency" "$packs/verticals"
+mkdir "$packs/residency" "$packs/verticals" "$packs/emissions"
+chmod 0755 "$packs" "$packs/residency" "$packs/verticals" "$packs/emissions"
 
 for name in residency/sg_pdpa_mas.json residency/in_dpdp_rbi.json residency/id_pdp.json residency/jp_appi.json \
             verticals/carbon_brsr.json verticals/defense_itar.json verticals/education_ferpa.json \
             verticals/finance_rbi.json verticals/halal_bpjph.json verticals/healthcare_phi.json \
-            verticals/legal_privilege.json; do
+            verticals/legal_privilege.json emissions/emission_factors_synthetic.json; do
     src=packs/$name
     if [ ! -f "$src" ] || [ -L "$src" ]; then
         echo "Expected regular gateway pack file: $src" >&2
@@ -38,5 +38,6 @@ b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29  verticals/defe
 fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3  verticals/halal_bpjph.json
 82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767  verticals/healthcare_phi.json
 3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424  verticals/legal_privilege.json
+098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99  emissions/emission_factors_synthetic.json
 PINS
-touch -h -d "@${SOURCE_DATE_EPOCH}" . residency residency/*.json verticals verticals/*.json
+touch -h -d "@${SOURCE_DATE_EPOCH}" . residency residency/*.json verticals verticals/*.json emissions emissions/*.json

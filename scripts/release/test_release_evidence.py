@@ -281,16 +281,18 @@ VERTICAL_PACK_PATHS = tuple(f"packs/verticals/{name}.json" for name in (
     "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
     "halal_bpjph", "healthcare_phi", "legal_privilege",
 ))
+EMISSION_PACK_PATH = "packs/emissions/emission_factors_synthetic.json"
 
 
 def fixture_gateway_packs(root: Path, dist: Path) -> list[str]:
     for base in (root, dist):
         (base / "packs/residency").mkdir(parents=True)
         (base / "packs/verticals").mkdir()
+        (base / "packs/emissions").mkdir()
     sums = []
     for rel in ("packs/residency/sg_pdpa_mas.json", "packs/residency/in_dpdp_rbi.json",
                 "packs/residency/id_pdp.json", "packs/residency/jp_appi.json",
-                *VERTICAL_PACK_PATHS):
+                *VERTICAL_PACK_PATHS, EMISSION_PACK_PATH):
         data = (HERE.parents[1] / rel).read_bytes()
         (root / rel).write_bytes(data)
         (dist / rel).write_bytes(data)
@@ -619,7 +621,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             self.assertEqual(run_verify(*build_fixture(Path(td))), [])
 
     def test_vertical_pack_bindings(self):
-        for rel in VERTICAL_PACK_PATHS:
+        for rel in (*VERTICAL_PACK_PATHS, EMISSION_PACK_PATH):
             with self.subTest(profile=rel), tempfile.TemporaryDirectory() as td:
                 self.check_vertical_binding(Path(td), rel)
 
@@ -653,7 +655,7 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             root = Path(td)
             dist = root / "dist/release"
             lines = fixture_gateway_packs(root, dist)
-            self.assertEqual(len(lines), 11)
+            self.assertEqual(len(lines), 12)
             for line in lines:
                 rel = line.split()[1]
                 with self.subTest(profile=rel):
@@ -738,6 +740,8 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             ("dist/release/packs/residency", "dist/release/packs/residency is not a non-symlink directory"),
             ("packs/verticals", "packs/verticals is not a non-symlink directory"),
             ("dist/release/packs/verticals", "dist/release/packs/verticals is not a non-symlink directory"),
+            ("packs/emissions", "packs/emissions is not a non-symlink directory"),
+            ("dist/release/packs/emissions", "dist/release/packs/emissions is not a non-symlink directory"),
             ("dist", "dist/release must not traverse symlink directories"),
             ("dist/release", "dist/release must not traverse symlink directories"),
             ("dist/release/SHA256SUMS", "dist/release/SHA256SUMS must not be a symlink"),

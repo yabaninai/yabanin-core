@@ -310,20 +310,29 @@ members, a factor id and version declared twice, two factors covering one
 region/provider/unit on the same day, non-positive values, one-sided or
 inverted bounds, a value outside its own bounds, and malformed dates.
 
-Core ships one pack, `packs/emissions/emission_factors_synthetic.json`,
-pinned by the SHA-256 of its exact bytes
-(`098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99`) and
-read like the vertical assets: from `packs/emissions` beside the executable,
-or from the absolute directory in `YABANIN_EMISSION_ASSETS` (the shipped pin
-still applies). **Its factors are synthetic placeholders for tests and demos,
-not real emission factors**, and they do not feed the Estimated CO₂e line
-above. An operator may substitute a replacement by supplying a directory and
-its SHA-256 together; the replacement must declare the shipped pack id, so
-one pack cannot answer for another, and unpinned bytes are never read.
+Core ships one synthetic pack, staged with the vertical and residency assets:
+
+| Pack ID | File in `packs/emissions` | SHA-256 of the shipped bytes |
+| --- | --- | --- |
+| `emission_factors_synthetic` | `emission_factors_synthetic.json` | `098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99` |
+
+Both gateway images stage the file under `packs/emissions` beside the
+executable after checking it against the pin; `make release-artifacts` and
+`make audit-dist` stage it the same way and list it in `SHA256SUMS`. The
+release gate, `release_evidence.py` and the air-gap verifier check it against
+the pin above. It is not part of the residency archive.
+`LoadShippedEmissionPack("", "")` reads it from `packs/emissions`
+beside the executable, or from the absolute directory in
+`YABANIN_EMISSION_ASSETS` (the shipped pin still applies). **Its factors are
+synthetic placeholders for tests and demos, not real emission factors**, and
+they do not feed the Estimated CO₂e line above. An operator may substitute a
+replacement by supplying a directory and its SHA-256 together; the
+replacement must declare the shipped pack id, so one pack cannot answer for
+another, and unpinned bytes are never read.
 
 Limitation: this revision provides the evaluator and the loader only. No
-store operation, API route or dashboard applies a factor yet, and the
-synthetic pack is not a verified emissions inventory.
+store operation, API route, dashboard or startup step applies or loads a
+factor yet, and the synthetic pack is not a verified emissions inventory.
 
 Limitation: persistence semantics only. Only the admin API's observation
 ingest and the store operations write these components — there is no gateway

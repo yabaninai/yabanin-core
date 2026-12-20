@@ -228,7 +228,8 @@ check_gateway_packs() {
 		fi
 	done
 	[ "$standalone" -eq 1 ] || return 0
-	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] && [ ! -L "$base/packs/verticals" ] || return 1
+	[ ! -L "$base/packs" ] && [ ! -L "$base/packs/residency" ] && [ ! -L "$base/packs/verticals" ] && \
+		[ ! -L "$base/packs/emissions" ] || return 1
 	while read -r pin file; do
 		check_release_file "$base" "packs/$file" "$pin" || return 1
 	done <<'PINS'
@@ -243,6 +244,7 @@ b224f158a2c01a960da5c256978ec779bf97767a1860a76e61947c1d12419a29  verticals/defe
 fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3  verticals/halal_bpjph.json
 82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767  verticals/healthcare_phi.json
 3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424  verticals/legal_privilege.json
+098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99  emissions/emission_factors_synthetic.json
 PINS
 }
 
@@ -250,7 +252,7 @@ PINS
 if check_gateway_packs "$ARTIFACTS"; then
 	check_manifest artifacts "$ARTIFACTS/SHA256SUMS"
 else
-	report FAIL residency "expected regular gateway and pinned residency and vertical files, each listed once in SHA256SUMS"
+	report FAIL residency "expected regular gateway and pinned residency, vertical and emission files, each listed once in SHA256SUMS"
 fi
 
 # --- Stage 2: bundle-level manifest (manifest.sha256), when provided --------

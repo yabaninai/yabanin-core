@@ -63,3 +63,6 @@ packs/verticals/*
 !packs/verticals/halal_bpjph.json
 !packs/verticals/healthcare_phi.json
 !packs/verticals/legal_privilege.json
+!packs/emissions
+packs/emissions/*
+!packs/emissions/emission_factors_synthetic.json
