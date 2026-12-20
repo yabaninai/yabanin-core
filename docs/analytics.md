@@ -13,6 +13,14 @@ The dashboard route is `#analytics`. The hash is the query: organization,
 `from`, `to`, metrics, group-by, granularity, top, chart, filter, and
 compare. Opening a saved view writes that hash back.
 
+Below the result, the **Latency distribution** section reads
+`GET /api/analytics/latency/distribution` with the same organization, window
+and filter. It plots the fixed buckets as columns, shows the bucket-derived
+`p50_ms`, `p95_ms` and `p99_ms` with the interpolation caveat, and counts the
+requests the buckets leave out. A window over 93 days, or a filter the
+endpoint rejects, is reported instead of drawn. The table under the chart
+carries the same counts.
+
 `GET` and `POST /api/analytics/views?org_id=` need `analytics.read`.
 A view stores the normalized query. `label:Issue` is stored as
 `label:issue`. Each owner can keep 100 views in an org; the next create
@@ -62,7 +70,7 @@ empty filter, additive metrics, and granularity `hour`, `day`, `week`, or
 
 Rows already removed by retention are not represented.
 
-## Errors and retries over time
+## Latency distribution
 
 `GET /api/analytics/latency/distribution` needs `analytics.read`. It takes
 `org_id`, `from`, `to` (at most 93 days) and the YQL `filter` over request
@@ -80,6 +88,7 @@ SQL; no request rows leave the server.
 | `coverage.late_rows` | Always `null`. `request_logs` records the event time, not an arrival time, so rows delivered late or still in the consumer backlog cannot be counted. A window that ends near the read may still gain rows. |
 
 Rows already removed by retention are not represented.
+
 ## Errors and retries over time
 
 `GET /api/analytics/errors-retries` needs `analytics.read` and the same

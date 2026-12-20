@@ -27,6 +27,7 @@ const GATED_I18N_FILES = [
   'src/pages/ModelAccessPage.tsx',
   'src/pages/MembersPage.tsx',
   'src/pages/AdminUsersPage.tsx',
+  'src/pages/LatencyDistributionSection.tsx',
   'src/pages/TasksPage.tsx',
   'src/pages/ToolCallsPage.tsx',
   'src/pages/ToolPolicyPage.tsx',

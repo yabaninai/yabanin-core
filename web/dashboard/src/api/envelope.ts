@@ -36,6 +36,7 @@ export type Primitive =
   | 'nullable-string'
   | 'string-or-null'
   | 'count-or-null'
+  | 'number-or-null'
   | 'ratio-or-null'
 
 /** `[item]` is an array of `item`; an object lists its required fields. */
@@ -54,6 +55,7 @@ type PrimitiveOf = {
   'nullable-string': string | null | undefined
   'string-or-null': string | null
   'count-or-null': number | null
+  'number-or-null': number | null
   'ratio-or-null': number | null
 }
 
@@ -133,6 +135,7 @@ const isKind: Record<Primitive, (value: unknown) => boolean> = {
   'nullable-string': value => value === undefined || value === null || isString(value),
   'string-or-null': value => value === null || isString(value),
   'count-or-null': value => value === null || isCount(value),
+  'number-or-null': value => value === null || isFiniteNumber(value),
   'ratio-or-null': value => value === null || isRatio(value),
 }
 
