@@ -1,8 +1,8 @@
 // Real-Chromium behavior tests for the routing-map page: the REAL
-// RoutingMapPage (map, provider health, recorded paths, snapshot) over a
-// stubbed admin API whose answers can be held and released per view and org
-// and whose gate answers what the handlers answer for a caller. The
-// useHashParam harness pattern: bundled with the repo's esbuild into
+// RoutingMapPage (map, provider health, recorded paths, snapshot, traffic
+// flow) over a stubbed admin API whose answers can be held and released per
+// view and org and whose gate answers what the handlers answer for a caller.
+// The useHashParam harness pattern: bundled with the repo's esbuild into
 // node_modules/.cache (git-ignored), served from a local server, no backend.
 // A setup or browser-launch failure must fail this suite.
 //
@@ -10,7 +10,8 @@
 // pages/routingMapModel.test.ts and api/routing.test.ts):
 //  - switching the org never shows the previous org's data — not in any
 //    committed frame, not while the new reads are in flight, not when they
-//    fail, and not from a late response of a superseded read;
+//    fail, and not from a late response of a superseded read; this holds for
+//    every scoped read of the page, the traffic flow included;
 //  - a 2xx reply echoed for another org is a failure for that read, never
 //    data — the snapshot's embedded map included;
 //  - the handlers' own gate: no session is 401, a member without the view's
@@ -98,12 +99,22 @@ const actualOf = (org: string, period: string) => {
 const healthOf = (org: string, period: string) => ({ org_id: org, period, from: BOUNDS.from, to: BOUNDS.to, providers: [
   { provider: org + '-provider', requests: 10, errors: 1, error_rate: 0.1, models: [{ model: org + '-model', requests: 10, errors: 1, error_rate: 0.1, p50_ms: 120.5, p95_ms: 900.25 }] },
 ] })
-const DEFAULTS = { map: mapOf, health: healthOf, actual: actualOf, snapshot: snapshotOf }
+// The traffic flow read takes the window's bounds and a page offset, never a
+// preset, and the screen refuses a page that does not echo its request: the
+// body repeats what it was asked. Its markers stay apart from the three shared
+// ones, so a loaded flow stands for the flow alone.
+const flowOf = (org: string, _period: string, params: URLSearchParams) => ({
+  org_id: org, from: params.get('from'), to: params.get('to'), limit: 25, offset: Number(params.get('offset')), next_offset: null,
+  rows: [{ route: org + '-flow-route', agent_id: org + '-flow-agent', model_requested: org + '-flow-model', model_used: org + '-flow-used',
+    provider: org + '-flow-provider', attribution: 'client_terminal', terminal_rows: 4, attributed_rows: 4, unattributed_rows: 0 }],
+  coverage: { terminal_rows: 4, attributed_rows: 4, unattributed_rows: 0, attribution_share: 1, client_calls_exact: false, provider_identity: 'not_recorded' },
+})
+const DEFAULTS = { map: mapOf, health: healthOf, actual: actualOf, snapshot: snapshotOf, flow: flowOf }
 
-// The handlers' gate (routing_map.go requireOrgRead over the role permission sets), so the
+// The handlers' gate (routing_map.go and routing_flow.go requireOrgRead over the role permission sets), so the
 // stub answers what the server answers: no session → the session middleware's 401 JSON; root
 // passes; a member needs the view's permission; anyone else gets the blind 404.
-const VIEW_PERMISSION = { map: 'routing.manage', health: 'analytics.read', actual: 'analytics.read', snapshot: 'routing.manage' }
+const VIEW_PERMISSION = { map: 'routing.manage', health: 'analytics.read', actual: 'analytics.read', snapshot: 'routing.manage', flow: 'analytics.read' }
 g.__caller = { session: true, root: true, orgs: [], permissions: [] }
 const gate = (view: string, org: string) => {
   const caller = g.__caller as { session: boolean; root: boolean; orgs: string[]; permissions: string[] }
@@ -120,8 +131,8 @@ g.__release = {}
 g.__aborted = []   // "<view>:<org>" of held reads whose AbortSignal fired
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-const defaultBody = (view: keyof typeof DEFAULTS, planned: { echo?: string; foreignMap?: string }, org: string, period: string) => {
-  const body = DEFAULTS[view](planned.echo ?? org, period)
+const defaultBody = (view: keyof typeof DEFAULTS, planned: { echo?: string; foreignMap?: string }, org: string, url: URL) => {
+  const body = DEFAULTS[view](planned.echo ?? org, url.searchParams.get('period') ?? '', url.searchParams)
   return planned.foreignMap === undefined ? body : { ...body, map: mapOf(planned.foreignMap) }
 }
 
@@ -131,25 +142,25 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.pathname === '/api/me') {
     return json(200, { id: 'admin-1', name: 'Admin', is_root: false, organizations: ['orgA', 'orgB'].map(id => ({ id, name: id, role: 'admin', permissions: [] })) })
   }
-  const m = url.pathname.match(/^\\/api\\/(?:routing\\/|providers\\/)(map|actual|snapshot|health)$/)
+  const m = url.pathname.match(/^\\/api\\/(?:routing\\/|providers\\/)(flow|map|actual|snapshot|health)$/)
   if (!m) return json(200, {})
   const view = m[1] as keyof typeof DEFAULTS
   const org = url.searchParams.get('org_id') ?? ''
-  const period = url.searchParams.get('period') ?? ''
   const key = view + ':' + org
   ;(g.__requests as Array<{ key: string; search: string }>).push({ key, search: url.search })
   const denied = gate(view, org)
   if (denied) return denied
+  const ok = () => json(200, defaultBody(view, {}, org, url))
   const answer = (g.__answers as Record<string, unknown>)[key]
   if (answer === 'hold') {
     return new Promise<Response>(resolve => {
       init?.signal?.addEventListener('abort', () => { ;(g.__aborted as string[]).push(key) })
-      ;(g.__release as Record<string, () => void>)[key] = () => resolve(json(200, DEFAULTS[view](org, period)))
+      ;(g.__release as Record<string, () => void>)[key] = () => resolve(ok())
     })
   }
-  if (answer === undefined || answer === 'ok') return json(200, DEFAULTS[view](org, period))
+  if (answer === undefined || answer === 'ok') return ok()
   const planned = answer as { status: number; body?: unknown; echo?: string; foreignMap?: string }
-  return json(planned.status, planned.echo === undefined ? planned.body : defaultBody(view, planned, org, period))
+  return json(planned.status, planned.echo === undefined ? planned.body : defaultBody(view, planned, org, url))
 }) as typeof fetch
 
 // The app shell is subscribed to the scope before anyone navigates; the bare harness must be
@@ -214,7 +225,8 @@ after(async () => {
   if (server) await new Promise(resolve => server!.close(resolve))
 })
 
-const VIEWS = ['map', 'health', 'actual', 'snapshot']
+// Every scoped read the page issues; each is held, released and counted per org.
+const VIEWS = ['map', 'health', 'actual', 'snapshot', 'flow']
 
 /** Opens the page on a hash fragment, as `caller`, with an answer plan applied before the page mounts. */
 async function openPage(fragment: string, plan: Record<string, Answer> = {}, caller: Caller = ROOT): Promise<{ page: Page; errors: string[] }> {
@@ -325,9 +337,15 @@ const healthSettled = (page: Page) =>
       || (document.getElementById('root')?.childElementCount ?? 0) === 0
   }, [en.routingMap.healthFailed, en.routingMap.emptyHealth] as const)
 
-/** Resolves once at least `count` status notices are on screen. */
-const noticeCount = (page: Page, count: number) =>
-  page.waitForFunction((n) => document.querySelectorAll('[role="status"]').length >= n, count)
+/**
+ * Resolves once `count` status notices say they are loading: the in-flight
+ * state of one read each. The page also carries a status line that is always
+ * on screen (the traffic flow pager), so a bare count of status roles would
+ * resolve before every read is in flight.
+ */
+const loadingNotices = (page: Page, count: number) =>
+  page.waitForFunction(([n, loading]) => [...document.querySelectorAll('[role="status"]')]
+    .filter(el => (el.textContent ?? '').includes(loading)).length >= n, [count, en.states.loading] as const)
 
 /** The browser's own rendering of an instant — the same Intl the page uses. */
 const instant = (page: Page, iso: string, locale = 'en') =>
@@ -345,21 +363,25 @@ interface Facts {
   health: { rows: Cell[][] }
   actual: { hint: string; window: string; coverage: string; rows: Cell[][] }
   snapshot: { hint: string; captured: string; rows: Cell[][] }
+  flow: { rows: Cell[][] }
 }
 
 /** Titles of the notices that are pending or failed; empty-state notices are none of them. */
 const PENDING = [en.states.loading, en.states.outdated, en.states.failedToLoad]
 
-const facts = (page: Page): Promise<Facts> => page.evaluate((pending) => {
+const facts = (page: Page): Promise<Facts> => page.evaluate(({ pending, flowCaption }) => {
   const section = (id: string) => document.querySelector('[data-testid="' + id + '"]')
   const text = (id: string) => section(id)?.textContent ?? ''
   // A section's first table: for health that is the provider table, not the per-model one.
-  const rows = (id: string) => [...(section(id)?.querySelector('table')?.querySelectorAll('tbody tr') ?? [])].map(tr =>
+  const rowsOf = (table: HTMLTableElement | null | undefined) => [...(table?.querySelectorAll('tbody tr') ?? [])].map(tr =>
     [...tr.querySelectorAll('td')].map(td => ({
       text: td.textContent ?? '',
       marks: [...td.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label') ?? ''),
       links: [...td.querySelectorAll('a')].map(a => Object.fromEntries(new URLSearchParams((a.getAttribute('href') ?? '').split('?')[1] ?? ''))),
     })))
+  const rows = (id: string) => rowsOf(section(id)?.querySelector('table'))
+  // The traffic flow section has no testid of its own; its table is the one carrying the flow caption.
+  const flowTable = [...document.querySelectorAll('table')].find(table => table.querySelector('caption')?.textContent === flowCaption)
   return {
     body: document.body.textContent ?? '',
     org: document.querySelector('select.control')?.value ?? '',
@@ -367,8 +389,9 @@ const facts = (page: Page): Promise<Facts> => page.evaluate((pending) => {
     health: { rows: rows('routing-health') },
     actual: { hint: text('routing-actual-hint'), window: text('routing-actual-window'), coverage: text('routing-actual-coverage'), rows: rows('routing-actual') },
     snapshot: { hint: text('routing-snapshot-hint'), captured: text('routing-snapshot-captured'), rows: rows('routing-snapshot') },
+    flow: { rows: rowsOf(flowTable) },
   }
-}, PENDING)
+}, { pending: PENDING, flowCaption: en.routingFlow.table })
 
 /** The cell texts of each row. */
 const texts = (rows: Cell[][]): string[][] => rows.map(row => row.map(cell => cell.text))
@@ -403,9 +426,9 @@ const staleCommits = (page: Page) =>
 /** On-screen markers of a loaded map, recorded-paths and health read — unique to the org. */
 const viewMarkers = (org: string) => [`${org}-model`, `${org}-mini`, `${org}-provider`]
 
-/** Resolves once every view shows the org's data; the snapshot by its table (its rows repeat the map's). */
+/** Resolves once every view shows the org's data; the snapshot by its table (its rows repeat the map's), the traffic flow by its own route. */
 const allLoaded = async (page: Page, org: string) => {
-  await bodyHas(page, viewMarkers(org))
+  await bodyHas(page, [...viewMarkers(org), `${org}-flow-route`])
   await tableIn(page, 'routing-snapshot')
 }
 
@@ -424,6 +447,11 @@ const COVERAGE = 'The recorded paths attribute 105 of 130 non-shadow requests in
 // The health reply (harness): 10 requests, 1 error → an error rate of 1/10.
 const PROVIDER_FIGURES = ['orgA-provider', '10', '1', '10%']
 
+// The traffic flow row the harness answers for an org (hand-read from flowOf): the five labels,
+// the attribution's name, then the three counts as the UI locale prints them.
+const FLOW_ROW = (org: string) => [`${org}-flow-route`, `${org}-flow-agent`, `${org}-flow-model`, `${org}-flow-used`, `${org}-flow-provider`,
+  en.routingFlow.clientTerminal, '4', '4', '0']
+
 test('switching the org shows nothing of the previous org while the new reads are in flight — in any committed frame', async () => {
   const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en')
   try {
@@ -432,18 +460,20 @@ test('switching the org shows nothing of the previous org while the new reads ar
     await plan(page, held('orgB'))
     await switchOrg(page, 'orgB')
     await requested(page, VIEWS.map(view => `${view}:orgB`))
-    await noticeCount(page, VIEWS.length)
+    await loadingNotices(page, VIEWS.length)
     const f = await facts(page)
     assert.equal(f.org, 'orgB')
-    assert.ok(!f.body.includes('orgA-'), 'no table, graph, path or override of the previous org is on screen')
+    assert.ok(!f.body.includes('orgA-'), 'no table, graph, path, traffic flow or override of the previous org is on screen')
     assert.deepEqual(f.actual.rows, [])
     assert.deepEqual(f.snapshot.rows, [])
+    assert.deepEqual(f.flow.rows, [], 'the traffic flow of the previous org is not a preview of the new one')
     assert.equal(f.notices.length, VIEWS.length, 'one loading notice per read')
     assert.ok(f.notices.every(notice => notice.includes(en.states.loading)), 'each read says it is loading')
     await release(page, VIEWS.map(view => `${view}:orgB`))
     await allLoaded(page, 'orgB')
     const done = await facts(page)
     assert.ok(!done.body.includes('orgA-'), 'the previous org stays gone once the new one lands')
+    assert.deepEqual(texts(done.flow.rows), [FLOW_ROW('orgB')], 'the new org\'s traffic flow landed with its own figures')
     assert.deepEqual(done.notices, [], 'no notice survives a settled switch')
     await stopWatching(page)
     assert.deepEqual(await staleCommits(page), [], 'no committed or painted frame showed org B selected together with org A data')
@@ -452,18 +482,19 @@ test('switching the org shows nothing of the previous org while the new reads ar
 })
 
 test('leaving an org cancels its in-flight reads, and a late response that still arrives cannot land the previous org data or an error', async () => {
-  const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'actual:orgA': 'hold', 'snapshot:orgA': 'hold' })
+  const { page, errors } = await openPage('#routing-map?org=orgA&period=7d&locale=en', { 'actual:orgA': 'hold', 'snapshot:orgA': 'hold', 'flow:orgA': 'hold' })
   try {
-    await requested(page, ['actual:orgA', 'snapshot:orgA'])
+    await requested(page, ['actual:orgA', 'snapshot:orgA', 'flow:orgA'])
     await switchOrg(page, 'orgB')
     await allLoaded(page, 'orgB')
-    assert.deepEqual(await aborted(page), ['actual:orgA', 'snapshot:orgA'], 'leaving the org cancels its reads that are still in flight')
-    await release(page, ['actual:orgA', 'snapshot:orgA'])
+    assert.deepEqual(await aborted(page), ['actual:orgA', 'flow:orgA', 'snapshot:orgA'], 'leaving the org cancels its reads that are still in flight')
+    await release(page, ['actual:orgA', 'snapshot:orgA', 'flow:orgA'])
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     const f = await facts(page)
     assert.equal(f.org, 'orgB')
     assert.ok(f.body.includes('orgB-mini') && f.body.includes('orgB-target'), 'the current org keeps its data')
     assert.ok(!f.body.includes('orgA-'), 'the previous org data never reached the screen')
+    assert.deepEqual(texts(f.flow.rows), [FLOW_ROW('orgB')], 'the late traffic flow of the previous org did not replace the current one')
     assert.deepEqual(f.notices, [], 'the superseded reads raise nothing')
     assert.deepEqual(errors, [])
   } finally { await page.close() }

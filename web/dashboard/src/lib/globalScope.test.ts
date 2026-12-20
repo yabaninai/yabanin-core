@@ -5,7 +5,8 @@ import {
 } from './globalScope.ts'
 import { presetRange, type PeriodPreset } from './analyticsQuery.ts'
 import { guardCostScopeChange } from './costScopeRevision.ts'
-import { navigationHash, parseViewState, serializeViewState, splitViewHash } from './viewState.ts'
+import { navigationHash, serializeViewState, splitViewHash } from './viewState.ts'
+import { parseViewState } from './viewStateQuery.ts'
 
 describe('global scope (AUX-08)', () => {
   it('reads hash org, then plain query org, then memory while preserving explicit clears', () => {
