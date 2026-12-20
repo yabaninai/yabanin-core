@@ -33,6 +33,7 @@ func (h *AdminHandlers) mountAnalytics(protected chi.Router) {
 	rb.Post("/api/label-policy/test", h.TestLabelPolicy())
 	protected.With(h.RequireOrgPermission(adminstore.PermPoliciesManage)).Put("/api/label-policy", h.PutLabelPolicy())
 	protected.With(h.RequireOrgPermission(adminstore.PermPoliciesManage)).Delete("/api/label-policy", h.DeleteLabelPolicy())
+	rb.Get("/api/analytics/errors-retries", h.apiErrorsRetries())
 }
 
 // mountExplorer registers the unified request explorer (list/stats/detail)

@@ -5236,6 +5236,43 @@
      }
     }
    ]
+  },
+  {
+   "task_base": "990d6fdf032168adb59b55d4241601a9dd3895a5",
+   "calibration_base": "faa6015c6ecbff07cd89edf761a827f2cff70414",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 316,
+   "route_registrations_unique_method_path": 314,
+   "openapi_operations": 286,
+   "openapi_paths": 194,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 318,
+   "states": {
+    "verified": 259,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 4
+   },
+   "added": [
+    {
+     "capability_id": "cap-r11-get-api-analytics-errors-retries",
+     "method": "GET",
+     "path": "/api/analytics/errors-retries",
+     "handler": "h.apiErrorsRetries()",
+     "handler_ref": "services/admin/handlers/router_analytics.go:36",
+     "grant_scope": "session+CSRF+org:analytics.read",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_analytics.go:36 (mountAnalytics)",
+      "openapi": "analyticsErrorsRetries"
+     },
+     "next_leaf": null
+    }
+   ],
+   "removed": [],
+   "corrected": []
   }
  ]
 }
