@@ -100,6 +100,15 @@ func goldenEvent(t *testing.T, name string, got, want *eventpub.Event, volatile 
 	t.Helper()
 	require.NotNil(t, got, "%s: no event captured", name)
 	g, w := *got, *want
+	// The attempt capture is additive telemetry: a golden without one still
+	// requires the captured value to decode and shape cleanly; its records are
+	// pinned by the attempt tests, not here.
+	if w.AttemptCapture == nil && g.AttemptCapture != nil {
+		if _, _, err := g.AttemptCapture.Shape(); err != nil {
+			t.Fatalf("%s: invalid attempt capture: %v", name, err)
+		}
+		g.AttemptCapture = nil
+	}
 	g.DurationMs, w.DurationMs = 0, 0
 	g.FirstTokenMs, w.FirstTokenMs = 0, 0
 	// Normalize timestamps and the server-generated invocation ID on both sides.
