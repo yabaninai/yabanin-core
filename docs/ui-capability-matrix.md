@@ -364,7 +364,7 @@ guards and org-scope list are in `services/admin/handlers/router.go` and
 ## Latency distribution read at `990d6fdf`
 
 The rebind for `990d6fdf032168adb59b55d4241601a9dd3895a5` adds one record in
-`rebinds[4].added`; nothing was removed or corrected. Apply it after the
+`rebinds[5].added`; nothing was removed or corrected. Apply it after the
 earlier rebinds.
 
 | Method | Path | Effective guard | OpenAPI operation ID |
@@ -375,6 +375,26 @@ The operation is documented in `admin.openapi.yaml` and has no dashboard
 client call. Counted over the records as they stand at that source, the
 inventory then holds 318: `verified` 261, `partial` 19, `protocol_only` 36,
 `unavailable` 2. The earlier rebind summaries are unchanged.
+
+## Errors-and-retries analytics route at `990d6fdf`
+
+The rebind for `990d6fdf032168adb59b55d4241601a9dd3895a5` adds one record in
+`rebinds[6].added`. That task base is the Core `main` commit the route was
+added on top of, so the base commit itself does not register the route. With
+the record applied the inventory holds 318: `verified` 259, `partial` 19,
+`protocol_only` 36, `unavailable` 4.
+
+| Method | Path | Effective guard | OpenAPI operation ID | Dashboard |
+|---|---|---|---|---|
+| GET | `/api/analytics/errors-retries` | Admin session; root, or `analytics.read` on `org_id` | `analyticsErrorsRetries` | none |
+
+- `mountAnalytics` in `services/admin/handlers/router_analytics.go` registers
+  the route behind `RequireOrgPermission(analytics.read)`; a GET needs no
+  CSRF token.
+- The organization comes from the `org_id` query parameter, which root needs
+  as well; `X-Yabanin-Org-Id` never selects the data target.
+- The operation is documented in `admin.openapi.yaml`. No dashboard client
+  call for it was found.
 
 ## Regeneration
 

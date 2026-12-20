@@ -60,7 +60,9 @@ empty filter, additive metrics, and granularity `hour`, `day`, `week`, or
 `month` can use the rollup and then covers up to 400 days. The JSON field
 `source` is `rollup` in that case.
 
-## Latency distribution
+Rows already removed by retention are not represented.
+
+## Errors and retries over time
 
 `GET /api/analytics/latency/distribution` needs `analytics.read`. It takes
 `org_id`, `from`, `to` (at most 93 days) and the YQL `filter` over request
@@ -78,6 +80,34 @@ SQL; no request rows leave the server.
 | `coverage.late_rows` | Always `null`. `request_logs` records the event time, not an arrival time, so rows delivered late or still in the consumer backlog cannot be counted. A window that ends near the read may still gain rows. |
 
 Rows already removed by retention are not represented.
+## Errors and retries over time
+
+`GET /api/analytics/errors-retries` needs `analytics.read` and the same
+explicit `org_id` as the query API. `from` and `to` are RFC3339 and must both
+be given. The window is at most 90 days and at most 360 buckets. `interval`
+is `1h` (the default) or `1d`, aligned to UTC. The first and last bucket are
+cut at the window bounds.
+
+Each bucket counts non-shadow rows (`requests`) and errors by status class
+(`errors.429`, `errors.4xx`, `errors.5xx`; the three sum to the `errors`
+metric of the query API), and reports coverage:
+
+- `retries` is `null`. Rows store only the per-request counters
+  `attempt_count` and `retry_count`, not one record per attempt, and this
+  endpoint does not derive retries from them. `rows_without_recorded_retries`
+  therefore equals `requests`.
+- `late_rows` counts rows stored at or after the end of their bucket. That
+  end is the bucket's unclipped UTC grid end: in the last bucket of a
+  window it lies at or after the reported `to`.
+  `rows_without_arrival_time` counts rows with no stored arrival time (rows
+  without a reconciled admission, such as legacy rows, budget refusals and
+  cache hits); for them lateness is unknown.
+- `unattributed_rows` counts rows whose stored status is below 100, such as
+  a failed request stored with status 0. No error class covers such a
+  status, so it is not an error; a status of 600 or above is a `5xx` error,
+  as in the query API.
+
+A window that exceeds the statement timeout answers `503 analytics_timeout`.
 
 ## Rollups and price coverage
 
