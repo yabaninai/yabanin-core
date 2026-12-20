@@ -208,7 +208,7 @@ func TestPackServiceChatMandatoryOutcomes(t *testing.T) {
 			require.EqualValues(t, 1, c.service.count.Load(), "exactly one service dispatch")
 			arrival := receivePackServiceTest(t, c.service.requests)
 			require.Equal(t, "POST /scan.check/v1", arrival.method+" "+arrival.path)
-			require.Equal(t, `{"text":"hello"}`, arrival.body, "only the declared prompt is sealed into the request")
+			require.Equal(t, `{"text":"hello"}`, string(arrival.body), "only the declared prompt is sealed into the request")
 			require.Equal(t, []string{"Bearer sample-token"}, arrival.headers.Values("Authorization"))
 			c.requireHop(t, packServiceTestOrg, tc.receipt)
 		})
@@ -280,7 +280,7 @@ func TestPackServiceChatSecondFixtureUsesSameOperator(t *testing.T) {
 	require.Equal(t, "/scan.check/v1", audit.path)
 	audit = receivePackServiceTest(t, c.service.requests)
 	require.Equal(t, "/audit.check/v1", audit.path)
-	require.Equal(t, `{"text":"hello"}`, audit.body)
+	require.Equal(t, `{"text":"hello"}`, string(audit.body))
 }
 
 func TestPackServiceChatMandatoryRefusesUnsupportedRequests(t *testing.T) {
@@ -366,9 +366,9 @@ func TestPackServiceLoadAssignmentsAllOrNothing(t *testing.T) {
 		{"unknown member", strings.Replace(valid, `"enabled":true`, `"enabled":true,"url":"x"`, 1), nil},
 		{"binding without a profile", strings.Replace(valid, packServiceTestOrg, packServiceSecondOrg, 1), nil},
 		{"binding above the declaration", strings.Replace(valid, `"request_byte_cap":64`, `"request_byte_cap":128`, 1), nil},
-		{"credentials directory unset", valid, func(t *testing.T) { withoutCredentialDir(t, "") }},
-		{"credential missing", valid, func(t *testing.T) { withoutCredentialDir(t, t.TempDir()) }},
-		{"credential not a bearer token", valid, func(t *testing.T) { packServiceWriteCredential(t, "not a token") }},
+		{"credentials directory unset", valid, func(t *testing.T) { t.Helper(); withoutCredentialDir(t, "") }},
+		{"credential missing", valid, func(t *testing.T) { t.Helper(); withoutCredentialDir(t, t.TempDir()) }},
+		{"credential not a bearer token", valid, func(t *testing.T) { t.Helper(); packServiceWriteCredential(t, "not a token") }},
 		{"credential is a symlink", valid, func(t *testing.T) {
 			t.Helper()
 			dir := t.TempDir()
