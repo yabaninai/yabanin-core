@@ -1,0 +1,49 @@
+{
+  "schema_version": "emission.factors.v1",
+  "pack_id": "emission_factors_synthetic",
+  "factors": [
+    {
+      "factor_id": "synthetic.grid.energy",
+      "version": 1,
+      "region": "EU",
+      "provider": "grid",
+      "valid_from": "2025-01-01",
+      "valid_to": "2025-12-31",
+      "value": "0.276",
+      "unit": "kWh",
+      "uncertainty": {"class": "modeled", "lower": "0.2", "upper": "0.4"}
+    },
+    {
+      "factor_id": "synthetic.grid.energy",
+      "version": 2,
+      "region": "EU",
+      "provider": "grid",
+      "valid_from": "2026-01-01",
+      "valid_to": "2026-12-31",
+      "value": "0.25",
+      "unit": "kWh",
+      "uncertainty": {"class": "measured"}
+    },
+    {
+      "factor_id": "synthetic.inference",
+      "version": 1,
+      "region": "US",
+      "provider": "inference",
+      "valid_from": "2026-01-01",
+      "valid_to": "2026-12-31",
+      "value": "0.00005",
+      "unit": "token",
+      "uncertainty": {"class": "modeled", "lower": "0.00004", "upper": "0.00006"}
+    },
+    {
+      "factor_id": "synthetic.grid.apac",
+      "version": 1,
+      "region": "APAC",
+      "provider": "grid",
+      "valid_from": "2026-01-01",
+      "valid_to": "2026-12-31",
+      "unit": "kWh",
+      "uncertainty": {"class": "unknown"}
+    }
+  ]
+}

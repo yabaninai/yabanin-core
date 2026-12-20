@@ -7,8 +7,10 @@
 // This is a contract proposal to bind against existing schemas before
 // implementation, not an invented available API: the package provides no
 // persistence, ingestion, analytics or API wiring, and claims none of them.
-// Its only calculation is the pure evaluation of an admitted method
-// document (method.go); storing and applying methods belong to the store.
+// Its calculations are the pure evaluation of an admitted method document
+// (method.go) and of an emission-factor pack (emissions.go); storing and
+// applying them belong to the store. The only file it reads is the pinned
+// emission-factor asset (emissions_load.go).
 //
 // Quantities are exact non-negative decimals carried as normalized digits
 // plus a decimal scale, never float64. An absent or unknown quantity is a

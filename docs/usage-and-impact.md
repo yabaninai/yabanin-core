@@ -278,6 +278,53 @@ and one application binds at most 64 observations in total. This revision
 provides the store operations only; no API route or dashboard registers or
 applies a method yet.
 
+### Emission-factor packs (data with explicit uncertainty)
+
+An emission-factor pack is a strict JSON document
+(`schema_version` `emission.factors.v1`), not code: grams of CO₂e per
+declared unit. Each factor carries a `factor_id` and `version`, a `region`,
+a `provider` label (the provider or model family), calendar dates
+`valid_from`/`valid_to`, its `value` as a quoted exact decimal, the `unit`
+the value is per, and an explicit uncertainty `class`:
+
+- `measured` or `modeled`: a positive `value`, with optional `lower`/`upper`
+  bounds that must be complete, ordered and contain the value;
+- `unknown`: the factor is declared without a value and without bounds.
+
+```json
+{"factor_id":"grid.eu","version":1,"region":"EU","provider":"grid",
+ "valid_from":"2025-01-01","valid_to":"2025-12-31","value":"0.276","unit":"kWh",
+ "uncertainty":{"class":"modeled","lower":"0.2","upper":"0.4"}}
+```
+
+Evaluation is pure and exact: a quantity times a factor never passes through
+a float, and a stated range is scaled by the same quantity. The result
+carries the factor id, version, uncertainty class and bounds. **Unknown is
+never zero:** when no factor covers the requested region, provider, unit and
+date — missing, expired or not yet valid — or when the pack declares the
+factor as `unknown`, the result has class `unknown` and no numeric total. A
+zero is reported only for an explicit zero quantity under a present factor.
+A product beyond 38 significant digits, or one needing more than 18
+fractional digits, is refused rather than rounded. Admission refuses unknown
+members, a factor id and version declared twice, two factors covering one
+region/provider/unit on the same day, non-positive values, one-sided or
+inverted bounds, a value outside its own bounds, and malformed dates.
+
+Core ships one pack, `packs/emissions/emission_factors_synthetic.json`,
+pinned by the SHA-256 of its exact bytes
+(`098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99`) and
+read like the vertical assets: from `packs/emissions` beside the executable,
+or from the absolute directory in `YABANIN_EMISSION_ASSETS` (the shipped pin
+still applies). **Its factors are synthetic placeholders for tests and demos,
+not real emission factors**, and they do not feed the Estimated CO₂e line
+above. An operator may substitute a replacement by supplying a directory and
+its SHA-256 together; the replacement must declare the shipped pack id, so
+one pack cannot answer for another, and unpinned bytes are never read.
+
+Limitation: this revision provides the evaluator and the loader only. No
+store operation, API route or dashboard applies a factor yet, and the
+synthetic pack is not a verified emissions inventory.
+
 Limitation: persistence semantics only. Only the admin API's observation
 ingest and the store operations write these components — there is no gateway
 ingestion, no correction lineage application in reads (stored correction
