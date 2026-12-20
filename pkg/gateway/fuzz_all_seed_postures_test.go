@@ -148,8 +148,8 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 // tool calls, audit and session keys) and the MCP credential flow; the
 // guard packs, feature wiring, store and cache seams; native response
 // delivery and the durable invocation outcomes; the budget, candidate,
-// endpoint and storage boundaries; the pack service transport and hop
-// accounting; labels, events, cache and shutdown; the
+// endpoint and storage boundaries; the pack service transport, hop
+// accounting and activation; labels, events, cache and shutdown; the
 // batch routes, parser and store seam and the file routes and upload spool;
 // the upstream provider surfaces (A2A send, native provider errors, paid
 // completion responses, embeddings and image handlers); and model routing
@@ -181,6 +181,7 @@ func FuzzGatewayInfrastructureSeedPostures(f *testing.F) {
 
 		fuzzSeedPackServiceTransport,
 		fuzzSeedPackServiceAccounting,
+		fuzzSeedPackServiceActivation,
 
 		fuzzMxGapLabels,
 		fuzzMxGapEvents,

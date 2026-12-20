@@ -4,13 +4,19 @@ package cli
 // exact request, and every refusal before or after the dial.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,6 +40,8 @@ func fuzzSeedPackServiceTransport(f *fuzzSeedRegistrar) {
 		packServiceSeedCredentialRefused,
 		packServiceSeedUnusableBinding,
 		packServiceSeedCancelAfterConnect,
+		packServiceSeedCancellationAtConnect,
+		packServiceSeedReplyAfterCancellation,
 		packServiceSeedDeadlineAfterDial,
 		packServiceSeedValidationRefused,
 	)
@@ -339,4 +347,110 @@ func packServiceSeedValidationRefused(t *testing.T, _ string) {
 	require.NotContains(t, out.err.Error(), "synthetic reply detail")
 	require.Equal(t, `{"ok":1}`, receivePackServiceTest(t, seen))
 	require.EqualValues(t, 1, f.count.Load())
+}
+
+// packServiceSeedLateCancellation reports a cancellation its Done channel never
+// carries. net/http abandons a dial that completes after its request was
+// cancelled, so the connection hook's own cancellation check can be witnessed
+// no other way.
+type packServiceSeedLateCancellation struct{ context.Context }
+
+func (packServiceSeedLateCancellation) Err() error { return context.Canceled }
+
+func packServiceSeedCancellationAtConnect(t *testing.T, _ string) {
+	t.Helper()
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	runtime := f.transport(t, true)
+	req := packServiceTestPrepare(t, f.binding())
+	formed, err := req.request(t.Context(), packServiceTestCredential)
+	require.NoError(t, err)
+	var attempt packServiceAttempt
+	reply, err := runtime.roundTrip(formed.WithContext(packServiceSeedLateCancellation{Context: t.Context()}), int64(req.binding.ReplyByteCap), &attempt)
+	require.ErrorIs(t, err, errPackServiceNetwork)
+	require.Nil(t, reply)
+	require.Equal(t, packServiceAttemptFailed, attempt.failure(err).state, "a connection that was obtained counts as possibly disclosed")
+	require.EqualValues(t, 1, f.conns.Load())
+	require.Zero(t, f.count.Load(), "the connection closes before the request is written")
+	// The same send under a live caller reaches the service.
+	formed, err = req.request(t.Context(), packServiceTestCredential)
+	require.NoError(t, err)
+	reply, err = runtime.roundTrip(formed, int64(req.binding.ReplyByteCap), &packServiceAttempt{})
+	require.NoError(t, err)
+	require.Equal(t, `{"ok":1}`, string(reply))
+	require.EqualValues(t, 1, f.count.Load())
+}
+
+// packServiceSeedReplyGate passes the response headers, then releases the
+// service's held body and cancels the caller once that body has been read.
+type packServiceSeedReplyGate struct {
+	net.Conn
+	release func()
+	cancel  func()
+	headers bool
+}
+
+func (g *packServiceSeedReplyGate) Read(p []byte) (int, error) {
+	if g.headers {
+		g.release()
+		n, err := g.Conn.Read(p)
+		// The cancellation lands after the body arrived and before it is validated.
+		g.cancel()
+		return n, err
+	}
+	n, err := g.Conn.Read(p)
+	if bytes.Contains(p[:n], []byte("\r\n\r\n")) {
+		g.headers = true
+	}
+	return n, err
+}
+
+func packServiceSeedReplyAfterCancellation(t *testing.T, _ string) {
+	t.Helper()
+	const answer = `{"ok":1}`
+	held := make(chan struct{})
+	served := new(atomic.Int32)
+	// A plaintext sink is what lets the dialed connection observe the wire.
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served.Add(1)
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-held
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(sink.Close)
+	u, err := url.Parse(sink.URL)
+	require.NoError(t, err)
+	allow, err := ssrf.NewAllowListTrustingExactPins([]string{u.Hostname()})
+	require.NoError(t, err)
+	dial := ssrf.NewGuardedDialer(ssrf.DialerOptions{TrustedExactHosts: allow.TrustsExactPin})
+	release := sync.OnceFunc(func() { close(held) })
+	parent, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	runtime := newPackServiceTransport()
+	runtime.http.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &packServiceSeedReplyGate{Conn: conn, release: release, cancel: cancel}, nil
+	}
+	req := &preparedPackServiceRequest{binding: resolver.ServiceBinding{OrgID: packServiceTestOrg, Method: http.MethodPost,
+		Origin: sink.URL, Path: "/sample/v1/check", ReplyByteCap: len(answer)}, body: []byte(packServiceTestBody)}
+	var validated atomic.Bool
+	validate := func(context.Context, []byte) (packServiceMatch, error) {
+		validated.Store(true)
+		return packServiceMatchNone, nil
+	}
+	out := runtime.execute(parent, req, packServiceTestCredential, validate, &packServiceAttempt{})
+	require.Equal(t, packServiceAttemptFailed, out.state)
+	require.ErrorIs(t, out.err, context.Canceled)
+	require.Nil(t, out.reply)
+	require.False(t, validated.Load(), "a reply that arrives after the cancellation is never validated")
+	// The same reply under a live caller is validated.
+	out = runtime.execute(t.Context(), req, packServiceTestCredential, validate, &packServiceAttempt{})
+	require.Equal(t, packServiceSucceeded, out.state)
+	require.Equal(t, answer, string(out.reply))
+	require.True(t, validated.Load())
+	require.EqualValues(t, 2, served.Load())
 }
