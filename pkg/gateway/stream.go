@@ -401,11 +401,18 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 
 func (r *streamRun) openStreamPass(ctx context.Context, mi resolver.ModelInfo, client *upstream.Client, body []byte, key string) retry.Result {
 	ctx, p := observePass(ctx, mi)
-	resp, err := client.Stream(ctx, body, key) //nolint:bodyclose // the winning body is drained by serveStream
+	resp, err := client.Stream(ctx, body, key)
 	if err != nil {
 		p.finish(ctx, err)
 		return chatRetryError(err)
 	}
+	// serveStream owns and closes the winning body; close it here only if
+	// this pass is not adopted as the winner.
+	defer func() {
+		if r.streamResp != resp {
+			_ = resp.Body.Close()
+		}
+	}()
 	r.streamResp, r.winningPass = resp, p
 	return retry.Result{StatusCode: http.StatusOK}
 }

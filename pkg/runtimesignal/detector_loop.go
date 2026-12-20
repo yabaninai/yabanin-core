@@ -50,6 +50,10 @@ type LoopStream struct {
 // LoopReason distinguishes a hit, a completed evaluation below threshold, and abstention.
 type LoopReason uint8
 
+// Values: LoopThresholdReached and LoopBelowThreshold are completed evaluations;
+// LoopEmptyStream, LoopTruncated, LoopTooManySteps, LoopMissingRequestKey,
+// LoopInvalidStepIdentity, LoopMissingTimestamp, LoopOutOfOrder and
+// LoopUnsupportedOutcome are abstentions.
 const (
 	// LoopThresholdReached is the reason emitted when identical steps repeat too often.
 	LoopThresholdReached LoopReason = iota + 1
