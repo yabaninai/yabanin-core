@@ -174,6 +174,9 @@ func (c *packServiceChat) requireHop(t *testing.T, org string, outcome eventpub.
 	require.Equal(t, "chat", admitted[0].Kind)
 }
 
+// sealedHelloBody is the exact wire bytes of the sealed "hello" projection.
+const sealedHelloBody = "{\"text\":\"hello\"}"
+
 func TestPackServiceChatMandatoryOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, deadline, code string
@@ -208,7 +211,7 @@ func TestPackServiceChatMandatoryOutcomes(t *testing.T) {
 			require.EqualValues(t, 1, c.service.count.Load(), "exactly one service dispatch")
 			arrival := receivePackServiceTest(t, c.service.requests)
 			require.Equal(t, "POST /scan.check/v1", arrival.method+" "+arrival.path)
-			require.Equal(t, `{"text":"hello"}`, string(arrival.body), "only the declared prompt is sealed into the request")
+			require.Equal(t, sealedHelloBody, string(arrival.body), "only the declared prompt is sealed into the request")
 			require.Equal(t, []string{"Bearer sample-token"}, arrival.headers.Values("Authorization"))
 			c.requireHop(t, packServiceTestOrg, tc.receipt)
 		})
@@ -280,7 +283,7 @@ func TestPackServiceChatSecondFixtureUsesSameOperator(t *testing.T) {
 	require.Equal(t, "/scan.check/v1", audit.path)
 	audit = receivePackServiceTest(t, c.service.requests)
 	require.Equal(t, "/audit.check/v1", audit.path)
-	require.Equal(t, `{"text":"hello"}`, string(audit.body))
+	require.Equal(t, sealedHelloBody, string(audit.body))
 }
 
 func TestPackServiceChatMandatoryRefusesUnsupportedRequests(t *testing.T) {
