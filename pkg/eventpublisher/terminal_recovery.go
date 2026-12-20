@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-var terminalFieldSchema = (&Event{}).terminalFields("")
+var terminalFieldSchema = (&Event{}).terminalFields("", "")
 
 // DecodeTerminalAccounting reconstructs the Redis scalar map from committed
 // facts. The admitted keys are authoritative and the producer defines the schema.
@@ -16,8 +16,12 @@ func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[stri
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("decode terminal accounting: %w", err)
 	}
-	if len(raw) != len(terminalFieldSchema) {
-		return nil, errors.New("unexpected terminal accounting field count")
+	legacy, err := terminalFactsShape(raw)
+	if err != nil {
+		return nil, err
+	}
+	if legacy {
+		raw["pack_service"] = new(string)
 	}
 	fields := make(map[string]any, len(raw))
 	for key := range terminalFieldSchema {
@@ -33,7 +37,52 @@ func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[stri
 	if err := checkStoredAttribution(raw, invocationID, orgID); err != nil {
 		return nil, err
 	}
+	if err := checkStoredReceipt(raw, legacy); err != nil {
+		return nil, err
+	}
 	return fields, nil
+}
+
+// terminalFactsShape admits the current keyset and the one committed before
+// the pack service receipt, which lacks exactly that member.
+func terminalFactsShape(raw map[string]*string) (bool, error) {
+	switch len(raw) {
+	case len(terminalFieldSchema):
+		return false, nil
+	case len(terminalFieldSchema) - 1:
+		if _, present := raw["pack_service"]; !present {
+			return true, nil
+		}
+	}
+	return false, errors.New("unexpected terminal accounting field count")
+}
+
+// checkStoredReceipt re-derives the stored receipt as canonical text and binds
+// it to its row. Only a row written before the receipt existed may name a pack
+// service hop without one.
+func checkStoredReceipt(raw map[string]*string, legacy bool) error {
+	text := *raw["pack_service"]
+	if text == "" {
+		if !legacy && *raw["endpoint"] == "pack_service" {
+			return errors.New("pack service terminal facts lack a receipt")
+		}
+		return nil
+	}
+	receipt, err := ParsePackServiceReceipt(text)
+	if err != nil {
+		return err
+	}
+	if encoded, _ := receipt.encoded(); encoded != text || !receipt.matchesRow(raw) {
+		return ErrInvalidPackServiceReceipt
+	}
+	return nil
+}
+
+// matchesRow checks the receipt against the terminal scalars stored beside it.
+func (r PackServiceReceipt) matchesRow(row map[string]*string) bool {
+	status, _ := strconv.ParseInt(*row["status_code"], 10, 64)
+	cost, _ := strconv.ParseFloat(*row["estimated_cost_usd"], 64)
+	return r.matchesTerminal(&Event{Endpoint: *row["endpoint"], EventType: *row["event_type"], CostStatus: *row["cost_status"], StatusCode: status, EstimatedCostUSD: cost})
 }
 func validAccountingScalar(key, value string) bool {
 	switch key {

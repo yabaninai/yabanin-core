@@ -77,7 +77,7 @@ func packServiceBudgetFixture(t *testing.T, prompt string) (resolver.ServiceBind
 		Projection:     profile.ServiceProjection{Field: "prompt", Wire: "text", Type: "string"},
 		RequestByteCap: 64, MaxCost: 10_000, Deadline: 5 * time.Second,
 	}
-	binding := resolver.ServiceBinding{OrgID: "aaa01111-1111-4111-8111-111111111111", MaxCost: 10_000, RequestByteCap: 64}
+	binding := resolver.ServiceBinding{OrgID: "aaa01111-1111-4111-8111-111111111111", ID: "sample-service", Target: "sample-node", Revision: "v1", MaxCost: 10_000, RequestByteCap: 64}
 	schemas, err := profile.CompileServiceSchemas(decl)
 	require.NoError(t, err)
 	sealed, err := schemas.ProjectInput(decl, verticals.Request{Prompt: prompt, SystemPrompt: "not billable"}, binding.RequestByteCap)

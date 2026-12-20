@@ -208,6 +208,9 @@ type Event struct {
 	// same request hashes identically in both profiles. Omitted when there
 	// is no body and no valid producer-supplied digest.
 	PromptHash string `json:"prompt_hash,omitempty"`
+	// PackService is the typed, content-free receipt of a pack service hop
+	// (endpoint "pack_service"). Nil for every other request.
+	PackService *PackServiceReceipt `json:"pack_service,omitempty"`
 }
 
 // ContentProfileRedactedError is the fixed text that replaces a failed

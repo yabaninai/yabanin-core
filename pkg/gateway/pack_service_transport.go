@@ -43,6 +43,8 @@ type packServiceOutcome struct {
 	state packServiceState
 	reply []byte
 	err   error
+	// match is what the sender proved about the validated reply (packServiceMatch).
+	match packServiceMatch
 }
 
 type packServiceAttempt struct{ mayHaveSent atomic.Bool }

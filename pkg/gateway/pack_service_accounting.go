@@ -12,13 +12,24 @@ import (
 	"github.com/reireirei/yabanin/pkg/provider"
 )
 
+// packServiceMatch is what the sender proved about a validated reply. Zero is
+// what the transport leaves: a succeeded send without it has no provable outcome
+// and its terminal receipt is rejected.
+type packServiceMatch uint8
+
+const (
+	packServiceMatchNone packServiceMatch = iota + 1
+	packServiceMatchFound
+)
+
 type packServiceHop struct {
-	gw    *gateway
-	id    *invocationIdentity
-	plan  packServiceHopPlan
-	event *eventpub.Event
-	once  sync.Once
-	err   error
+	gw      *gateway
+	id      *invocationIdentity
+	plan    packServiceHopPlan
+	event   *eventpub.Event
+	outcome eventpub.PackServiceOutcome
+	once    sync.Once
+	err     error
 }
 
 // send runs synchronously: once admitted, even a refused send needs a terminal.
@@ -48,7 +59,7 @@ func (gw *gateway) beginPackServiceHop(ctx context.Context, plan packServiceHopP
 	}
 	d.state.Store(packServiceReady)
 	out := send(ctx, d)
-	hop := &packServiceHop{gw: gw, id: id, plan: plan}
+	hop := &packServiceHop{gw: gw, id: id, plan: plan, outcome: packServiceReceiptOutcome(out)}
 	hop.event = hop.terminalEvent(out, time.Since(start))
 	return hop, out, nil
 }
@@ -77,9 +88,37 @@ func (h *packServiceHop) terminalEvent(out packServiceOutcome, duration time.Dur
 	return ev
 }
 
+// packServiceReceiptOutcome maps a send result onto the fixed receipt outcome.
+// Zero means nothing is provable: the receipt is then rejected instead of guessed.
+func packServiceReceiptOutcome(out packServiceOutcome) eventpub.PackServiceOutcome {
+	switch {
+	case out.state == packServiceSucceeded && out.match == packServiceMatchFound:
+		return eventpub.PackServiceCheckedMatch
+	case out.state == packServiceSucceeded && out.match == packServiceMatchNone:
+		return eventpub.PackServiceCheckedNoMatch
+	case out.state == packServiceAttemptFailed:
+		return eventpub.PackServiceDegraded
+	case out.state == packServiceRefused:
+		return eventpub.PackServiceBlocked
+	}
+	return ""
+}
+
+// receipt binds the outcome to the serving identity and the price facts pinned
+// at dispatch. The sealed request, the reply and its findings never ride it.
+func (h *packServiceHop) receipt() *eventpub.PackServiceReceipt {
+	b := h.plan.dispatch.binding
+	return &eventpub.PackServiceReceipt{
+		Outcome: h.outcome, ServiceID: b.ID, Target: b.Target, Revision: b.Revision,
+		PriceUnit: h.plan.Unit, Quantity: h.plan.Quantity, PriceDigest: h.plan.PriceDigest, PriceAsOf: h.plan.PriceAsOf,
+		CostStatus: h.event.CostStatus,
+	}
+}
+
 // Repeated finishes observe the first accounting result; only the durable writer may retry identical facts.
 func (h *packServiceHop) finishPackServiceHop(ctx context.Context) error {
 	h.once.Do(func() {
+		h.event.PackService = h.receipt()
 		wallet, base := reservationActuals(0, h.event.EstimatedCostUSD)
 		d := h.plan.dispatch
 		d.admission.Finalize(d.reservation, wallet, base)

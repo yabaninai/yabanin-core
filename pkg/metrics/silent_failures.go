@@ -67,8 +67,10 @@ var silentFailurePlaces = map[string][]string{
 	// without its derived linkage/labels and falls back to the reconcile
 	// path (services/loggerd/consumer). "policy" is the decision-log
 	// payload: a malformed/invalid `policy` field skips the decision row
-	// (the request log still lands) — counted, never wedged.
-	"audit_ingest_decode": {"reservations", "labels", "settlement_link", "tool_frame", "policy"},
+	// (the request log still lands) — counted, never wedged. "pack_service"
+	// is a service receipt outside the typed receipt contract: it binds no
+	// facts and never changes the charge.
+	"audit_ingest_decode": {"reservations", "labels", "settlement_link", "tool_frame", "policy", "pack_service"},
 	// CORE-TRACE-05 decision envelope: a producer stamps an envelope_version
 	// this consumer does not know. The decision row still lands (stripped
 	// version marker), but nothing inside the unknown version is interpreted
