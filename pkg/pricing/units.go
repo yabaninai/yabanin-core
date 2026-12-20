@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"math"
@@ -130,23 +131,44 @@ func ValidateUnitFile(uf UnitFile) error {
 	return nil
 }
 
-// ParseUnitFile reads and validates a unit file from r. It returns the
-// validated file and the SHA256 hex of the raw bytes (provenance
-// fingerprint).
+// ParseUnitFile rejects duplicate or unknown JSON members and requires an
+// explicit rate in every entry. It returns the validated file and the SHA256
+// hex of the raw bytes (provenance fingerprint).
 func ParseUnitFile(r io.Reader) (UnitFile, string, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return UnitFile{}, "", fmt.Errorf("read unit file: %w", err)
 	}
-	var uf UnitFile
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	if err := dec.Decode(&uf); err != nil {
+	uf, err := decodeUnitFile(data)
+	if err != nil {
 		return UnitFile{}, "", fmt.Errorf("parse unit file: %w", err)
 	}
 	if err := ValidateUnitFile(uf); err != nil {
 		return UnitFile{}, "", err
 	}
 	return uf, sha256Hex(data), nil
+}
+
+func decodeUnitFile(data []byte) (UnitFile, error) {
+	var doc struct {
+		UnitFile
+		Units []struct {
+			UnitEntry
+			Rate *float64 `json:"rate"`
+		} `json:"units"`
+	}
+	if err := jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return UnitFile{}, err
+	}
+	uf := doc.UnitFile
+	for i, row := range doc.Units {
+		if row.Rate == nil {
+			return UnitFile{}, &UnitFileError{Problems: []string{fmt.Sprintf("units[%d]: rate is required", i)}}
+		}
+		row.UnitEntry.Rate = *row.Rate
+		uf.Units = append(uf.Units, row.UnitEntry)
+	}
+	return uf, nil
 }
 
 // UnitImportStats counts how ImportLiteLLMUnits classified each catalog
