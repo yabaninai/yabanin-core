@@ -214,13 +214,13 @@ describe('request inspector in real Chromium over a mocked admin API', () => {
     await page.route('**/api/organizations/B/policy-decisions?*', route => route.fulfill({
       json: decisionPage([decision('current-org-decision', 'B')]),
     }))
-    await page.route('**/api/organizations/A/requests/r1?row_key=17', async route => {
+    await page.route('**/api/organizations/A/requests/r1?row_key=17', async () => {
       firstDetailSeen.release(); await firstDetail.promise
     })
     await page.route('**/api/organizations/A/requests/r1?row_key=18', async route => {
       await route.fulfill({ json: { ...detail, model_used: 'current-sibling-model' } })
     })
-    await page.route('**/api/organizations/A/requests/r1?row_key=19', async route => {
+    await page.route('**/api/organizations/A/requests/r1?row_key=19', async () => {
       secondDetailSeen.release(); await secondDetail.promise
     })
     await page.route('**/api/organizations/B/requests?*', route => route.fulfill({
