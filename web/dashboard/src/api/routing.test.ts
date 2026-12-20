@@ -10,7 +10,7 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps, getRoutingActual, getRoutingSnapshot } from './routing.ts'
+import { getRoutingMap, getProviderHealth, healthPeriodParam, chainSteps, getRoutingActual, getRoutingSnapshot, getRoutingFlow } from './routing.ts'
 import { EnvelopeError } from './envelope.ts'
 import { previewRoutingRule } from './rules.ts'
 import { ApiError, resetCsrf } from './transport.ts'
@@ -60,6 +60,61 @@ test('preview sends selected org through the scope header after a switch', async
 
 const FROM = '2026-11-23T00:00:00Z'
 const TO = '2026-11-30T00:00:00Z'
+
+const FLOW_SCOPE = {
+  org_id: '11111111-1111-4111-8111-111111111111',
+  from: '2026-11-23T01:00:00.1234561+01:00', to: TO,
+  route: '/v1/chat & stream', agent_id: '22222222-2222-4222-8222-222222222222',
+  model_requested: 'a+b', model_used: 'm/1',
+}
+const FLOW_PAGE = {
+  ...FLOW_SCOPE, from: '2026-11-23T00:00:00.123457Z', limit: 25, offset: 25, next_offset: null,
+  rows: [{
+    route: '/v1/chat & stream', agent_id: '22222222-2222-4222-8222-222222222222',
+    model_requested: 'a+b', model_used: 'm/1', provider: null, attribution: 'late',
+    terminal_rows: 3, attributed_rows: 0, unattributed_rows: 3,
+  }],
+  coverage: {
+    terminal_rows: 53, attributed_rows: 40, unattributed_rows: 13, attribution_share: 40 / 53,
+    client_calls_exact: false, provider_identity: 'not_recorded',
+  },
+}
+
+test('routing flow sends the selected organization, exact bounds, filters and cursor in one bounded read', async () => {
+  installFetch(() => ({ status: 200, body: FLOW_PAGE }))
+  const result = await getRoutingFlow(FLOW_SCOPE, 25)
+  assert.deepEqual(calls.map(call => call.url), [
+    '/api/routing/flow?org_id=11111111-1111-4111-8111-111111111111&from=2026-11-23T01%3A00%3A00.1234561%2B01%3A00&to=2026-11-30T00%3A00%3A00Z&limit=25&offset=25&route=%2Fv1%2Fchat+%26+stream&agent_id=22222222-2222-4222-8222-222222222222&model_requested=a%2Bb&model_used=m%2F1',
+  ])
+  assert.deepEqual(result, FLOW_PAGE)
+})
+
+test('routing flow rejects wrong scope, missing provider, oversized pages and non-advancing cursors', async () => {
+  for (const [body, path] of [
+    [{ ...FLOW_PAGE, org_id: 'another-org' }, 'org_id'],
+    [{ ...FLOW_PAGE, from: '2026-11-23T00:00:00.123456Z' }, 'routing/flow.from'],
+    [{ ...FLOW_PAGE, route: '/wrong' }, 'routing/flow.route'],
+    [{ ...FLOW_PAGE, offset: 0 }, 'routing/flow.offset'],
+    [{ ...FLOW_PAGE, rows: [{ ...FLOW_PAGE.rows[0], provider: undefined }] }, 'routing/flow.rows[0].provider'],
+    [{ ...FLOW_PAGE, rows: Array(26).fill(FLOW_PAGE.rows[0]) }, 'routing/flow.rows'],
+    [{ ...FLOW_PAGE, next_offset: 25 }, 'routing/flow.next_offset'],
+  ] as const) {
+    installFetch(() => ({ status: 200, body }))
+    await assert.rejects(getRoutingFlow(FLOW_SCOPE, 25), { name: 'EnvelopeError', path })
+  }
+})
+
+test('routing flow leaves absent filters off the wire and accepts empty coverage with a null share', async () => {
+  const scope = { org_id: FLOW_SCOPE.org_id, from: FROM, to: TO }
+  const body = {
+    ...scope, limit: 25, offset: 0, next_offset: null, rows: [],
+    coverage: { terminal_rows: 0, attributed_rows: 0, unattributed_rows: 0, attribution_share: null,
+      client_calls_exact: false, provider_identity: 'not_recorded' },
+  }
+  installFetch(() => ({ status: 200, body }))
+  assert.deepEqual(await getRoutingFlow(scope, 0), body)
+  assert.deepEqual(Object.fromEntries(new URL(calls[0]!.url, 'http://localhost').searchParams), { ...scope, limit: '25', offset: '0' })
+})
 
 // The map as GetRoutingMap encodes it. Active overrides are its enabled
 // rules in priority order, so the snapshot below projects exactly these.

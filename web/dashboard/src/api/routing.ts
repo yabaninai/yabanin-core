@@ -37,7 +37,7 @@
 //    rejects and the screen shows its failure state. A correct org echo
 //    does not vouch for a view's rows: those are validated too.
 
-import { EnvelopeError, parseEnvelope, type Schema } from './envelope.ts'
+import { EnvelopeError, parseEnvelope, type Schema, type ShapeOf } from './envelope.ts'
 import { fetchJSON, type RequestOptions } from './http.ts'
 
 export interface RoutingMapModel {
@@ -184,6 +184,62 @@ function orderedWindow<T extends { from: string; to: string }>(report: T, path: 
   const normalize = (value: string) => value.replace(/(?:\.(\d+))?Z$/, (_, fraction: string | undefined) => `.${(fraction ?? '').padEnd(9, '0')}Z`)
   if (normalize(report.from) > normalize(report.to)) throw new EnvelopeError(`${path}.to`, 'an end not before the start', report.to)
   return report
+}
+
+export const ROUTING_FLOW_LIMIT = 25
+export const ROUTING_FLOW_FILTERS = ['route', 'agent_id', 'model_requested', 'model_used'] as const
+export type RoutingFlowFilters = Partial<Record<(typeof ROUTING_FLOW_FILTERS)[number], string>>
+export type RoutingFlowScope = RoutingFlowFilters & { org_id: string; from: string; to: string }
+
+const FLOW_COUNTS = { terminal_rows: 'count', attributed_rows: 'count', unattributed_rows: 'count' } as const
+const FLOW_ROW = {
+  ...FLOW_COUNTS, attribution: 'string',
+  route: 'string-or-null', agent_id: 'string-or-null', model_requested: 'string-or-null',
+  model_used: 'string-or-null', provider: 'string-or-null',
+} as const satisfies Schema
+const FLOW_PAGE = {
+  org_id: 'string', from: 'timestamp', to: 'timestamp', limit: 'count', offset: 'count', next_offset: 'count-or-null',
+  route: 'optional-string', agent_id: 'optional-string', model_requested: 'optional-string', model_used: 'optional-string',
+  rows: [FLOW_ROW],
+  coverage: { ...FLOW_COUNTS, attribution_share: 'ratio-or-null', client_calls_exact: 'boolean', provider_identity: 'string' },
+} as const satisfies Schema
+
+export type RoutingFlowCounts = ShapeOf<typeof FLOW_COUNTS>
+export type RoutingFlowRow = ShapeOf<typeof FLOW_ROW>
+export type RoutingFlowPage = Omit<ShapeOf<typeof FLOW_PAGE>, keyof RoutingFlowFilters> & RoutingFlowFilters
+
+// The server ceilings bounds to PostgreSQL microseconds to preserve [from,to) membership.
+function flowGridMicros(bound: string): bigint {
+  const whole = bound.replace(/\.(\d+)(?=Z|[+-]\d{2}:\d{2}$)/, '')
+  const fraction = bound.match(/\.(\d+)(?=Z|[+-]\d{2}:\d{2}$)/)?.[1] ?? ''
+  const micros = Number(fraction.slice(0, 6).padEnd(6, '0')) + Number(/[1-9]/.test(fraction.slice(6)))
+  return BigInt(Date.parse(whole)) * 1_000n + BigInt(micros)
+}
+
+function expectFlowEcho(field: string, expected: unknown, actual: unknown): void {
+  if (actual !== expected) throw new EnvelopeError(`routing/flow.${field}`, 'the requested selection', 'different value')
+}
+
+function validateFlowPage(page: RoutingFlowPage, scope: RoutingFlowScope, offset: number): RoutingFlowPage {
+  expectFlowEcho('from', flowGridMicros(scope.from), flowGridMicros(page.from))
+  expectFlowEcho('to', flowGridMicros(scope.to), flowGridMicros(page.to))
+  expectFlowEcho('limit', ROUTING_FLOW_LIMIT, page.limit)
+  expectFlowEcho('offset', offset, page.offset)
+  for (const filter of ROUTING_FLOW_FILTERS) expectFlowEcho(filter, scope[filter] ?? '', page[filter] ?? '')
+  if (page.rows.length > ROUTING_FLOW_LIMIT) throw new EnvelopeError('routing/flow.rows', 'a bounded page', 'too many rows')
+  if (page.next_offset !== null) expectFlowEcho('next_offset', offset + ROUTING_FLOW_LIMIT, page.next_offset)
+  return page
+}
+
+export async function getRoutingFlow(scope: RoutingFlowScope, offset: number, opts?: RequestOptions): Promise<RoutingFlowPage> {
+  const { org_id, from, to } = scope
+  const query = new URLSearchParams({ org_id, from, to, limit: String(ROUTING_FLOW_LIMIT), offset: String(offset) })
+  for (const filter of ROUTING_FLOW_FILTERS) {
+    const value = scope[filter]
+    if (value) query.set(filter, value)
+  }
+  const payload = await fetchJSON<unknown>(`/routing/flow?${query}`, opts)
+  return validateFlowPage(scopedTo(org_id, parseEnvelope(FLOW_PAGE, payload, 'routing/flow')), scope, offset)
 }
 
 // ===== Routing snapshot (/routing/snapshot) =====

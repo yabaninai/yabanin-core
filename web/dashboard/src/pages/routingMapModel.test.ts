@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { requestExplorerWindow } from './requestExplorerWindow.ts'
 import { edgeDrillParams, edgeRowId, recordedWindow } from './routingMapModel.ts'
+import { routingFlowScope, describeFlowPage, layoutRoutingFlow } from './routingFlowModel.ts'
+import type { RoutingFlowPage, RoutingFlowRow } from '../api/routing.ts'
 
 test('second-precision links can differ from the aggregate at both boundaries', () => {
   const actualFrom = Date.parse('2026-12-04T09:00:00.400Z')
@@ -89,4 +91,78 @@ test('the coverage sentence names its non-shadow population in every locale, wit
     assert.equal(tokens, 'attributed,share,total,unattributed', `${locale}: the four figures stay interpolated`)
     assert.ok(copy.includes(term), `${locale}: the total is qualified as the non-shadow count`)
   }
+})
+
+const FLOW_ROWS: RoutingFlowRow[] = [
+  { route: '/chat', agent_id: null, model_requested: 'choose', model_used: 'live', provider: null,
+    attribution: 'client_terminal', terminal_rows: 7, attributed_rows: 7, unattributed_rows: 0 },
+  { route: '/chat', agent_id: null, model_requested: 'choose', model_used: 'live', provider: null,
+    attribution: 'cache', terminal_rows: 3, attributed_rows: 0, unattributed_rows: 3 },
+  { route: '/chat', agent_id: null, model_requested: 'choose', model_used: null, provider: null,
+    attribution: 'terminal_unknown', terminal_rows: 2, attributed_rows: 0, unattributed_rows: 2 },
+  { route: '/other', agent_id: null, model_requested: 'choose', model_used: 'live', provider: null,
+    attribution: 'unlinked', terminal_rows: 1, attributed_rows: 0, unattributed_rows: 1 },
+]
+const FLOW: RoutingFlowPage = {
+  org_id: 'org-a', from: CUSTOM.from, to: CUSTOM.to, offset: 0, limit: 25, next_offset: 25,
+  rows: FLOW_ROWS,
+  coverage: { terminal_rows: 20, attributed_rows: 8, unattributed_rows: 12, attribution_share: 0.4,
+    provider_identity: 'not_recorded', client_calls_exact: false },
+}
+
+test('traffic flow keeps whole row paths intact through a shared middle node', () => {
+  const chart = layoutRoutingFlow(FLOW_ROWS)
+  assert.deepEqual(chart.stages.map(stage => stage.map(n => [n.labels, n.terminalRows])), [
+    [[['/chat', null], 12], [['/other', null], 1]],
+    [[['choose'], 13]],
+    [[['live', null], 11], [[null, null], 2]],
+  ])
+  assert.deepEqual(chart.ribbons.map(r => [r.terminalRows, r.bands.map(b => b.top), r.bands.map(b => b.width)]), [
+    [7, [0, 0, 0], [84, 84, 84]],
+    [3, [84, 84, 84], [36, 36, 36]],
+    [2, [120, 120, 144], [24, 24, 24]],
+    [1, [156, 144, 120], [12, 12, 12]],
+  ])
+})
+
+test('Sankey has at most 75 nodes and 50 stage edges at the dashboard page size', () => {
+  const rows = Array.from({ length: 25 }, (_, i) => ({
+    ...FLOW_ROWS[0], route: `/route-${i}`, model_requested: `requested-${i}`, model_used: `used-${i}`,
+  }))
+  const chart = layoutRoutingFlow(rows)
+  assert.deepEqual(chart.stages.map(stage => stage.length), [25, 25, 25])
+  assert.equal(chart.ribbons.length, 25)
+  assert.equal(chart.ribbons[0].bands.length, 3)
+})
+
+test('page counts and API coverage have separate denominators', () => {
+  assert.deepEqual(describeFlowPage(FLOW), {
+    state: 'rows', pageCounts: { terminal_rows: 13, attributed_rows: 7, unattributed_rows: 6 },
+    attributionShare: 0.4, partial: true, paged: true,
+  })
+})
+
+test('no matching terminals, an empty page and zero attribution do not collapse into one state', () => {
+  const empty = describeFlowPage({ ...FLOW, rows: [], next_offset: null, coverage: {
+    ...FLOW.coverage, terminal_rows: 0, attributed_rows: 0, unattributed_rows: 0, attribution_share: null,
+  } })
+  const later = describeFlowPage({ ...FLOW, rows: [], offset: 25, next_offset: null })
+  const zero = describeFlowPage({ ...FLOW, rows: FLOW_ROWS.slice(1), next_offset: null, coverage: {
+    ...FLOW.coverage, terminal_rows: 6, attributed_rows: 0, unattributed_rows: 6, attribution_share: 0,
+  } })
+  assert.deepEqual([empty.state, empty.attributionShare, empty.partial], ['empty-window', null, false])
+  assert.deepEqual([later.state, later.paged, later.attributionShare], ['empty-page', true, 0.4])
+  assert.deepEqual([zero.state, zero.attributionShare, zero.partial], ['rows', 0, true])
+})
+
+test('flow scope preserves concrete date bounds and exact filter values, not the explorer query or timezone', () => {
+  const hash = new URLSearchParams('flow_route=%2Fchat%20&flow_agent_id=agent&flow_model_requested=a%2Bb&flow_model_used=used&query=model%3Dother&tz=Asia%2FTokyo')
+  assert.deepEqual(routingFlowScope({ ...CUSTOM, org: ' org-a ' }, hash), {
+    org_id: 'org-a', from: CUSTOM.from, to: CUSTOM.to,
+    route: '/chat ', agent_id: 'agent', model_requested: 'a+b', model_used: 'used',
+  })
+  assert.deepEqual(routingFlowScope({ ...ROLLING, org: 'org-b' }, new URLSearchParams()), {
+    org_id: 'org-b', from: CUSTOM.from, to: CUSTOM.to,
+    route: '', agent_id: '', model_requested: '', model_used: '',
+  })
 })
