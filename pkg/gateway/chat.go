@@ -348,8 +348,13 @@ func (gw *gateway) transformChatProjection(ctx context.Context, w http.ResponseW
 		SystemPrompt:   extractSystemMessage(cc.req.Messages),
 		Metadata:       make(map[string]string),
 	}
-	newCtx, transformed, err := gw.verticalReg.PreTransform(ctx, org, request)
+	newCtx, transformed, err := gw.verticalReg.PreTransform(gw.packServiceContext(ctx, cc), org, request)
 	if err != nil {
+		var refusal *packServiceRefusal
+		if errors.As(err, &refusal) {
+			apierrors.WriteWithCode(cc.w, refusal.status, refusal.errType, refusal.message, string(refusal.reason))
+			return false
+		}
 		// A profile error may contain the matched term.
 		metrics.VerticalChatOutcomesTotal.WithLabelValues("denied").Inc()
 		cc.l.Warn("vertical transform denied request", "org_id", org)

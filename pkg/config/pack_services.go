@@ -96,6 +96,12 @@ func (Gateway) PackServices() ([]PackService, error) {
 	return decodePackServices(raw)
 }
 
+// PackServiceCredentialsDir is YABANIN_PACK_SERVICE_CREDENTIALS_DIR: an absolute
+// directory holding one bearer token file per binding credential_ref.
+func (Gateway) PackServiceCredentialsDir() string {
+	return os.Getenv("YABANIN_PACK_SERVICE_CREDENTIALS_DIR")
+}
+
 func decodePackServices(raw []byte) ([]PackService, error) {
 	if len(raw) > maxServicesFile {
 		return nil, errors.New("pack services: file size limit")

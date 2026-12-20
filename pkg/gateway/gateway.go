@@ -282,6 +282,9 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 		return nil, err
 	}
 	buildGatewayCompliance(ctx, w, gw)
+	if err := loadPackServiceAssignments(w, gw); err != nil {
+		return nil, err
+	}
 	buildGatewayObservability(ctx, w, gw, mlClassifier)
 	if err := gw.configureVerifiedChat(w); err != nil {
 		return nil, err
@@ -1765,6 +1768,9 @@ type gatewayCompliance struct {
 
 	// PC2: vertical compliance packs registry.
 	verticalReg *verticals.Registry
+
+	// Scoped pack service checks installed from the startup file; nil = none installed.
+	packServices *packServiceRuntime
 
 	// CI task tag (YABANIN_TASK). Valid at build time; applied to requests that
 	// do not carry their own X-Yabanin-Task header.

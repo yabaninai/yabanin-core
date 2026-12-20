@@ -41,6 +41,15 @@ func ReadPinned(root *os.Root, name, digest string) ([]byte, error) {
 	return data, nil
 }
 
+// ReadRegular reads one small regular file directly under root. Symlinks,
+// directories and files replaced during the read are rejected.
+func ReadRegular(root *os.Root, name string) ([]byte, error) {
+	if root == nil || !ValidID(name) {
+		return nil, errors.New("packfile: invalid root or name")
+	}
+	return readFile(root, name)
+}
+
 // ValidID checks the portable identifier before appending the file extension.
 func ValidID(name string) bool {
 	if len(name) == 0 || len(name) > MaxIDBytes || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {

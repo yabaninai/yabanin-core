@@ -40,7 +40,7 @@ func TestStaleProgramCommit(t *testing.T) {
 		return p.Add("pool", "new")
 	}}
 	meta := map[string]string{"keep": "yes"}
-	out, err := p.transform(verticals.Request{Metadata: meta})
+	out, err := p.transform(t.Context(), verticals.Request{Metadata: meta})
 	require.ErrorIs(t, err, ErrConcurrent)
 	require.Equal(t, verticals.Response{Deny: true}, out)
 	require.Equal(t, map[string]string{"keep": "yes"}, meta)
@@ -53,7 +53,7 @@ func TestEmptyEffectPipeline(t *testing.T) {
 		require.ErrorIs(t, x.validateEffect(), ErrInvalid)
 	}
 	p := Program{pipeline: pipeline{Effect: "advisory"}}
-	out, err := p.transform(verticals.Request{Prompt: "original"})
+	out, err := p.transform(t.Context(), verticals.Request{Prompt: "original"})
 	require.NoError(t, err)
 	require.Equal(t, "advisory", out.Metadata["redaction_effect"])
 	require.Equal(t, "original", out.Prompt)

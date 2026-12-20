@@ -231,6 +231,8 @@ than deriving environment names from arbitrary YAML field names.
 | `YABANIN_CACHE_HMAC_SECRET` | Cached-response signing secret |
 | `YABANIN_ENCRYPTION_KEY` | Stored-credential encryption key |
 | `YABANIN_CONFIG_STRICT` | Fail config loading on malformed supported numeric environment values |
+| `YABANIN_PACK_SERVICES_FILE` | Startup bindings for [vertical service checks](vertical-profiles.md#gateway-service-checks); unset installs none |
+| `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` | One bearer token file per binding `credential_ref` |
 
 For settings resolved through the configuration helper, the corresponding
 `_FILE` variable reads a secret file, for example `YABANIN_PG_URI_FILE`.

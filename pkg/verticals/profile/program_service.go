@@ -5,11 +5,13 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"time"
 
 	"github.com/reireirei/yabanin/internal/packfile"
+	"github.com/reireirei/yabanin/pkg/verticals"
 )
 
 type SchemaPin struct {
@@ -45,6 +47,43 @@ func (p *Program) Services() []ServiceDecl { return slices.Clone(p.services) }
 
 // ServiceCheck returns the referenced service ID, or empty when no check was requested.
 func (p *Program) ServiceCheck() string { return p.serviceCheck }
+
+// FindingTypes lists the finding types the program's own matchers declare.
+// A service reply may only report these; it is empty for a program without matchers.
+func (p *Program) FindingTypes() []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(p.matchers)) {
+		m := p.matchers[name]
+		if m.sub != nil {
+			out = append(out, m.sub.Type)
+			continue
+		}
+		for _, r := range m.rules {
+			out = append(out, r.ID)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// serviceCheck hands the step's text to the host at this pipeline position.
+func (t *execution) serviceCheck() error {
+	check := serviceCheckFrom(t.ctx)
+	if check == nil {
+		return ErrCapability
+	}
+	in := verticals.Request{OrgID: t.in.OrgID, ModelRequested: t.model, Prompt: t.text, SystemPrompt: t.in.SystemPrompt}
+	return check(t.ctx, t.p.serviceDeclaration(), in)
+}
+
+func (p *Program) serviceDeclaration() ServiceDecl {
+	for _, s := range p.services {
+		if s.ID == p.serviceCheck {
+			return s
+		}
+	}
+	return ServiceDecl{}
+}
 
 func compileServices(d *programDoc, host CapabilitySet) ([]ServiceDecl, string, error) {
 	if d.Version == 1 {

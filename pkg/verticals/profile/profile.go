@@ -108,7 +108,7 @@ func (p *Pack) Transform(ctx context.Context, in verticals.Request) (context.Con
 		return ctx, verticals.Response{Deny: true, DenyReason: ErrUnavailable.Error()}, ErrUnavailable
 	}
 	if p.program != nil {
-		resp, err := p.program.transform(in)
+		resp, err := p.program.transform(ctx, in)
 		return ctx, resp, err
 	}
 	term := p.matcher.match(in)
