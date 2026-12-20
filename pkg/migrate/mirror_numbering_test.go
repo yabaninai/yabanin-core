@@ -251,12 +251,13 @@ func TestNumberingContractREADMEMatchesEmbeddedSet(t *testing.T) {
 func TestNumberingContractCheckDetectsDrift(t *testing.T) {
 	scan := scanEmbeddedNumbering(t)
 	head := scan.versions[len(scan.versions)-1]
-
-	wrongNext := fmt.Sprintf("%04d", func() int {
-		n, _ := strconv.Atoi(head)
-		return n + 2
-	}())
-	wrong := numberingContract{headVersion: "0001", headName: "init", nextFree: wrongNext}
+	// A wrong pin must stay wrong whatever the head is: a literal here would
+	// equal head+1 as soon as the set grows to it.
+	headNumber, err := strconv.Atoi(head)
+	if err != nil {
+		t.Fatalf("head version %q must be numeric: %v", head, err)
+	}
+	wrong := numberingContract{headVersion: "0001", headName: "init", nextFree: fmt.Sprintf("%04d", headNumber+2)}
 	bad := contractMismatches(wrong, scan)
 	joined := strings.Join(bad, "; ")
 	for _, claim := range []string{"head version", "head name", "next free"} {

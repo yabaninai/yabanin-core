@@ -134,6 +134,9 @@ func validateDimensionalCSVBatchRow(row DimensionalCSVRow, tenantID string) erro
 	if err := component.Validate(); err != nil {
 		return err
 	}
+	if err := refuseMethodProvenance(component); err != nil {
+		return err
+	}
 	return component.ValidateJSONInstants()
 }
 

@@ -23,9 +23,10 @@ var (
 	// ErrLimit reports an input beyond the working limits (input bytes,
 	// significant digits or fractional digits).
 	ErrLimit = errors.New("dimensions: decimal quantity exceeds limits")
-	// ErrOverflow reports an exact addition whose result would exceed the
-	// significant-digit limit; it is never rounded to fit.
-	ErrOverflow = errors.New("dimensions: decimal addition exceeds significance limit")
+	// ErrOverflow reports an exact addition, product or quotient whose
+	// result would exceed the significant-digit limit; it is never rounded
+	// to fit.
+	ErrOverflow = errors.New("dimensions: decimal result exceeds significance limit")
 	// ErrJSONNumber reports a decimal delivered as a JSON number: decoding
 	// would pass through float64, a forbidden carrier that loses decimal
 	// intent. Exact decimals travel only as quoted strings.

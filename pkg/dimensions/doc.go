@@ -6,8 +6,9 @@
 //
 // This is a contract proposal to bind against existing schemas before
 // implementation, not an invented available API: the package provides no
-// persistence, ingestion, calculation, analytics or API wiring, and claims
-// none of them.
+// persistence, ingestion, analytics or API wiring, and claims none of them.
+// Its only calculation is the pure evaluation of an admitted method
+// document (method.go); storing and applying methods belong to the store.
 //
 // Quantities are exact non-negative decimals carried as normalized digits
 // plus a decimal scale, never float64. An absent or unknown quantity is a

@@ -207,9 +207,81 @@ orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
 refuses its exact replay fail-closed instead of guessing lineage.
 
-Limitation: persistence semantics only. Nothing writes these components
-yet — there is no gateway ingestion, no correction lineage application in
-reads (stored correction references are data, not applied analytics), no
-Units & spend surface change, and no analytics or budget use. The cards and
-tables above therefore do not include these components, and monetary
-request-log reads and writes are unchanged.
+### Calculation methods (versioned data)
+
+A calculation method is stored as data, not code: a strict JSON document
+admitted once per organization under `(method_id, version)` and stored
+verbatim with the SHA-256 of its exact bytes (migration 0042). Registering the
+same bytes again returns the same identity; different bytes for a stored
+version are refused, so a result that carries a version's digest can always
+be recomputed from that version.
+
+A document names its `unit` and its `inputs` — each a name with the meter and
+unit its observations must carry — and runs ordered `steps`. A step is one of
+three forms and nothing else:
+
+- `add` sums two or more earlier values that share one unit;
+- `multiply` scales one earlier value by an exact decimal constant;
+- `divide` divides one earlier value by a positive exact decimal constant.
+
+A multiply or divide step declares the unit of its result, which is how a
+price or a tariff converts a measured quantity; the last step must produce
+the method's unit. A step reads only inputs and earlier steps, so there are
+no loops, and every input and every step but the last must be read by a later
+step. Unknown members are refused, so a method cannot name a model. Admission
+also refuses a zero divisor, a unit mismatch, and constants beyond the
+decimal limits (38 significant, 18 fractional digits).
+
+```json
+{"method_id":"energy.cost","version":1,"unit":"USD",
+ "inputs":[{"name":"compute","meter":"energy.grid","unit":"Wh"}],
+ "steps":[{"id":"kwh","op":"divide","of":["compute"],"by":"1000","unit":"kWh"},
+          {"id":"cost","op":"multiply","of":["kwh"],"by":"0.15","unit":"USD"}],
+ "rounding":"exact","scale":18}
+```
+
+Evaluation is exact: no intermediate value passes through a float. Every step
+lands at the method's `scale` (0 to 18 fractional digits): `half_up` rounds a
+surplus away from zero, and `exact` refuses a result the scale cannot hold. A
+result beyond 38 significant digits is refused, never rounded to fit.
+
+Applying a method to stored observations appends one new component in one
+transaction. The identity of a result is the method digest plus the ordered
+observation set, so applying the same method to the same observations again
+returns the stored result instead of a second row. A reported result is never
+rewritten; a correction is a new component that names its predecessor. The
+identity covers only the method version and the observation set, so a
+correction binds another observation set or another method version: the same
+version over observations it already priced is the stored row, and asking for
+it as a correction is a replay conflict. The result row carries the method id
+as its meter, the digest in `formula`, the version in `factor_version`, and
+the observation set in `method_inputs`. A method reads only directly
+delivered observations, never another method's result, and the observations
+of one application must share a tenant, request and task. One observation
+feeds at most one input, so it is never counted twice, and the whole binding
+is checked before the transaction opens.
+
+Only applying a method writes a method result. A JSON or CSV delivery that
+claims the `dimensional_method` source kind or a `calc:` identity is refused
+as a contract violation before anything is stored: a result is recomputable
+from its registered document and its bound observation set, and a delivered
+row would be neither.
+
+A result meter is not registered in the meter registry and does not pass the
+registry's unit gate, which applies to delivered observations. The method
+document is the result meter's registry: it is immutable and declares the
+unit. Input meters are checked at application instead — every bound
+observation must carry exactly the input's meter and unit.
+
+Limits: a document is at most 8192 bytes with at most 16 inputs and 32 steps,
+and one application binds at most 64 observations in total. This revision
+provides the store operations only; no API route or dashboard registers or
+applies a method yet.
+
+Limitation: persistence semantics only. Only the admin API's observation
+ingest and the store operations write these components — there is no gateway
+ingestion, no correction lineage application in reads (stored correction
+references are data, not applied analytics), no Units & spend surface
+change, and no analytics or budget use. The cards and tables above therefore
+do not include these components, and monetary request-log reads and writes
+are unchanged.
