@@ -34,6 +34,7 @@ import {
   type AnalyticsParams, type AnalyticsResult, type ChartKind, type ChartPoint, type Granularity,
   type MetricGroup, type PeriodPreset, type Translate,
 } from '../lib/analyticsQuery'
+import { LatencyDistributionSection } from './LatencyDistributionSection'
 
 const GRANS: Granularity[] = ['none', 'hour', 'day', 'week', 'month']
 const METRIC_LIMIT = 6
@@ -787,6 +788,8 @@ export function AnalyticsExplorerPage() {
           )}
 
           <AnalyticsCsvLink params={params} />
+
+          <LatencyDistributionSection scope={{ org: params.org, from: params.from, to: params.to, filter: params.filter, tz: params.tz }} />
         </div>
 
         {/* The query configuration — what to count, how to split,
