@@ -27,6 +27,18 @@ type serviceSpan struct {
 	Type       string
 }
 
+// ValidateServiceReply proves a reply against the declaration's pinned schemas,
+// the binding revision and the projected text. found reports a valid reply that
+// carries findings; err is non-nil for every reply that proves nothing.
+func ValidateServiceReply(body []byte, d ServiceDecl, revision, projectedText string, allowedTypes []string, bindingReplyByteCap int) (found bool, err error) {
+	s, err := CompileServiceSchemas(d)
+	if err != nil {
+		return false, err
+	}
+	spans, err := decodeServiceResult(body, s, d, revision, projectedText, allowedTypes, bindingReplyByteCap)
+	return len(spans) > 0, err
+}
+
 // projectedText is the exact string sent under the declared wire field, not the JSON body.
 // Only a successful reply can return a non-nil findings slice, including an empty one.
 func decodeServiceResult(body []byte, s *ServiceSchemas, d ServiceDecl, revision, projectedText string, allowedTypes []string, bindingReplyByteCap int) ([]serviceSpan, error) {

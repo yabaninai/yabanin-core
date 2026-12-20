@@ -169,6 +169,8 @@ the installed major must fall between `min_major` and `max_major`, inclusive.
 Core supplies `local_operators` and `cost_records` at major 1. Neither
 `remote_lookup` nor `remote_evaluate` is installed, so `profile.Load` refuses
 a service program with `ErrCapability`. Inspection does not contact a service.
+`profile.LoadServiceProgram` admits a service program to a host that executes
+its checks itself.
 
 Example `services` entry (synthetic schema pins):
 
@@ -196,3 +198,52 @@ At most one `transform.steps` entry may reference a declared service:
 `{"op":"service_check","service_id":"example.scan"}`. A verified program's
 `Services()` returns a copy of its declarations; `ServiceCheck()` returns the
 selected ID or the empty string. A local transform cannot execute this check.
+The step sees the text its earlier steps produced, and later steps run only
+after it passes. Offline inspection, and a gateway without the startup file
+described below, refuse the request at this step.
+
+## Gateway service checks
+
+A database-backed gateway discharges a program's `service_check` for
+`POST /v1/chat/completions` when all three are configured:
+
+- the organization holds an assignment for the profile
+  ([enable a revision](#enable-a-revision));
+- `YABANIN_PACK_SERVICES_FILE` names an absolute JSON file with a `bindings`
+  array. Each binding connects one organization to one declared logical
+  service: HTTPS origin and literal path, revision, schema pins,
+  `credential_ref`, deadline, byte and in-flight caps, cost cap, processing
+  and storage locations, evidence expiry, and an optional unit-price pin; and
+- `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` names an absolute directory holding
+  one bearer token file per `credential_ref`. Rotation requires a restart.
+
+The gateway installs the whole snapshot at startup or refuses to start. A
+binding without a matching verified declaration, one above the declaration's
+ceilings, a missing or malformed credential, or several service checks for one
+organization each stop startup and install nothing. Without the startup file
+nothing is installed.
+
+A check sends only the declared prompt text under the configured wire field.
+A `mandatory` effect refuses the request before any model call or response
+cache lookup, with a stable error `code`:
+
+| `code` | HTTP | Cause |
+| --- | --- | --- |
+| `pack_service_match` | 403 | the validated reply reports a finding |
+| `pack_service_invalid_reply` | 503 | no validated reply arrived |
+| `pack_service_timeout` | 503 | the deadline passed |
+| `pack_service_unavailable` | 503 | refused before dispatch, or no usable binding |
+| `pack_service_unsupported` | 400 | streaming, tools or content parts |
+| `pack_service_unsupported` | 503 | verified chat mode |
+
+An `advisory` effect never decides the request. It adds the response header
+`X-Yabanin-Service-Coverage` with `clean`, `degraded` or `unsupported`. A
+mandatory assignment reports `clean` on a request it lets through. Streaming
+requests, tool calls and content parts cannot be checked: an advisory
+assignment reports `unsupported` and continues. A disabled binding and an
+organization without a binding make no service call. Check outcomes count
+toward `gateway_vertical_chat_outcomes_total` as `denied` or `annotated`.
+
+The shipped education and legal adapters load marker-based profiles only. No
+shipped assignable profile declares a service, so activation needs a
+program-capable profile revision that this release does not ship.

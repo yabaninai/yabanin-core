@@ -280,3 +280,22 @@ left unchanged.
   `fleet_registry.not_found`).
 - Backwards compatibility: purely additive (admin.openapi.yaml stays
   1.2.0; the two paths and the `FleetInstallation` schema are new).
+
+## 2026-12-20 — GATEWAY SERVICE CHECK (chat route)
+
+- Endpoint: `POST /v1/chat/completions` (gateway contract; see
+  [gateway service checks](../vertical-profiles.md#gateway-service-checks)).
+- Change: two additive surfaces, present only for an organization whose
+  installed vertical profile declares a service check.
+  - Stable error `code` values on the existing error shape:
+    `403 pack_service_match`; `503 pack_service_invalid_reply`,
+    `pack_service_timeout`, `pack_service_unavailable` and (verified chat
+    mode) `pack_service_unsupported`; `400 pack_service_unsupported` for a
+    streaming, tool or content-part request. The refusal is written before
+    any model call or cache lookup and carries no request or reply content.
+  - Optional response header `X-Yabanin-Service-Coverage` with `clean`,
+    `degraded` or `unsupported` on a `200` answer.
+- No endpoint, parameter or schema change.
+- Backwards compatibility: additive. Both surfaces are absent for every
+  organization without an installed service check; clients that ignore
+  unknown headers and the optional `code` field are unaffected.
