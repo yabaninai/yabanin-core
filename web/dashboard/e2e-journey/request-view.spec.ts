@@ -7,7 +7,7 @@ interface Fixture {
   session_cookie: string
   orgs: { a: { id: string }; b: { id: string } }
   users: { both: { cookie: string } }
-  rows: { served: FixtureRow; tenantb: FixtureRow }
+  rows: { served: FixtureRow; zero: FixtureRow; tenantb: FixtureRow }
 }
 
 const fixturePath = process.env.CV02_FIXTURE
@@ -15,7 +15,7 @@ if (!fixturePath) throw new Error('CV02_FIXTURE not set — run under the Go sta
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as Fixture
 const seedTime = statSync(fixturePath).mtimeMs
 
-test.use({ viewport: { width: 1440, height: 900 }, launchOptions: { chromiumSandbox: true } })
+// No file-level launch options: only the registered config's Chromium launch starts on the stand host.
 test.beforeEach(async ({ context, baseURL }) => {
   if (!baseURL) throw new Error('CV02_BASE_URL not set — run under the Go stand')
   await context.addCookies([{ name: fixture.session_cookie, value: fixture.users.both.cookie, url: baseURL,
@@ -64,13 +64,14 @@ async function verifyListRead(page: Page, applied: ReturnType<typeof scope>, row
 }
 
 test('AC-REQUEST-VIEW restores filter, window and physical row through detail, reload and history', async ({ page }) => {
-  const { served, tenantb } = fixture.rows
+  const { served, tenantb, zero } = fixture.rows
   const a = scope(fixture.orgs.a.id, served, seedTime, 10)
   const [rowKey] = await Promise.all([
     verifyListRead(page, a, served),
     page.goto(`/#requests-explorer?${new URLSearchParams({ ...a, view: 'table' })}`),
   ])
   await expectTable(page, a, served)
+  const drawer = page.getByRole('dialog', { name: 'Request details' })
 
   const actions = page.getByRole('button', { name: `Actions: ${served.request_id}`, exact: true })
   await actions.press('Enter')
@@ -80,9 +81,9 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   const deepLink = page.url()
 
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
-  // Changing views resets the table, so its original opener can be gone.
-  await expect(page.getByRole('main').locator(':focus')).toHaveCount(1)
+  await expect(drawer).toHaveCount(0)
+  // A view switch keeps the list, so the opener survives and takes the focus back.
+  await expect(actions).toBeFocused()
   expect(hashParams(page).get('selected')).toBe(`request:${served.request_id}`)
   await expectTable(page, a, served)
   await page.getByRole('combobox', { name: 'Request view' }).selectOption('inspector')
@@ -91,7 +92,7 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
 
   await page.reload()
   await expectDetail(page, served)
-  const log = page.getByRole('dialog', { name: 'Request details' }).getByRole('navigation').getByRole('link', {
+  const log = drawer.getByRole('navigation').getByRole('link', {
     name: 'Open the decision log for this request', exact: true,
   })
   await log.click()
@@ -104,13 +105,33 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   const unknown = `#requests-explorer?${new URLSearchParams({ ...b, view: 'unknown', inspect: `request:${served.request_id}` })}`
   await page.evaluate(hash => { location.hash = hash }, unknown)
   await expectTable(page, b, tenantb)
-  await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
+  await expect(drawer).toHaveCount(0)
   expect(new URL(page.url()).hash).toBe(unknown)
   await page.goBack()
   await expectDetail(page, served)
   await page.goForward()
   await expectTable(page, b, tenantb)
-  await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
+  await expect(drawer).toHaveCount(0)
+
+  // A carried selection keeps this drawer mounted while the new results resolve.
+  await page.goBack()
+  await expectDetail(page, served)
+  await drawer.evaluate(node => { node.setAttribute('data-mounted', 'kept') })
+  const carried = hashParams(page)
+  carried.delete('query')
+  await page.evaluate(hash => { location.hash = hash }, `#requests-explorer?${carried}`)
+  await expect(drawer).toContainText('Loading record…')
+  await expectDetail(page, served)
+  expect(await drawer.getAttribute('data-mounted'), 'the drawer stayed mounted while the carried selection resolved').toBe('kept')
+  expect(hashParams(page).get('view')).toBe('inspector')
+  expect(hashParams(page).get('inspect')).toBe(`request:${served.request_id}`)
+  // Only results that exclude the row close it.
+  const excluded = hashParams(page)
+  excluded.set('query', 'status = 502')
+  await page.evaluate(hash => { location.hash = hash }, `#requests-explorer?${excluded}`)
+  await expect(drawer).toHaveCount(0)
+  await expect(page).not.toHaveURL(/[?&](view|inspect|selected|row_key)=/)
+  await expectTable(page, { ...a, query: 'status = 502' }, zero)
 })
 
 test('AC-REJECTED-FILTER blocks list and stats reads until the link filter is corrected', async ({ page }) => {

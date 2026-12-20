@@ -37,26 +37,23 @@ export function requestFiltersKey(scope: GlobalScopeState, query: ParsedRequestV
   return JSON.stringify([scopeKey(scope), query])
 }
 
-export function requestViewKey(filtersKey: string, view: ParsedRequestView['view']): string {
-  return JSON.stringify([filtersKey, view])
+// The list follows scope and filters only; a detail read also follows the view and its physical row.
+export function requestDetailKey(filtersKey: string, view: ParsedRequestView['view'],
+  selected: RequestSelection | undefined): string {
+  return JSON.stringify([filtersKey, view, selected?.id, selected?.rowKeys])
 }
 
-export function requestDetailKey(viewKey: string, selected: RequestSelection | undefined): string {
-  return JSON.stringify([viewKey, selected?.id, selected?.rowKeys])
-}
-
-export function readRequestViewKey(): string {
+export function readRequestListKey(): string {
   const { route, params } = splitViewHash(currentHash())
   if (route !== REQUEST_VIEW_ROUTE) return ''
-  const { query, view } = parseViewState(params)
-  return requestViewKey(requestFiltersKey(readGlobalScope(), query), view)
+  return requestFiltersKey(readGlobalScope(), parseViewState(params).query)
 }
 
 export function readRequestDetailKey(): string {
   const { route, params } = splitViewHash(currentHash())
   if (route !== REQUEST_VIEW_ROUTE) return ''
   const { view, query, selected } = parseViewState(params)
-  return requestDetailKey(requestViewKey(requestFiltersKey(readGlobalScope(), query), view), selected)
+  return requestDetailKey(requestFiltersKey(readGlobalScope(), query), view, selected)
 }
 
 export function createRequestViewFlight(key: string, readKey: () => string) {

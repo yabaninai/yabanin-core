@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey, requestDetailKey, requestFiltersKey, requestViewKey,
+import { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey, requestDetailKey, requestFiltersKey,
   setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
 import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
@@ -684,23 +684,25 @@ function useExplorerSelection(view: RequestViewState['view'], selected: RequestS
     if (missing) clearMissingRequestSelection(detailKey)
   }, [detailKey, missing])
   const selection = missing || next.status === 'pending' ? undefined : selected
-  const inspectId = view === 'inspector' && selection ? selection.id : ''
+  // The URL keeps the drawer open: a carried selection waits for results, and only a confirmed absence closes it.
+  const inspectId = view === 'inspector' && selected && !missing ? selected.id : ''
   return { rowId, selection, inspectId }
 }
 
-function useExplorerDetail(org: string, id: string, rowKeys: string[], selection: string) {
-  const flight = useRequestViewFlight(selection, readRequestDetailKey)
+// `row` is undefined while a carried selection waits for the list: the drawer stays open but reads no detail.
+function useExplorerDetail(org: string, id: string, row: RequestSelection | undefined, scope: string) {
+  const flight = useRequestViewFlight(scope, readRequestDetailKey)
   const [result, setResult] = useState<DrawerResult<RequestDetail> | null>(null)
-  if (result && (!id || result.selection !== selection)) setResult(null)
-  useLayoutEffect(() => flight.cancel, [flight, id, rowKeys])
+  if (result && (!id || !row || result.selection !== scope)) setResult(null)
+  useLayoutEffect(() => flight.cancel, [flight, id, row])
   useEffect(() => {
-    if (!id) return
+    if (!id || !row) return
     const read = flight.start()
     if (!read) return
-    if (!org) { setResult({ selection, detail: null, failure: 'failed' }); return }
-    void readDrawerDetail(read, org, id, rowKeys, selection, setResult)
-  }, [flight, id, org, rowKeys, selection])
-  return selectedDrawerDetail(selection, result)
+    if (!org) { setResult({ selection: scope, detail: null, failure: 'failed' }); return }
+    void readDrawerDetail(read, org, id, row.rowKeys, scope, setResult)
+  }, [flight, id, org, scope, row])
+  return selectedDrawerDetail(scope, result)
 }
 
 export function RequestExplorerPage() {
@@ -711,8 +713,7 @@ export function RequestExplorerPage() {
   const requestView = useRequestView()
   const { view, query: yqlCommitted } = requestView
   const filtersKey = requestFiltersKey(gs, yqlCommitted)
-  const listScopeKey = requestViewKey(filtersKey, view)
-  const inspectSelection = requestDetailKey(listScopeKey, requestView.selected)
+  const inspectSelection = requestDetailKey(filtersKey, view, requestView.selected)
   const filterBarRef = useRef<FilterBarHandle>(null)
   const yqlParse = useMemo(() => parseYQL(yqlCommitted ?? ''), [yqlCommitted])
 
@@ -730,7 +731,7 @@ export function RequestExplorerPage() {
   const {
     rows, total, totalPages, page, stats, statsFailed, loading, loaded, error: loadError, asOf, refreshStale,
     modelHints, labelKeys, selectedIds: selectedRequestIds, setSelectedIds: setSelectedRequestIds, load,
-  } = useRequestExplorerResults(gs, yqlCommitted, listScopeKey, filtersKey, PAGE_SIZE)
+  } = useRequestExplorerResults(gs, yqlCommitted, filtersKey, PAGE_SIZE)
   const { rowId: selectedRowId, selection: selected, inspectId } = useExplorerSelection(
     view, requestView.selected, filtersKey, inspectSelection, rows, asOf !== null,
   )
@@ -738,7 +739,7 @@ export function RequestExplorerPage() {
   const [autoRefreshMs, setAutoRefreshMs] = useAutoRefreshInterval()
   const tabHidden = useDocumentHidden()
   const { detail: visibleInspectDetail, loading: inspectorLoading, failure: inspectorFailure } =
-    useExplorerDetail(org, inspectId, inspectRowKeys, inspectSelection)
+    useExplorerDetail(org, inspectId, selected, inspectSelection)
   const inspectorInScope = useCallback(() => readRequestDetailKey() === inspectSelection, [inspectSelection])
   // Per-table column visibility + density (compact is the
   // default; seeded once for operators without stored prefs).
@@ -1000,7 +1001,7 @@ export function RequestExplorerPage() {
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 rounded-[length:var(--astra-radius-panel)] border border-[color:var(--astra-rule)] bg-[color:var(--astra-surface)] px-4 py-1.5">
         <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
           <RequestScopeControls scope={gs} />
-          <RequestViewChooser view={view} selected={selected} />
+          <RequestViewChooser view={view} selected={requestView.selected} />
           <label title={t('explorer.privacyOnMessage')} className="flex min-h-[44px] items-center gap-2 pb-2 text-sm text-[color:var(--astra-ink)]">
             <input type="checkbox" checked={privacy} onChange={e => setPrivacy(e.target.checked)} />
             {privacy ? t('explorer.privacyOn') : t('explorer.privacyOff')}

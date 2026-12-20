@@ -280,11 +280,11 @@ func cv02TreeSHA256(root string) (string, int, error) {
 const cv02BarrierHoldLimit = 45 * time.Second
 
 // cv02Barrier is the AC-RACE stand hook. While ARMED it parks every API
-// request scoped to the old tenant (orgPrefix) instead of answering, so a
-// genuinely in-flight old-tenant response reaches the browser only when the
-// stand releases it — in AC-RACE, after the real org switcher has already
-// moved the session to tenant B. The control endpoints under /_cv02/barrier
-// are stand test surface, NOT product API.
+// request scoped to the old tenant (orgPrefix) instead of answering, so the
+// old-tenant reads are still in flight when AC-RACE moves the session to
+// tenant B through the real org switcher — the page must abort them there.
+// The control endpoints under /_cv02/barrier are stand test surface, NOT
+// product API.
 type cv02Barrier struct {
 	mu        sync.Mutex
 	orgPrefix string

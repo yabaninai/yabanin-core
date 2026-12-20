@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchLabelKeys, fetchSavingsReport, isRequestListStats, listRequests, requestStats,
   type RequestListStats, type RequestRow } from '../api/client.ts'
-import { readRequestViewKey, useRequestViewFlight } from '../hooks/useRequestView.ts'
+import { readRequestListKey, useRequestViewFlight } from '../hooks/useRequestView.ts'
 import type { GlobalScopeState } from '../lib/globalScope.ts'
 import type { RequestFlight } from '../lib/requestFlight.ts'
 import { resolveRequestFilters } from './requestExplorerWindow.ts'
 
-function emptyResults(key: string, filtersKey: string, page: number) {
+function emptyResults(filtersKey: string, page: number) {
   return {
-    key, filtersKey, page, totalPages: 1, total: 0, rows: [] as RequestRow[],
+    filtersKey, page, totalPages: 1, total: 0, rows: [] as RequestRow[],
     asOf: null as number | null, stats: null as RequestListStats | null, statsFailed: false,
     loading: false, loaded: false, error: '', refreshStale: false,
     selectedIds: [] as string[], labelKeys: [] as string[], modelHints: [] as string[],
@@ -18,9 +18,9 @@ function emptyResults(key: string, filtersKey: string, page: number) {
 type Results = ReturnType<typeof emptyResults>
 type ListReply = PromiseSettledResult<Awaited<ReturnType<typeof listRequests>>>
 
-export function resultsForScope(key: string, filtersKey: string, previous?: Results): Results {
-  if (previous?.key === key) return previous
-  return emptyResults(key, filtersKey, previous?.filtersKey === filtersKey ? previous.page : 1)
+export function resultsForScope(filtersKey: string, previous?: Results): Results {
+  if (previous?.filtersKey === filtersKey) return previous
+  return emptyResults(filtersKey, 1)
 }
 
 function listUpdate(reply: ListReply, page: number, refresh: boolean): Partial<Results> {
@@ -43,7 +43,7 @@ function statsUpdate(reply: PromiseSettledResult<RequestListStats>): Partial<Res
 
 function loadStart(state: Results, page: number, refresh: boolean): Results {
   if (refresh) return { ...state, loading: true }
-  return { ...emptyResults(state.key, state.filtersKey, page), loading: true,
+  return { ...emptyResults(state.filtersKey, page), loading: true,
     selectedIds: state.selectedIds, labelKeys: state.labelKeys, modelHints: state.modelHints }
 }
 
@@ -62,15 +62,15 @@ export async function readRequestResults(read: RequestFlight, filters: ReturnTyp
 }
 
 export function useRequestExplorerResults(scope: GlobalScopeState, query: string | null,
-  key: string, filtersKey: string, pageSize: number) {
+  filtersKey: string, pageSize: number) {
   const orgId = scope.org.trim()
-  const flight = useRequestViewFlight(key, readRequestViewKey)
+  const flight = useRequestViewFlight(filtersKey, readRequestListKey)
   const scheduled = useRef<ReturnType<typeof setTimeout>>()
-  const [cache, setCache] = useState(() => resultsForScope(key, filtersKey))
+  const [cache, setCache] = useState(() => resultsForScope(filtersKey))
   // Reset during render so even the first render of a new scope has no old facts.
-  const results = resultsForScope(key, filtersKey, cache)
+  const results = resultsForScope(filtersKey, cache)
   if (results !== cache) setCache(results)
-  const patch = (update: Partial<Results>) => setCache(current => current.key === key ? { ...current, ...update } : current)
+  const patch = (update: Partial<Results>) => setCache(current => current.filtersKey === filtersKey ? { ...current, ...update } : current)
 
   const load = (page: number, mode: 'replace' | 'refresh' = 'replace') => {
     if (!orgId || query === null) return
@@ -88,10 +88,10 @@ export function useRequestExplorerResults(scope: GlobalScopeState, query: string
     const timer = setTimeout(() => { void load(results.page) }, 400)
     scheduled.current = timer
     return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- key is the committed read scope.
-  }, [key])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filtersKey is the committed read scope.
+  }, [filtersKey])
 
-  const hints = useRequestViewFlight(key, readRequestViewKey)
+  const hints = useRequestViewFlight(filtersKey, readRequestListKey)
   useEffect(() => {
     if (!orgId) return
     const timer = setTimeout(() => {

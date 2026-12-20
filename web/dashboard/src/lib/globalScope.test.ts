@@ -380,14 +380,12 @@ describe('request view hook URL binding', () => {
     ['organization', '#requests-explorer?org=B&period=30d&query=status+%3D+503'],
     ['window', '#requests-explorer?org=A&period=7d&query=status+%3D+503'],
     ['query', '#requests-explorer?org=A&period=30d&query=status+%3D+200'],
-    ['view', '#requests-explorer?org=A&period=30d&query=status+%3D+503&inspect=request:r1'],
   ]) {
     it(`aborts list, stats and label fetches on ${dimension} change and rejects their late replies`, async t => {
       const { location, events } = stubRequestLocation(t, '#requests-explorer?org=A&period=30d&query=status+%3D+503')
-      const { createRequestViewFlight, readRequestViewKey, applyRequestQuery } = await import('../hooks/useRequestView.ts')
+      const { createRequestViewFlight, readRequestListKey, applyRequestQuery } = await import('../hooks/useRequestView.ts')
       const { readRequestResults, resultsForScope } = await import('../pages/useRequestExplorerResults.ts')
-      const key = readRequestViewKey()
-      const flight = createRequestViewFlight(key, readRequestViewKey)
+      const flight = createRequestViewFlight(readRequestListKey(), readRequestListKey)
       t.after(flight.connect())
       const calls: Array<{ path: string; signal: AbortSignal; reply: (response: Response) => void }> = []
       t.mock.method(globalThis, 'fetch', (path: string, options: RequestInit) => new Promise<Response>(reply => {
@@ -395,7 +393,7 @@ describe('request view hook URL binding', () => {
       }))
       const read = flight.start()
       assert.ok(read)
-      let cache = { ...resultsForScope(key, 'old filters'), page: 3, selectedIds: ['17'], labelKeys: ['old-label'], modelHints: ['old-model'] }
+      let cache = { ...resultsForScope('old filters'), page: 3, selectedIds: ['17'], labelKeys: ['old-label'], modelHints: ['old-model'] }
       const filters = {
         orgId: 'A', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', query: 'status = 503',
       }
@@ -421,7 +419,7 @@ describe('request view hook URL binding', () => {
       else { location.hash = hash; events.dispatchEvent(new Event('hashchange')) }
       assert.ok(calls.every(call => call.signal.aborted))
       assert.equal(flight.start(), null, 'a retained callback cannot start an old-scope fetch')
-      cache = resultsForScope(readRequestViewKey(), dimension === 'view' ? 'old filters' : 'new filters', cache)
+      cache = resultsForScope(readRequestListKey(), cache)
       calls[0].reply(Response.json([{ key: 'late-label' }]))
       calls[1].reply(Response.json({ data: [{ request_id: 'late-row' }] }))
       calls[2].reply(Response.json({ error: 'late stats response' }, { status: 503 }))
@@ -430,13 +428,47 @@ describe('request view hook URL binding', () => {
       assert.deepEqual(cache.selectedIds, [])
       assert.deepEqual(cache.labelKeys, [])
       assert.deepEqual(cache.modelHints, [])
-      assert.equal(cache.page, dimension === 'view' ? 3 : 1)
+      assert.equal(cache.page, 1)
       assert.equal(cache.loaded, false)
       assert.equal(cache.statsFailed, false)
       assert.equal(cache.stats, null)
       assert.equal(cache.asOf, null)
     })
   }
+
+  it('a view switch applies to the same rows: nothing is aborted, reset or refetched', async t => {
+    const { location, events } = stubRequestLocation(t, '#requests-explorer?org=A&period=30d&query=status+%3D+503')
+    const { createRequestViewFlight, readRequestListKey, readRequestDetailKey } = await import('../hooks/useRequestView.ts')
+    const { readRequestResults, resultsForScope } = await import('../pages/useRequestExplorerResults.ts')
+    const key = readRequestListKey()
+    const flight = createRequestViewFlight(key, readRequestListKey)
+    t.after(flight.connect())
+    const calls: Array<{ path: string; signal: AbortSignal; reply: (response: Response) => void }> = []
+    t.mock.method(globalThis, 'fetch', (path: string, options: RequestInit) => new Promise<Response>(reply => {
+      calls.push({ path: new URL(path, location).pathname, signal: options.signal!, reply })
+    }))
+    let cache = { ...resultsForScope(key), page: 2 }
+    const filters = { orgId: 'A', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', query: 'status = 503' }
+    const patch = (update: Partial<typeof cache>) => { cache = { ...cache, ...update } }
+    const refresh = flight.start()
+    assert.ok(refresh)
+    const pending = readRequestResults(refresh, filters, 2, 25, true, patch)
+    const closedDetail = readRequestDetailKey()
+    location.hash = '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17'
+    events.dispatchEvent(new Event('hashchange'))
+    assert.notEqual(readRequestDetailKey(), closedDetail, 'the detail still follows the view')
+    assert.equal(readRequestListKey(), key, 'the list identity ignores the view')
+    assert.ok(calls.every(call => !call.signal.aborted), 'an in-flight list read survives the view switch')
+    assert.equal(resultsForScope(readRequestListKey(), cache), cache, 'the same rows stay applied')
+    calls[0].reply(Response.json([{ key: 'label' }]))
+    calls[1].reply(Response.json({ data: [{ request_id: 'refreshed-row' }] }))
+    calls[2].reply(Response.json({ total_requests: 7, success_rate: 1, average_latency_ms: 1, p95_latency_ms: 2,
+      total_tokens_in: 1, total_tokens_out: 1, total_cost_usd: 0 }))
+    await pending
+    assert.equal(cache.rows[0].request_id, 'refreshed-row', 'the read started before the switch still lands')
+    assert.equal(cache.page, 2)
+    assert.ok(flight.start(), 'the list flight stays in scope')
+  })
 
   it('aborts the selected detail on close and will not publish a late error after Back reopens it', async t => {
     const original = '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17'
