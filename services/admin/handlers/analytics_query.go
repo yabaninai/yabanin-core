@@ -21,11 +21,7 @@ func (h *AdminHandlers) apiAnalyticsQuery() http.HandlerFunc {
 		res, err := h.store.RunAnalyticsQuery(r.Context(), q)
 		if err != nil {
 			if errors.Is(err, adminstore.ErrAnalyticsTimeout) {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-					"error":   "analytics_timeout",
-					"code":    "analytics_timeout",
-					"message": "narrow the query",
-				})
+				writeAnalyticsTimeout(w)
 				return
 			}
 			h.respondError(w, r, err, http.StatusInternalServerError)
@@ -85,18 +81,37 @@ func (h *AdminHandlers) parseAnalytics(w http.ResponseWriter, r *http.Request) (
 	}
 	q, err := adminstore.ParseAnalyticsQuery(v, orgTZ, time.Now())
 	if err != nil {
-		if ae, ok := err.(*adminstore.AnalyticsQueryError); ok {
-			body := map[string]any{"error": ae.Error(), "code": ae.Code}
-			if ae.HasPos {
-				body["pos"] = ae.Pos
-			}
-			writeJSON(w, http.StatusBadRequest, body)
-			return nil, false
+		if !writeAnalyticsQueryError(w, err) {
+			h.respondError(w, r, err, http.StatusBadRequest)
 		}
-		h.respondError(w, r, err, http.StatusBadRequest)
 		return nil, false
 	}
 	return q, true
+}
+
+// writeAnalyticsQueryError answers a rejected analytics query with the
+// {error, code[, pos]} envelope. It reports false for any other error.
+func writeAnalyticsQueryError(w http.ResponseWriter, err error) bool {
+	var ae *adminstore.AnalyticsQueryError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	body := map[string]any{"error": ae.Error(), "code": ae.Code}
+	if ae.HasPos {
+		body["pos"] = ae.Pos
+	}
+	writeJSON(w, http.StatusBadRequest, body)
+	return true
+}
+
+// writeAnalyticsTimeout answers a cancelled analytics statement with the
+// retryable 503 shared by the analytics reads.
+func writeAnalyticsTimeout(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error":   "analytics_timeout",
+		"code":    "analytics_timeout",
+		"message": "narrow the query",
+	})
 }
 
 func csvName(org string) string {

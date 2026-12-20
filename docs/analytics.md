@@ -60,6 +60,25 @@ empty filter, additive metrics, and granularity `hour`, `day`, `week`, or
 `month` can use the rollup and then covers up to 400 days. The JSON field
 `source` is `rollup` in that case.
 
+## Latency distribution
+
+`GET /api/analytics/latency/distribution` needs `analytics.read`. It takes
+`org_id`, `from`, `to` (at most 93 days) and the YQL `filter` over request
+metadata (`text`, `tool`, `error` and `created` are rejected). The response
+is a histogram of `duration_ms` over retained non-shadow rows, aggregated in
+SQL; no request rows leave the server.
+
+| Field | Meaning |
+| --- | --- |
+| `buckets` | Fixed `[lower_ms, upper_ms)` intervals with edges 0, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000 and 60000 ms. The last bucket starts at 60000 ms and has `upper_ms: null`. |
+| `total_requests` | Every matching row, including rows without a duration. |
+| `p50_ms`, `p95_ms`, `p99_ms` | Estimated from the bucket counts. The rank is `quantile × known_duration_requests`; the first bucket whose cumulative count reaches the rank holds the estimate, placed linearly inside it (`percentile_method: linear_within_bucket`). The error is at most that bucket's width. `null` when no request has a known duration or the rank falls in the open bucket. |
+| `coverage.unknown_duration_requests` | Rows with a `duration_ms` of 0 or lower: budget and pre-dispatch refusals. They count in `total_requests` only. |
+| `coverage.sampled` | Always `false`: every matching retained row is aggregated. |
+| `coverage.late_rows` | Always `null`. `request_logs` records the event time, not an arrival time, so rows delivered late or still in the consumer backlog cannot be counted. A window that ends near the read may still gain rows. |
+
+Rows already removed by retention are not represented.
+
 ## Rollups and price coverage
 
 `loggerd` rewrites `analytics_rollup_hourly` and `label_rollup_hourly`
