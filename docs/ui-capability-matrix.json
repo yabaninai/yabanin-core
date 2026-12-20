@@ -5269,6 +5269,45 @@
    }],
    "removed": [],
    "corrected": []
+  },
+  {
+   "task_base": "990d6fdf032168adb59b55d4241601a9dd3895a5",
+   "calibration_base": "82122a777cef231f01db8b70631592d821842d47",
+   "scope": "latency distribution read: registration, grant, OpenAPI operation ID and the counts of the whole inventory at that source",
+   "compares": "method, path and operationId only",
+   "route_registrations_raw": 316,
+   "route_registrations_unique_method_path": 314,
+   "openapi_operations": 286,
+   "openapi_paths": 194,
+   "registered_not_in_openapi": 28,
+   "openapi_ops_without_registration": 0,
+   "capability_records": 318,
+   "states": {
+    "verified": 261,
+    "partial": 19,
+    "protocol_only": 36,
+    "unavailable": 2
+   },
+   "added": [
+    {
+     "capability_id": "cap-r11-get-api-analytics-latency-distribution",
+     "method": "GET",
+     "path": "/api/analytics/latency/distribution",
+     "handler": "h.apiLatencyDistribution()",
+     "handler_ref": "services/admin/handlers/router_analytics.go:36",
+     "grant_scope": "session+CSRF+org:analytics.read",
+     "ui_surface": "none (API-only)",
+     "state": "verified",
+     "evidence": {
+      "registration": "services/admin/handlers/router_analytics.go:36 (mountAnalytics)",
+      "openapi": "analyticsLatencyDistribution",
+      "availability": "always registered behind the same analytics.read gate as GET /api/analytics/query; the store capability is type-asserted, so a store without it answers 503"
+     },
+     "next_leaf": null
+     }
+    ],
+   "removed": [],
+   "corrected": []
   }
  ]
 }

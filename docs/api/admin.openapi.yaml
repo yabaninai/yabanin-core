@@ -695,6 +695,46 @@ paths:
       operationId: analyticsLatency
       x-permission: org:analytics.read
       responses: { "200": { description: Percentiles } }
+  /api/analytics/latency/distribution:
+    get:
+      summary: Fixed-boundary latency histogram with interpolated p50/p95/p99 and coverage
+      description: >-
+        Read-only SQL aggregate over the scoped org's retained non-shadow
+        request_logs rows with created_at in [from, to). No request rows are
+        exported. Buckets are half-open [lower_ms, upper_ms) intervals with
+        edges 0, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000 and
+        60000 ms; the last bucket starts at 60000 ms and has upper_ms null.
+        total_requests counts every matching row. Requests whose duration_ms
+        is 0 or lower (budget and pre-dispatch refusals) are counted in
+        coverage.unknown_duration_requests and in total_requests only.
+        p50_ms, p95_ms and p99_ms are estimated from the bucket counts:
+        rank = quantile * known_duration_requests, the first bucket whose
+        cumulative count reaches the rank holds the estimate, placed
+        linearly inside the bucket (percentile_method linear_within_bucket),
+        so the error is bounded by that bucket's width. A percentile is null
+        when no request has a known duration or when its rank falls in the
+        open bucket. coverage.sampled is always false: every matching
+        retained row is aggregated. coverage.late_rows is always null:
+        request_logs records the event time, not an arrival time, so rows
+        delivered after this read (consumer backlog, DLQ replay) cannot be
+        counted and a window that ends near the read may still gain rows.
+        Retention may already have removed older rows. filter is YQL over
+        request metadata only: request, model, model_requested, status,
+        cost, tokens, tokens_in, tokens_out, latency, ttft, retries,
+        attempts, task, agent, session, cache and label.<key>; text, tool,
+        error, created and order by are rejected. Unknown or repeated
+        parameters are 400.
+      operationId: analyticsLatencyDistribution
+      x-permission: org:analytics.read
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: "Canonical nonzero UUID of the organization" }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time }, description: "Window start, inclusive (RFC3339)" }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time }, description: "Window end, exclusive (RFC3339); at most 93 days after from" }
+        - { name: filter, in: query, required: false, schema: { type: string }, description: "Optional YQL filter over request metadata" }
+      responses:
+        "200": { description: "Distribution: query echo, buckets, total_requests, p50_ms, p95_ms, p99_ms, percentile_method and coverage" }
+        "400": { description: "invalid_org, invalid_range, range_too_large, invalid_parameter or invalid_filter, each with a code field" }
+        "503": { description: "analytics_timeout, or the store cannot serve the distribution" }
   /api/analytics/recent-errors:
     get:
       summary: Recent error log entries

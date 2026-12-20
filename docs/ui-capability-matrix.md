@@ -361,6 +361,21 @@ API client in `web/dashboard/src/api/guardPacks.ts` calls all eight. The router
 guards and org-scope list are in `services/admin/handlers/router.go` and
 `services/admin/handlers/authz.go`, respectively.
 
+## Latency distribution read at `990d6fdf`
+
+The rebind for `990d6fdf032168adb59b55d4241601a9dd3895a5` adds one record in
+`rebinds[4].added`; nothing was removed or corrected. Apply it after the
+earlier rebinds.
+
+| Method | Path | Effective guard | OpenAPI operation ID |
+|---|---|---|---|
+| GET | `/api/analytics/latency/distribution` | Admin session; `analytics.read` on the `org_id` query target | `analyticsLatencyDistribution` |
+
+The operation is documented in `admin.openapi.yaml` and has no dashboard
+client call. Counted over the records as they stand at that source, the
+inventory then holds 318: `verified` 261, `partial` 19, `protocol_only` 36,
+`unavailable` 2. The earlier rebind summaries are unchanged.
+
 ## Regeneration
 
 Re-run the extraction against the same base: registration literals from
