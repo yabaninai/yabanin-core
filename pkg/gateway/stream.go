@@ -394,25 +394,22 @@ func (r *streamRun) dialAttempt(ctx context.Context, mi resolver.ModelInfo) (sta
 	attemptNum := 0 // tracks retries within this model's chain hop
 	res := retry.Do(ctx, r.gw.retryPolicy, func(ctx context.Context) retry.Result {
 		attemptNum++
-		return r.openStreamPass(ctx, mi, client, reqBody, key)
+		// The pass observer must ride the context before the dial: the
+		// upstream reports dispatch, status and first byte through it.
+		ctx, p := observePass(ctx, mi)
+		resp, serr := client.Stream(ctx, reqBody, key) //nolint:bodyclose // body ownership transfers to the fallback chain, drained by the caller below
+		return r.openStreamPass(ctx, p, resp, serr)
 	})
 	return r.finishStreamHop(ctx, mi, use, url, hopWantsUsage, attemptNum, res)
 }
 
-func (r *streamRun) openStreamPass(ctx context.Context, mi resolver.ModelInfo, client *upstream.Client, body []byte, key string) retry.Result {
-	ctx, p := observePass(ctx, mi)
-	resp, err := client.Stream(ctx, body, key)
+// openStreamPass finishes a failed dial with its error or adopts the open
+// stream as the response serveStream drains and closes.
+func (r *streamRun) openStreamPass(ctx context.Context, p *observedPass, resp *http.Response, err error) retry.Result {
 	if err != nil {
 		p.finish(ctx, err)
 		return chatRetryError(err)
 	}
-	// serveStream owns and closes the winning body; close it here only if
-	// this pass is not adopted as the winner.
-	defer func() {
-		if r.streamResp != resp {
-			_ = resp.Body.Close()
-		}
-	}()
 	r.streamResp, r.winningPass = resp, p
 	return retry.Result{StatusCode: http.StatusOK}
 }

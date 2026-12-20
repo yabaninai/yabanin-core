@@ -753,11 +753,20 @@ func seedStreamPolicyDeniedFactsFailure(t *testing.T, seedStreamText string) {
 	seedStreamCheckPolicyDenial(t, seedStreamText, true)
 }
 
+const seedStreamDenyPhrase = "blocked-phrase"
+
+// seedStreamPolicyDenialGateway builds an enforcing gateway whose upstream
+// answer carries the denied phrase.
+func seedStreamPolicyDenialGateway(t *testing.T, seedStreamText string) (*rt03Upstream, *gateway) {
+	t.Helper()
+	seedStreamUp := seedStreamAnswer(t, seedStreamFrame(seedStreamText+" "+seedStreamDenyPhrase)+seedStreamDone)
+	seedStreamGW := withUpstream(streamPolicyGateway(t, PolicyModeEnforce, streamDenyPrefixYAML(seedStreamDenyPhrase)), seedStreamUp.srv.URL)
+	return seedStreamUp, seedStreamGW
+}
+
 func seedStreamCheckPolicyDenial(t *testing.T, seedStreamText string, seedStreamFactsFail bool) {
 	t.Helper()
-	const seedStreamTrigger = "blocked-phrase"
-	seedStreamUp := seedStreamAnswer(t, seedStreamFrame(seedStreamText+" "+seedStreamTrigger)+seedStreamDone)
-	seedStreamGW := withUpstream(streamPolicyGateway(t, PolicyModeEnforce, streamDenyPrefixYAML(seedStreamTrigger)), seedStreamUp.srv.URL)
+	seedStreamUp, seedStreamGW := seedStreamPolicyDenialGateway(t, seedStreamText)
 	seedStreamCtx, seedStreamStore := seedStreamAdmitted(t, seedStreamGW, t.Context())
 	if seedStreamFactsFail {
 		seedStreamStore.factsErr = errors.New("seed terminal store offline")
@@ -766,7 +775,7 @@ func seedStreamCheckPolicyDenial(t *testing.T, seedStreamText string, seedStream
 	seedStreamWire := newSyncRecorder()
 	seedStreamServe(seedStreamCtx, seedStreamGW, seedStreamWire, seedStreamInfo(seedStreamUp.srv.URL, "openai"), streamRequestBody, false)
 	require.Equal(t, 1, seedStreamStore.factsCalls)
-	require.NotContains(t, seedStreamWire.body(), seedStreamTrigger)
+	require.NotContains(t, seedStreamWire.body(), seedStreamDenyPhrase)
 	require.Contains(t, seedStreamWire.body(), "request blocked by organization policy")
 	if seedStreamFactsFail {
 		require.Empty(t, seedStreamEvents())
@@ -896,8 +905,9 @@ func seedStreamDrainIdle(t *testing.T, seedStreamText string) {
 	seedStreamGW.streamIdleTimeout = 75 * time.Millisecond
 	seedStreamCtx, seedStreamCancel := context.WithTimeout(t.Context(), time.Second)
 	defer seedStreamCancel()
+	seedStreamCtx, seedStreamStore := seedStreamAdmitted(t, seedStreamGW, seedStreamCtx)
 	seedStreamEvents := captureEvents(t)
-	seedStreamWire := seedStreamResponse(seedStreamWithGate(seedStreamCtx), seedStreamGW, seedStreamInfo(seedStreamUp.URL, "openai"), streamRequestBody)
+	seedStreamWire := seedStreamResponse(seedStreamCtx, seedStreamGW, seedStreamInfo(seedStreamUp.URL, "openai"), streamRequestBody)
 	require.NoError(t, seedStreamCtx.Err(), "the watchdog cancels the upstream, not the client context")
 	require.True(t, strings.HasPrefix(seedStreamWire.Body.String(), seedStreamPrefix))
 	seedStreamRequireError(t, seedStreamWire.Body.String(), "api_error", "upstream stream idle timeout")
@@ -905,6 +915,10 @@ func seedStreamDrainIdle(t *testing.T, seedStreamText string) {
 	require.Len(t, seedStreamPublished, 1)
 	require.Equal(t, "idle_timeout", seedStreamPublished[0].Termination)
 	require.Contains(t, seedStreamPublished[0].ProcessedResponse, seedStreamText)
+	seedStreamRows := attemptCaptureRecords(t, seedStreamStore)
+	require.Len(t, seedStreamRows, 1)
+	require.Equal(t, "idle_timeout", seedStreamRows[0].Termination)
+	require.Equal(t, "timeout", seedStreamRows[0].ErrorClass)
 }
 
 func seedStreamStallingUpstream(t *testing.T, seedStreamPrefix string) *httptest.Server {
@@ -940,9 +954,10 @@ func seedStreamDrainCanceled(t *testing.T, seedStreamText string) {
 	seedStreamGW := streamTestGateway(seedStreamUp.URL)
 	seedStreamCtx, seedStreamCancel := context.WithTimeout(t.Context(), time.Second)
 	defer seedStreamCancel()
+	seedStreamCtx, seedStreamStore := seedStreamAdmitted(t, seedStreamGW, seedStreamCtx)
 	seedStreamEvents := captureEvents(t)
 	seedStreamWire := seedStreamCancelResponse{httptest.NewRecorder(), len(seedStreamPrefix), seedStreamCancel}
-	seedStreamServe(seedStreamWithGate(seedStreamCtx), seedStreamGW, seedStreamWire, seedStreamInfo(seedStreamUp.URL, "openai"), streamRequestBody, false)
+	seedStreamServe(seedStreamCtx, seedStreamGW, seedStreamWire, seedStreamInfo(seedStreamUp.URL, "openai"), streamRequestBody, false)
 	require.ErrorIs(t, seedStreamCtx.Err(), context.Canceled)
 	require.True(t, strings.HasPrefix(seedStreamWire.Body.String(), seedStreamPrefix))
 	seedStreamRequireError(t, seedStreamWire.Body.String(), "api_error", "stream interrupted")
@@ -950,6 +965,10 @@ func seedStreamDrainCanceled(t *testing.T, seedStreamText string) {
 	require.Len(t, seedStreamPublished, 1)
 	require.Equal(t, "client_cancel", seedStreamPublished[0].Termination)
 	require.Contains(t, seedStreamPublished[0].ProcessedResponse, "client_cancel")
+	seedStreamRows := attemptCaptureRecords(t, seedStreamStore)
+	require.Len(t, seedStreamRows, 1)
+	require.Equal(t, "client_cancel", seedStreamRows[0].Termination)
+	require.Equal(t, "canceled", seedStreamRows[0].ErrorClass)
 }
 
 func seedStreamSuccessFactsFailure(t *testing.T, seedStreamText string) {

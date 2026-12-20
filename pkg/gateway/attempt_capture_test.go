@@ -11,6 +11,7 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/resolver"
+	"github.com/reireirei/yabanin/pkg/upstream"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +32,15 @@ func assertRetryFallbackCapture(t *testing.T, raw string) {
 		require.Equal(t, "executed", row.Outcome)
 		require.Equal(t, []string{"upstream_error", "upstream_error", "completed"}[i], row.Termination)
 	}
+}
+
+// attemptCaptureRecords decodes the attempt capture of one terminal fact.
+func attemptCaptureRecords(t *testing.T, store *fakeInvocationStore) []adminstore.AttemptRecord {
+	t.Helper()
+	require.Len(t, store.facts, 1)
+	var capture adminstore.AttemptCapture
+	require.NoError(t, json.Unmarshal([]byte(store.facts[0].Fields["attempt_capture_v1"]), &capture))
+	return capture.Records
 }
 
 func TestAttemptCaptureInvalidTargetStillServesJSON(t *testing.T) {
@@ -80,6 +90,13 @@ func TestAttemptCaptureOverflowDoesNotLimitDispatch(t *testing.T) {
 }
 
 func TestAttemptCaptureCanceledHedgeKeepsDispatchOrder(t *testing.T) {
+	assertCanceledHedgeKeepsDispatchOrder(t)
+}
+
+// assertCanceledHedgeKeepsDispatchOrder runs two competing observed stream
+// passes over real upstreams and cancels the first as the hedge loser.
+func assertCanceledHedgeKeepsDispatchOrder(t *testing.T) {
+	t.Helper()
 	canceled := make(chan struct{})
 	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
@@ -103,7 +120,13 @@ func TestAttemptCaptureCanceledHedgeKeepsDispatchOrder(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		res := r.openStreamPass(ctx, mi, client, []byte(`{"model":"test"}`), "")
+		ctx, p := observePass(ctx, mi)
+		resp, err := openTestStream(ctx, client)
+		res := r.openStreamPass(ctx, p, resp, err)
+		if r.streamResp != resp {
+			// A stream the run did not adopt has no other owner in this test.
+			_ = resp.Body.Close()
+		}
 		return res.StatusCode, res.Err
 	})
 	_, err := dispatch(loser, resolver.ModelInfo{ModelName: "a", UpstreamURL: a.URL})
@@ -131,4 +154,9 @@ func TestAttemptCaptureCanceledHedgeKeepsDispatchOrder(t *testing.T) {
 	require.Equal(t, "hedge_lost", c.Records[0].Termination)
 	require.Equal(t, "executed", c.Records[0].Outcome)
 	require.Equal(t, "completed", c.Records[1].Termination)
+}
+
+// openTestStream opens a real upstream stream; the caller owns the body.
+func openTestStream(ctx context.Context, client *upstream.Client) (*http.Response, error) {
+	return client.Stream(ctx, []byte(`{"model":"test"}`), "")
 }
