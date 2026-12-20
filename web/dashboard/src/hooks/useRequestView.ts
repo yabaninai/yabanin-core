@@ -75,7 +75,7 @@ export function createRequestViewFlight(key: string, readKey: () => string) {
 
 export function useRequestViewFlight(key: string, readKey: () => string) {
   const flight = useMemo(() => createRequestViewFlight(key, readKey), [key, readKey])
-  useLayoutEffect(flight.connect, [flight])
+  useLayoutEffect(() => flight.connect(), [flight])
   return flight
 }
 
