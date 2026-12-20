@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -53,6 +54,13 @@ func newServiceAccountingFixtureForBinding(t *testing.T, store invocationStore, 
 		ctx: withInvocationIdentity(t.Context(), parent), parent: parent, plan: plan, meter: m}
 	t.Cleanup(observeEvent(func(ev *eventpub.Event) { f.events = append(f.events, ev) }))
 	return f
+}
+
+// packServiceReceiptJSON is the hand-derived durable receipt of the accounting
+// fixture: its binding identity, four billable characters and pinned snapshot.
+func packServiceReceiptJSON(outcome, costStatus string) string {
+	return `{"outcome":"` + outcome + `","service_id":"sample-service","target":"sample-node","revision":"v1","unit":"per_character","quantity":4,` +
+		`"price_digest":"sha256:d706b22397d0406e4856c0ef823619d72a727ce2337f3084f6486fb73ff3cc13","price_as_of":"2026-12-19","cost_status":"` + costStatus + `"}`
 }
 
 func TestPackServiceStartRefusalNeverSends(t *testing.T) {
@@ -122,7 +130,8 @@ func TestPackServiceAdmissionDeadlineReleasesLateReservation(t *testing.T) {
 func TestPackServiceTransportKeepsAdmissionDeadline(t *testing.T) {
 	sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
 	b := sink.binding()
-	f := newServiceAccountingFixtureForBinding(t, &fakeInvocationStore{}, &b)
+	store := &fakeInvocationStore{}
+	f := newServiceAccountingFixtureForBinding(t, store, &b)
 	_, decl, sealed, _ := packServiceBudgetFixture(t, "é X7")
 	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
 	absolute := time.Now().Add(3 * time.Second)
@@ -132,10 +141,10 @@ func TestPackServiceTransportKeepsAdmissionDeadline(t *testing.T) {
 	require.NoError(t, err)
 	req, tr := packServiceTestPrepare(t, b), sink.transport(t, true)
 	seen := make(chan time.Time, 1)
-	validate := func(ctx context.Context, _ []byte) error {
+	validate := func(ctx context.Context, _ []byte) (packServiceMatch, error) {
 		d, _ := ctx.Deadline()
 		seen <- d
-		return nil
+		return packServiceMatchNone, nil
 	}
 	// A broader transport context must not override the deadline attached to the permit.
 	hop, out, err := f.gw.beginPackServiceHop(f.ctx, plan, func(_ context.Context, permit *packServiceDispatch) packServiceOutcome {
@@ -146,6 +155,8 @@ func TestPackServiceTransportKeepsAdmissionDeadline(t *testing.T) {
 	require.EqualValues(t, 1, sink.count.Load())
 	require.True(t, receivePackServiceTest(t, seen).Equal(absolute))
 	require.NoError(t, hop.finishPackServiceHop(f.ctx))
+	require.Len(t, store.facts, 1)
+	require.Equal(t, packServiceReceiptJSON("checked/no-match", "priced"), store.facts[0].Fields["pack_service"])
 }
 
 func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
@@ -161,7 +172,8 @@ func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
 			sink := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
 			b := sink.binding()
 			b.RequestByteCap = 64
-			f := newServiceAccountingFixtureForBinding(t, &fakeInvocationStore{}, &b)
+			store := &fakeInvocationStore{}
+			f := newServiceAccountingFixtureForBinding(t, store, &b)
 			req := packServiceTestPrepare(t, b)
 			change.edit(req)
 			tr := sink.transport(t, true)
@@ -172,6 +184,8 @@ func TestPackServiceDispatchRejectsMismatchedBindingOrBody(t *testing.T) {
 			require.Zero(t, sink.count.Load())
 			requirePackServiceFailure(t, out, packServiceRefused, errPackServiceReservation)
 			require.NoError(t, hop.finishPackServiceHop(f.ctx))
+			require.Len(t, store.facts, 1)
+			require.Equal(t, packServiceReceiptJSON("blocked", "unknown_price"), store.facts[0].Fields["pack_service"])
 		})
 	}
 }
@@ -196,6 +210,7 @@ func TestPackServiceConcurrentDispatchConsumesOnePermit(t *testing.T) {
 	require.NoError(t, hop.finishPackServiceHop(f.ctx))
 	require.Len(t, store.admitted, 1)
 	require.Len(t, store.facts, 1)
+	require.Equal(t, packServiceReceiptJSON("checked/no-match", "priced"), store.facts[0].Fields["pack_service"])
 	require.Len(t, f.meter.spend, 1)
 }
 
@@ -233,12 +248,13 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 	b.OrgID, b.ReplyByteCap = "aaa01111-1111-4111-8111-111111111111", len(match)
 	f := newServiceAccountingFixtureForBinding(t, store, &b)
 	req, transport := packServiceTestPrepare(t, b), sink.transport(t, true)
-	validateMatch := func(_ context.Context, reply []byte) error {
+	validateMatch := func(_ context.Context, reply []byte) (packServiceMatch, error) {
 		if !bytes.Equal(reply, []byte(match)) {
-			return errPackServiceValidation
+			return 0, errPackServiceValidation
 		}
-		return nil
+		return packServiceMatchFound, nil
 	}
+	// The validator alone proves the match; the real transport carries it to the committed receipt.
 	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
 		require.Len(t, store.admitted, 1)
 		require.Equal(t, "chat", store.admitted[0].Kind)
@@ -246,6 +262,7 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 		return sendPackServiceRequest(ctx, transport, req, permit, packServiceTestCredential, validateMatch)
 	})
 	require.NoError(t, err)
+	require.Equal(t, packServiceMatchFound, out.match)
 	require.Equal(t, match, string(out.reply))
 	require.EqualValues(t, 1, sink.count.Load())
 	require.NoError(t, hop.finishPackServiceHop(f.ctx))
@@ -265,6 +282,10 @@ func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 10_000, 10_000}}, f.meter.spend)
 	require.Len(t, f.events, 2)
 	require.Equal(t, facts.InvocationID, f.events[0].InvocationID)
+	published, err := json.Marshal(f.events[0].PackService)
+	require.NoError(t, err)
+	require.Equal(t, packServiceReceiptJSON("checked/match", "priced"), facts.Fields["pack_service"])
+	require.Equal(t, facts.Fields["pack_service"], string(published), "the published event carries the receipt the facts row stored")
 	require.Equal(t, "request.invalid", f.events[1].EventType)
 	require.Zero(t, f.events[1].EstimatedCostUSD)
 	require.False(t, f.parent.Admitted())
@@ -300,7 +321,7 @@ func TestPackServiceLostTerminalAckNeverResends(t *testing.T) {
 	sends := 0
 	send := func(context.Context, *packServiceDispatch) packServiceOutcome {
 		sends++
-		return packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`)}
+		return packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`), match: packServiceMatchNone}
 	}
 	hop, _, err := f.gw.beginPackServiceHop(f.ctx, f.plan, send)
 	require.NoError(t, err)
@@ -312,8 +333,42 @@ func TestPackServiceLostTerminalAckNeverResends(t *testing.T) {
 	require.Equal(t, 1, sends)
 	require.Equal(t, terminalFactsAttempts, store.factsCalls)
 	require.Len(t, store.facts, 1)
+	require.Equal(t, packServiceReceiptJSON("checked/no-match", "priced"), store.facts[0].Fields["pack_service"])
 	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 10_000, 10_000}}, f.meter.spend)
 	require.Empty(t, f.events)
+}
+
+// A validator that proves nothing leaves the send succeeded without a provable outcome.
+func TestPackServiceUnprovenCheckWithholdsTerminal(t *testing.T) {
+	store := &fakeInvocationStore{}
+	sink := newPackServiceFixture(t, packServiceTestReply(`{"revision":"v1","findings":[]}`))
+	b := sink.binding()
+	b.ReplyByteCap = len(`{"revision":"v1","findings":[]}`)
+	f := newServiceAccountingFixtureForBinding(t, store, &b)
+	proveNothing := func(context.Context, []byte) (packServiceMatch, error) { return 0, nil }
+	hop, out, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(ctx context.Context, permit *packServiceDispatch) packServiceOutcome {
+		return sendPackServiceRequest(ctx, sink.transport(t, true), packServiceTestPrepare(t, b), permit, packServiceTestCredential, proveNothing)
+	})
+	require.NoError(t, err)
+	require.Equal(t, packServiceSucceeded, out.state)
+	require.Zero(t, out.match)
+	require.Error(t, hop.finishPackServiceHop(f.ctx))
+	require.Empty(t, store.facts, "an unproven check outcome never commits facts")
+	require.Empty(t, f.events)
+}
+
+func TestPackServiceFailedAttemptReceiptIsDegraded(t *testing.T) {
+	store := &fakeInvocationStore{}
+	f := newServiceAccountingFixture(t, store)
+	hop, _, err := f.gw.beginPackServiceHop(f.ctx, f.plan, func(context.Context, *packServiceDispatch) packServiceOutcome {
+		return packServiceOutcome{state: packServiceAttemptFailed, err: errPackServiceStatus, match: packServiceMatchFound}
+	})
+	require.NoError(t, err)
+	require.NoError(t, hop.finishPackServiceHop(f.ctx))
+	require.Len(t, store.facts, 1)
+	fields := store.facts[0].Fields
+	require.Equal(t, "502", fields["status_code"])
+	require.Equal(t, packServiceReceiptJSON("degraded", "unknown_price"), fields["pack_service"])
 }
 
 func TestPackServiceTimeoutWithoutUsageRemainsUnknown(t *testing.T) {
@@ -336,5 +391,6 @@ func TestPackServiceTimeoutWithoutUsageRemainsUnknown(t *testing.T) {
 	require.Equal(t, "none", fields["usage_source"])
 	require.Equal(t, "504", fields["status_code"])
 	require.Equal(t, "0", fields["estimated_cost_usd"])
+	require.Equal(t, packServiceReceiptJSON("degraded", "unknown_price"), fields["pack_service"])
 	require.Equal(t, []packServiceSpend{{f.plan.dispatch.reservation, 0, 0}}, f.meter.spend)
 }

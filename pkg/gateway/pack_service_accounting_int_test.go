@@ -28,9 +28,10 @@ func TestPackServiceHopPostgresAccounting(t *testing.T) {
 		name                    string
 		out                     packServiceOutcome
 		event, costStatus, cost string
+		outcome                 string
 	}{
-		{"validated", packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`)}, "request.completed", "priced", "0.01"},
-		{"timeout", packServiceOutcome{state: packServiceAttemptFailed, err: context.DeadlineExceeded}, "request.failed", "unknown_price", "0"},
+		{"validated", packServiceOutcome{state: packServiceSucceeded, reply: []byte(`{"revision":"v1","findings":[]}`), match: packServiceMatchNone}, "request.completed", "priced", "0.01", "checked/no-match"},
+		{"timeout", packServiceOutcome{state: packServiceAttemptFailed, err: context.DeadlineExceeded}, "request.failed", "unknown_price", "0", "degraded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := newInvocationIdentity(org, uuid.NewString(), "", "", "", "parent-model")
@@ -53,7 +54,8 @@ func TestPackServiceHopPostgresAccounting(t *testing.T) {
 				JOIN request_terminal_facts f USING (invocation_id, org_id, kind, client_request_id)
 				WHERE a.org_id=$1 AND a.client_request_id=$2 AND f.event->>'endpoint'='pack_service'
 				AND f.event->>'event_type'=$3 AND f.event->>'cost_status'=$4 AND f.event->>'estimated_cost_usd'=$5
-				AND (f.event->>'reservations')::jsonb->0->>'bound_micro_usd'='10000'`, org, parent.clientRequestID, tc.event, tc.costStatus, tc.cost).Scan(&count))
+				AND (f.event->>'pack_service')::jsonb->>'outcome'=$6 AND (f.event->>'pack_service')::jsonb->>'cost_status'=$4
+				AND (f.event->>'reservations')::jsonb->0->>'bound_micro_usd'='10000'`, org, parent.clientRequestID, tc.event, tc.costStatus, tc.cost, tc.outcome).Scan(&count))
 			require.Equal(t, 1, count)
 		})
 	}

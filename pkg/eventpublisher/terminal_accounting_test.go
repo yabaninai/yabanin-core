@@ -39,7 +39,7 @@ func TestTerminalAccountingFields(t *testing.T) {
 		"termination": "completed", "session_id": "", "api_key_id": "41", "session_key_id": "52", "user_id": "user-a", "team_id": "team-a",
 		"agent_id": "", "task_id": "", "endpoint": "", "cache_hit_type": "", "cache_read_tokens": "0", "cache_creation_tokens": "0", "ab_group": "",
 		"tier_used": "", "counterfactual_cost_usd": "0", "reservations": tuples, "first_token_ms": "0", "attempt_count": "0", "retry_count": "0",
-		"used_org_key": "", "prompt_hash": "cb0ef9d7c29a4577ff3c6cf3394616f16f8fcf2241fdcb4b7d88fe12d6a7fa71",
+		"used_org_key": "", "prompt_hash": "cb0ef9d7c29a4577ff3c6cf3394616f16f8fcf2241fdcb4b7d88fe12d6a7fa71", "pack_service": "",
 	}, fields)
 	body, err := json.Marshal(fields)
 	require.NoError(t, err)

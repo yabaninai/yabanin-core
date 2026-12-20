@@ -20,9 +20,13 @@ func (event *Event) UnmarshalJSON(data []byte) error {
 	type wire Event
 	decoded := struct {
 		*wire
-		ID json.RawMessage `json:"invocation_id"`
+		ID      json.RawMessage `json:"invocation_id"`
+		Receipt json.RawMessage `json:"pack_service"`
 	}{wire: (*wire)(event)}
 	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if err := event.decodePackService(decoded.Receipt); err != nil {
 		return err
 	}
 	if decoded.ID == nil {
@@ -33,6 +37,20 @@ func (event *Event) UnmarshalJSON(data []byte) error {
 		return errors.New("invalid terminal invocation ID")
 	}
 	event.InvocationID = id
+	return nil
+}
+
+// decodePackService keeps an absent receipt absent and rejects any present member.
+func (event *Event) decodePackService(raw json.RawMessage) error {
+	event.PackService = nil
+	if raw == nil {
+		return nil
+	}
+	receipt, err := ParsePackServiceReceipt(string(raw))
+	if err != nil {
+		return err
+	}
+	event.PackService = &receipt
 	return nil
 }
 
@@ -104,18 +122,38 @@ func (event *Event) TerminalAccountingFields() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	receipt, err := event.terminalPackService()
+	if err != nil {
+		return nil, err
+	}
 	if !event.validTerminalQuantities() {
 		return nil, errors.New("negative terminal accounting quantity")
 	}
-	return event.terminalFields(reservations), nil
+	return event.terminalFields(reservations, receipt), nil
 }
 
-func (event *Event) terminalFields(reservations string) map[string]string {
+// terminalPackService renders the receipt in its canonical form. Every pack
+// service hop carries one, and no other endpoint may claim it.
+func (event *Event) terminalPackService() (string, error) {
+	if event.PackService == nil {
+		if event.Endpoint == "pack_service" {
+			return "", errors.New("pack service terminal event lacks a receipt")
+		}
+		return "", nil
+	}
+	if !event.PackService.valid() || !event.PackService.matchesTerminal(event) {
+		return "", ErrInvalidPackServiceReceipt
+	}
+	return event.PackService.encoded()
+}
+
+func (event *Event) terminalFields(reservations, receipt string) map[string]string {
 	fields := event.accountingFields(event.TS)
 	if event.AttemptCapture != nil {
 		fields[attemptmeta.Field] = event.AttemptCapture.Encode()
 	}
 	fields["reservations"] = reservations
+	fields["pack_service"] = receipt
 	fields["invocation_id"] = event.InvocationID
 	fields["api_key_id"] = event.APIKeyID
 	fields["session_key_id"] = event.SessionKeyID

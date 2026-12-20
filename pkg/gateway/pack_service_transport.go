@@ -43,6 +43,8 @@ type packServiceOutcome struct {
 	state packServiceState
 	reply []byte
 	err   error
+	// match is what validate proved about the reply (packServiceMatch).
+	match packServiceMatch
 }
 
 type packServiceAttempt struct{ mayHaveSent atomic.Bool }
@@ -112,9 +114,10 @@ func (tr *packServiceTransport) release(key packServiceBindingKey) {
 	}
 }
 
-// The caller binds credential to CredentialRef. Validation may read, but not retain or mutate, the reply.
+// The caller binds credential to CredentialRef. Validation may read, but not
+// retain or mutate, the reply; what it proves about the reply is the outcome's match.
 // Hooks must finish even after cancellation; the slot remains held until they return.
-func sendPackServiceRequest(parent context.Context, tr *packServiceTransport, p *preparedPackServiceRequest, permit *packServiceDispatch, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
+func sendPackServiceRequest(parent context.Context, tr *packServiceTransport, p *preparedPackServiceRequest, permit *packServiceDispatch, credential func() (string, error), validate func(context.Context, []byte) (packServiceMatch, error)) packServiceOutcome {
 	if tr == nil || p == nil {
 		return packServiceOutcome{err: errPackServiceBinding}
 	}
@@ -185,7 +188,7 @@ func (p *preparedPackServiceRequest) request(ctx context.Context, credential fun
 	return req, nil
 }
 
-func (tr *packServiceTransport) execute(ctx context.Context, p *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) error, attempt *packServiceAttempt) packServiceOutcome {
+func (tr *packServiceTransport) execute(ctx context.Context, p *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) (packServiceMatch, error), attempt *packServiceAttempt) packServiceOutcome {
 	req, err := p.request(ctx, credential)
 	if err != nil {
 		return attempt.failure(err)
@@ -197,10 +200,11 @@ func (tr *packServiceTransport) execute(ctx context.Context, p *preparedPackServ
 	if err := ctx.Err(); err != nil {
 		return attempt.failure(err)
 	}
-	if err := validate(ctx, reply); err != nil {
+	match, err := validate(ctx, reply)
+	if err != nil {
 		return attempt.failure(errPackServiceValidation)
 	}
-	return packServiceOutcome{state: packServiceSucceeded, reply: reply}
+	return packServiceOutcome{state: packServiceSucceeded, reply: reply, match: match}
 }
 
 func (tr *packServiceTransport) roundTrip(req *http.Request, capBytes int64, attempt *packServiceAttempt) ([]byte, error) {

@@ -115,6 +115,7 @@ func TestTerminalFactsFields_AllowlistPinned(t *testing.T) {
 		"cache_hit_type", "cache_read_tokens", "cache_creation_tokens",
 		"ab_group", "tier_used", "counterfactual_cost_usd", "prompt_hash",
 		"reservations", "first_token_ms", "attempt_count", "retry_count",
+		"pack_service",
 	}, terminalFactsFields)
 }
 
