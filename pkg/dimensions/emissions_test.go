@@ -348,7 +348,10 @@ func manyFactors(n int) string {
 // SHA-256 of exactly those bytes, as an operator pinning a replacement would.
 func writePack(t *testing.T, dir, doc string) string {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ShippedEmissionPackID+".json"), []byte(doc), 0o600))
+	packRoot, packErr := os.OpenRoot(dir)
+	require.NoError(t, packErr)
+	defer func() { _ = packRoot.Close() }()
+	require.NoError(t, packRoot.WriteFile(ShippedEmissionPackID+".json", []byte(doc), 0o600))
 	sum := sha256.Sum256([]byte(doc))
 	return hex.EncodeToString(sum[:])
 }
