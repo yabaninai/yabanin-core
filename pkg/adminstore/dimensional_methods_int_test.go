@@ -29,6 +29,16 @@ const (
 	methodOtherBytesDigest   = "c9cfb9e941f295d750426d1b89a97d66b3449981f4aa59f0fa2c7ded4e8f65ed"
 )
 
+// methodStandPairBinding is the stored spelling of feeBinding(): one input
+// whose two references stand in identity order. methodStandPairID is v1
+// applied to it — the SHA-256 of the digest, a colon and that binding —
+// for the stand's identities; the unit suite's methodPairID prices the
+// frozen pair comp-r and comp-s.
+const (
+	methodStandPairBinding = `[{"input":"fee","refs":[{"event_id":"evt-frozen-1","component_id":"comp-usd-fee"},{"event_id":"evt-method-2","component_id":"comp-method-2"}]}]`
+	methodStandPairID      = "calc:3c2e932b639921eef28217f84f789fd1d4449b2d26e151d949b0eb6a3f0a3747"
+)
+
 // methodDocumentUSD doubles a USD fee and yields USD: its result carries the
 // meter and the unit of its own input, so only its result marks tell it
 // from a delivered observation.
@@ -103,13 +113,10 @@ func TestDimensionalMethods_RegistrationIsImmutableAndOrgScoped_Integration(t *t
 		"the admitted bytes are stored as they were, got %s", document)
 	require.Equal(t, methodV1Digest, digest, "the column derives the same digest")
 
-	for _, stmt := range []string{
-		`UPDATE dimensional_methods SET document = $2 WHERE org_id = $1`,
-		`DELETE FROM dimensional_methods WHERE org_id = $1`,
-	} {
-		_, err = w.pool.Exec(ctx, stmt, w.org, []byte(methodDocumentV2))
-		require.ErrorContains(t, err, "immutable", stmt)
-	}
+	_, err = w.pool.Exec(ctx, `UPDATE dimensional_methods SET document = $2 WHERE org_id = $1`, w.org, []byte(methodDocumentV2))
+	require.ErrorContains(t, err, "immutable", "a stored version is never updated")
+	_, err = w.pool.Exec(ctx, `DELETE FROM dimensional_methods WHERE org_id = $1`, w.org)
+	require.ErrorContains(t, err, "immutable", "a stored version is never deleted while its organization exists")
 
 	pin, err = w.store.RegisterDimensionalMethod(ctx, w.other, []byte(methodDocumentV1))
 	require.NoError(t, err)
@@ -132,9 +139,11 @@ func TestDimensionalMethods_OrganizationDeletionRetiresItsMethods_Integration(t 
 
 // TestDimensionalMethods_ScopeIsPinnedByTheOrganization_Integration: this
 // login bypasses RLS, so the explicit predicates are the scope. Two
-// organizations hold the same observation identities under the same tenant
-// and the same (method, version) with other bytes; each application reads
-// only its own document and its own observations.
+// organizations hold the same observation identity under the same tenant
+// and the same (method, version) with other bytes, and the first
+// organization also holds the stand's second observation; each application
+// reads only its own document and its own observations and appends exactly
+// one result.
 func TestDimensionalMethods_ScopeIsPinnedByTheOrganization_Integration(t *testing.T) {
 	skipWithoutMethodDatabase(t)
 	ctx := context.Background()
@@ -158,7 +167,7 @@ func TestDimensionalMethods_ScopeIsPinnedByTheOrganization_Integration(t *testin
 	there, err := w.store.ApplyDimensionalMethod(ctx, w.other, w.tenant, theirPin, binding, "")
 	require.NoError(t, err)
 	require.Equal(t, "1.6", there.Quantity.String(), "0.4 USD * 4: the other organization's")
-	require.EqualValues(t, 2, dimensionalCount(t, ctx, w.pool, w.org, w.tenant), "one observation and one result here")
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, w.pool, w.org, w.tenant), "the stand's two observations and one result here")
 	require.EqualValues(t, 2, dimensionalCount(t, ctx, w.pool, w.other, w.tenant), "one observation and one result there")
 }
 
@@ -171,17 +180,17 @@ func TestDimensionalMethods_AppendReplayAndCorrection_Integration(t *testing.T) 
 	require.NoError(t, err)
 	// (0.02 + 0.03) USD * 3 = 0.15 credits; provisional observations keep the result provisional.
 	require.Equal(t, "0.15", result.Quantity.String())
-	require.Equal(t, methodPairID, result.ComponentID)
+	require.Equal(t, methodStandPairID, result.ComponentID)
 	require.Equal(t, dimensions.LifecycleProvisional, result.Lifecycle)
 
 	var quantity, digest, version string
-	var inputs int
-	require.NoError(t, w.pool.QueryRow(ctx, `SELECT quantity_text, formula, factor_version, jsonb_array_length(method_inputs) FROM dimensional_components WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`,
-		w.org, w.tenant, result.ComponentID).Scan(&quantity, &digest, &version, &inputs))
+	var bound bool
+	require.NoError(t, w.pool.QueryRow(ctx, `SELECT quantity_text, formula, factor_version, method_inputs = $4::jsonb FROM dimensional_components WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`,
+		w.org, w.tenant, result.ComponentID, methodStandPairBinding).Scan(&quantity, &digest, &version, &bound))
 	require.Equal(t, "0.15", quantity)
 	require.Equal(t, methodV1Digest, digest)
 	require.Equal(t, "1", version)
-	require.Equal(t, 2, inputs)
+	require.True(t, bound, "the result carries the input and both observations it was computed from")
 
 	replayed, err := w.store.ApplyDimensionalMethod(ctx, w.org, w.tenant, methodV1Pin, w.feeBinding(), "")
 	require.NoError(t, err)
@@ -248,10 +257,10 @@ func TestDimensionalMethods_ApplyRunsUnderTheApplicationRole_Integration(t *test
 	result, err := app.ApplyDimensionalMethod(ctx, w.org, w.tenant, methodV1Pin, w.feeBinding(), "")
 	require.NoError(t, err)
 	require.Equal(t, "0.15", result.Quantity.String())
-	var inputs int
-	require.NoError(t, w.pool.QueryRow(ctx, `SELECT jsonb_array_length(method_inputs) FROM dimensional_components WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`,
-		w.org, w.tenant, result.ComponentID).Scan(&inputs))
-	require.Equal(t, 2, inputs, "the bind landed under row security")
+	var bound bool
+	require.NoError(t, w.pool.QueryRow(ctx, `SELECT method_inputs = $4::jsonb FROM dimensional_components WHERE org_id = $1 AND tenant_id = $2 AND component_id = $3`,
+		w.org, w.tenant, result.ComponentID, methodStandPairBinding).Scan(&bound))
+	require.True(t, bound, "the bind landed under row security")
 	replayed, err := app.ApplyDimensionalMethod(ctx, w.org, w.tenant, methodV1Pin, w.feeBinding(), "")
 	require.NoError(t, err)
 	require.Equal(t, result, replayed, "the application role replays too")
@@ -293,7 +302,7 @@ func TestDimensionalMethods_ResultNeverFeedsAMethod_Integration(t *testing.T) {
 	_, err = w.store.ApplyDimensionalMethod(ctx, w.org, w.tenant, pin,
 		[]MethodBinding{{Input: "fee", Refs: []ObservationRef{{EventID: result.EventID, ComponentID: result.ComponentID}}}}, "")
 	require.ErrorContains(t, err, "load observation", "the result is refused as an observation, not as a foreign unit")
-	require.EqualValues(t, 2, dimensionalCount(t, ctx, w.pool, w.org, w.tenant), "a refused application stores nothing")
+	require.EqualValues(t, 3, dimensionalCount(t, ctx, w.pool, w.org, w.tenant), "the stand's two observations and one result: a refused application stores nothing")
 
 	again, err := w.store.ApplyDimensionalMethod(ctx, w.org, w.tenant, pin, delivered, "")
 	require.NoError(t, err)

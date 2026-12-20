@@ -22,7 +22,7 @@ var emissionEventTime = time.Date(2025, time.June, 15, 12, 0, 0, 0, time.UTC)
 
 func shippedEmissionsDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs("../../../packs/emissions")
+	dir, err := filepath.Abs("../../packs/emissions")
 	require.NoError(t, err)
 	return dir
 }
