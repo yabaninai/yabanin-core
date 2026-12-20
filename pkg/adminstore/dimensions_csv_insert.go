@@ -47,6 +47,9 @@ func insertCSVDimensionalComponent(ctx context.Context, tx auditTx, orgID string
 	if err := component.Validate(); err != nil {
 		return fmt.Errorf("invalid dimensional CSV component: %w", err)
 	}
+	if err := refuseMethodProvenance(component); err != nil {
+		return fmt.Errorf("invalid dimensional CSV component: %w", err)
+	}
 	if err := dimensions.ValidateIdentifier("csv_external_id", externalID); err != nil {
 		return fmt.Errorf("invalid dimensional CSV external id: %w", err)
 	}

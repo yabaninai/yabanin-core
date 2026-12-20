@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0040** (`guard_pack_revision`). A successful
-  migration to this release records `version = 40` and `dirty = false`.
-- Next available migration number: **0041**.
-- The shipped set contains **39 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0040`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0041** (`dimensional_methods`). A successful
+  migration to this release records `version = 41` and `dirty = false`.
+- Next available migration number: **0042**.
+- The shipped set contains **40 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0041`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -59,6 +59,7 @@ The later additions include:
 | `0038` | CSV observation identity (expand): nullable `csv_external_id` on `dimensional_components`, CSV-only bounded identity fields, and a partial unique index over `(org_id, tenant_id, meter, source_kind, source_ref, csv_external_id)`; legacy/JSON rows remain NULL |
 | `0039` | Verified chat routes (expand). Existing organization models start unverified. Disabling or changing a route clears its proof. |
 | `0040` | Guard pack revision and exact manifest hashes. Legacy rows start unpinned at revision zero. Switch to the built-in chain before downgrade. |
+| `0041` | Calculation methods as data (expand): org-scoped `dimensional_methods` keyed by `(org_id, method_id, version)` storing each admitted document as exact bytes with a generated SHA-256 digest; FORCE RLS like `dimensional_components`, and a trigger refuses `UPDATE` and `DELETE` of a method row except through its organization's delete cascade. Adds nullable `method_inputs` jsonb on `dimensional_components` — the observation set a method result was computed from, NULL on every other row; no backfill. Old readers retain their explicit columns. Downgrade preserves component quantities but loses documents and input bindings: stop method writers and back up both tables before rollback. |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL
@@ -73,6 +74,23 @@ roles with BYPASSRLS. Use a restricted role and explicit organization predicates
 Dropping this table on rollback permanently loses its registry rows; retire any
 readers and writers and preserve a restorable backup before rollback. Existing
 dimensional component rows are not dropped by `0037` down.
+
+`0041` is storage only: it exposes no registration or application route. The
+document grammar and its admission rules live in `pkg/dimensions`; SQL
+constrains the version and the document size, nothing else, so writers must
+admit a document through `ParseMethod` before storing it. A result's
+`method_inputs` is written once, in the transaction that stores the result.
+Only applying a method writes a row with the `dimensional_method` source kind
+or a `calc:` identity, and the store refuses a delivery that claims either.
+The immutability trigger covers ordinary writers' `UPDATE` and `DELETE`
+only: `TRUNCATE`, and a role that can alter triggers, are not constrained by
+it.
+
+A downgrade keeps every component row, result rows included, which come back
+from a re-upgrade with `method_inputs` NULL. Their `dimensional_method`
+source kind still keeps them out of every method's observations, and
+applying a method again to observations whose earlier result survived is
+refused: the surviving row lost the binding a replay would have to verify.
 
 ## Before applying migrations
 
