@@ -5,7 +5,8 @@ import (
 	"testing"
 )
 
-// sbGapDispatch is the fuzz function of the fuzzSbGap* sets, which
+// sbGapDispatch is the fuzz function of the fuzzSbGap* sets and the pack
+// service transport and accounting seeds, which
 // FuzzGatewayInfrastructureSeedPostures hosts.
 func sbGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
