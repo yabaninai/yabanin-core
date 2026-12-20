@@ -17,7 +17,8 @@ import (
 )
 
 // packServiceReceipt is the gateway's durable receipt for one checked hop.
-const packServiceReceipt = `{"outcome":"checked/match","service_id":"sample-service","target":"sample-node","revision":"v1","unit":"per_character","quantity":4,"price_digest":"sha256:190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7","price_as_of":"2026-12-19","cost_status":"priced"}`
+// A var, not a const: the receipt is asserted byte for byte, not as a JSON document.
+var packServiceReceipt = `{"outcome":"checked/match","service_id":"sample-service","target":"sample-node","revision":"v1","unit":"per_character","quantity":4,"price_digest":"sha256:190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7","price_as_of":"2026-12-19","cost_status":"priced"}`
 
 // packServiceProducerEvent is chargedProducerEvent as one checked pack service hop;
 // packServiceControlEvent is the same charge without the hop.

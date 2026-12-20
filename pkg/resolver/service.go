@@ -11,6 +11,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
+// ServiceBinding is the operator's startup-file endpoint for one logical service of one organization.
 type ServiceBinding = config.PackService
 
 // ServiceGrant comes from the verified assignment, independently of the endpoint file.
@@ -24,15 +25,19 @@ type scopedService struct {
 	binding         ServiceBinding
 	locationAllowed bool
 }
+
+// ServiceResolver answers which startup binding may serve a logical service.
 type ServiceResolver struct {
 	orgs map[string]map[string]scopedService
 	now  func() time.Time
 }
 
+// ServiceDenial names why a logical service did not resolve to a binding.
 type ServiceDenial string
 
 func (e ServiceDenial) Error() string { return string(e) }
 
+// Each denial names only the condition that refused the binding.
 const (
 	ErrUnknownServiceOrg      ServiceDenial = "unknown service organization"
 	ErrUnknownService         ServiceDenial = "unknown logical service"
@@ -41,6 +46,8 @@ const (
 	ErrServiceEvidenceExpired ServiceDenial = "service location evidence absent or expired"
 )
 
+// NewServiceResolver fails closed unless every startup binding validates and
+// stays within its grant.
 func NewServiceResolver(rows []config.PackService, grant func(org, id string) (ServiceGrant, bool), now func() time.Time) (*ServiceResolver, error) {
 	if now == nil {
 		now = time.Now
@@ -83,6 +90,7 @@ func (g ServiceGrant) allowsLocation(code string) bool {
 	return policystore.IsValidRegion(code) && slices.Contains(g.Locations, code)
 }
 
+// ResolveService returns the enabled, in-grant, unexpired binding of a logical service.
 func (r *ServiceResolver) ResolveService(ctx context.Context, orgID, logicalID string) (ServiceBinding, error) {
 	if err := ctx.Err(); err != nil {
 		return ServiceBinding{}, err

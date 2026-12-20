@@ -56,6 +56,22 @@ func TestPackServicesFileSizeLimit(t *testing.T) {
 	})
 }
 
+func TestPackServicesRefusesNonRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.json")
+	require.NoError(t, os.WriteFile(real, []byte(packServiceLimitDocument(1)), 0600))
+	link := filepath.Join(dir, "link.json")
+	require.NoError(t, os.Symlink(real, link))
+	for name, path := range map[string]string{"symlink": link, "directory": dir, "directory with slash": dir + string(filepath.Separator)} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("YABANIN_PACK_SERVICES_FILE", path)
+			rows, err := (Gateway{}).PackServices()
+			require.ErrorContains(t, err, "expected regular file")
+			require.Nil(t, rows)
+		})
+	}
+}
+
 func TestPackServicesEntryLimit(t *testing.T) {
 	t.Run("exact limit", func(t *testing.T) {
 		rows, err := loadPackServiceLimitFixture(t, packServiceLimitDocument(256))

@@ -56,6 +56,12 @@ func newServiceAccountingFixtureForBinding(t *testing.T, store invocationStore, 
 	return f
 }
 
+// sendOutsideHopContext dispatches from the fixture's own context, which
+// carries no hop deadline, the way a broader caller context would.
+func (f *serviceAccountingFixture) sendOutsideHopContext(tr *packServiceTransport, req *preparedPackServiceRequest, permit *packServiceDispatch, validate func(context.Context, []byte) (packServiceMatch, error)) packServiceOutcome {
+	return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, validate)
+}
+
 // packServiceReceiptJSON is the hand-derived durable receipt of the accounting
 // fixture: its binding identity, four billable characters and pinned snapshot.
 func packServiceReceiptJSON(outcome, costStatus string) string {
@@ -148,7 +154,7 @@ func TestPackServiceTransportKeepsAdmissionDeadline(t *testing.T) {
 	}
 	// A broader transport context must not override the deadline attached to the permit.
 	hop, out, err := f.gw.beginPackServiceHop(f.ctx, plan, func(_ context.Context, permit *packServiceDispatch) packServiceOutcome {
-		return sendPackServiceRequest(f.ctx, tr, req, permit, packServiceTestCredential, validate)
+		return f.sendOutsideHopContext(tr, req, permit, validate)
 	})
 	require.NoError(t, err)
 	require.Equal(t, packServiceSucceeded, out.state)
@@ -242,7 +248,7 @@ func testConcurrentPackServiceSends(t *testing.T, sends int, send func() packSer
 
 func TestPackServiceValidatedMatchSettlesBeforeParentDenial(t *testing.T) {
 	store := &fakeInvocationStore{}
-	const match = `{"revision":"v1","findings":[{"field":"text","start":3,"end":5,"type":"marker"}]}`
+	match := `{"revision":"v1","findings":[{"field":"text","start":3,"end":5,"type":"marker"}]}`
 	sink := newPackServiceFixture(t, packServiceTestReply(match))
 	b := sink.binding()
 	b.OrgID, b.ReplyByteCap = "aaa01111-1111-4111-8111-111111111111", len(match)

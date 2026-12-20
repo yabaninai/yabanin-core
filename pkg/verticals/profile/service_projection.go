@@ -20,10 +20,12 @@ const (
 	findingsSchemaDoc     = `{"$id":"service.findings.v1","type":"object","properties":{"revision":{"type":"string"},"findings":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"field":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"type":{"type":"string"}},"required":["field","start","end","type"],"additionalProperties":false}}},"required":["revision","findings"],"additionalProperties":false}`
 )
 
+// ProjectionError names the rule that rejected a service schema or projection.
 type ProjectionError string
 
 func (e ProjectionError) Error() string { return string(e) }
 
+// Projection errors never echo the submitted text.
 const (
 	ErrProjectionOverflow     ProjectionError = "service projection exceeds byte cap"
 	ErrProjectionMissingField ProjectionError = "service projection missing string field"
@@ -33,6 +35,7 @@ const (
 	ErrProjectionOutputSchema ProjectionError = "unsupported service output schema pin"
 )
 
+// ServiceSchemas is the compiled pair of pinned schemas a service declaration admits.
 type ServiceSchemas struct {
 	inputPin, outputPin SchemaPin
 	input, output       *serviceSchemaNode
@@ -46,6 +49,8 @@ type serviceSchemaNode struct {
 	maxItems   int
 }
 
+// CompileServiceSchemas accepts exactly the pinned input and output schemas
+// and returns their compiled forms.
 func CompileServiceSchemas(d ServiceDecl) (*ServiceSchemas, error) {
 	if d.Input != (SchemaPin{ID: textInputSchemaID, SHA256: textInputSchemaDigest}) {
 		return nil, ErrProjectionInputSchema

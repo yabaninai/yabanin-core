@@ -37,6 +37,8 @@ func (p PackServicePricePin) Valid() bool {
 	return ok && packfile.ValidDigest(digest) && packfile.ValidID(p.Provider) && packfile.ValidID(p.Model)
 }
 
+// PackService is one startup-file binding to an external service: the endpoint
+// a projected request may be sent to, the schema pins it must satisfy, and its caps.
 type PackService struct {
 	OrgID              string            `json:"org_id"`
 	ID                 string            `json:"id"`
@@ -76,11 +78,27 @@ func (Gateway) PackServices() ([]PackService, error) {
 	if !filepath.IsAbs(name) {
 		return nil, errors.New("pack services: expected absolute file path")
 	}
-	before, err := os.Lstat(name)
+	raw, err := readServiceFile(name)
+	if err != nil {
+		return nil, err
+	}
+	return decodePackServices(raw)
+}
+
+// readServiceFile opens the file below its parent directory as an os.Root, so
+// a symlink swapped in at the configured path cannot redirect the read.
+func readServiceFile(name string) (raw []byte, err error) {
+	dir, base := filepath.Split(name)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	before, err := root.Lstat(base)
 	if err != nil || !before.Mode().IsRegular() {
 		return nil, errors.New("pack services: expected regular file")
 	}
-	f, err := os.Open(name)
+	f, err := root.Open(base)
 	if err != nil {
 		return nil, err
 	}
@@ -89,11 +107,7 @@ func (Gateway) PackServices() ([]PackService, error) {
 	if err != nil || !os.SameFile(before, after) {
 		return nil, errors.New("pack services: file changed")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxServicesFile+1))
-	if err != nil {
-		return nil, err
-	}
-	return decodePackServices(raw)
+	return io.ReadAll(io.LimitReader(f, maxServicesFile+1))
 }
 
 func decodePackServices(raw []byte) ([]PackService, error) {
@@ -162,6 +176,7 @@ func decodeServiceJSON(raw []byte, dst any) error {
 	}
 }
 
+// Validate reports whether every member is explicit, canonical and within its cap.
 func (b PackService) Validate() error {
 	org, err := uuid.Parse(b.OrgID)
 	if err != nil || org == uuid.Nil || org.String() != b.OrgID {

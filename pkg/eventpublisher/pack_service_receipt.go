@@ -15,13 +15,13 @@ import (
 type PackServiceOutcome string
 
 const (
-	// PackServiceCheckedMatch: the service answered with a validated result carrying findings.
+	// PackServiceCheckedMatch is a validated service answer that carried findings.
 	PackServiceCheckedMatch PackServiceOutcome = "checked/match"
-	// PackServiceCheckedNoMatch: the service answered with a validated result without findings.
+	// PackServiceCheckedNoMatch is a validated service answer without findings.
 	PackServiceCheckedNoMatch PackServiceOutcome = "checked/no-match"
-	// PackServiceBlocked: the gateway refused the send before anything could be disclosed.
+	// PackServiceBlocked is a send the gateway refused before anything was disclosed.
 	PackServiceBlocked PackServiceOutcome = "blocked"
-	// PackServiceDegraded: an attempt ended without a validated answer.
+	// PackServiceDegraded is an attempt that ended without a validated answer.
 	PackServiceDegraded PackServiceOutcome = "degraded"
 )
 

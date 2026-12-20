@@ -30,7 +30,9 @@ func TestDecodeTerminalAccountingAcceptsRowsBeforeReceipt(t *testing.T) {
 	require.Equal(t, "7", got["tokens_in"])
 	require.Equal(t, "0.000032", got["estimated_cost_usd"])
 	require.Equal(t, "shared-client-id", got["request_id"])
-	require.Equal(t, "", got["pack_service"], "a pre-receipt row recovers as carrying no receipt")
+	receipt, ok := got["pack_service"].(string)
+	require.True(t, ok)
+	require.Empty(t, receipt, "a pre-receipt row recovers as carrying no receipt")
 }
 
 // packServiceFixture is one consistent hop: the event shape each outcome requires.
@@ -77,13 +79,12 @@ func TestPackServiceReceiptRoundTrip(t *testing.T) {
 
 // Member order and spacing do not change the typed value; only the stored form is canonical.
 func TestPackServiceReceiptIgnoresLayout(t *testing.T) {
-	const literal = `{"outcome":"checked/no-match",` + receiptFacts + `,"cost_status":"priced"}`
 	reordered := `{"cost_status": "priced", "outcome":"checked/no-match",` + receiptFacts + `}`
 	receipt, err := ParsePackServiceReceipt(reordered)
 	require.NoError(t, err)
 	encoded, err := json.Marshal(receipt)
 	require.NoError(t, err)
-	require.Equal(t, literal, string(encoded))
+	require.Equal(t, receiptLiterals[PackServiceCheckedNoMatch], string(encoded))
 }
 
 func TestPackServiceReceiptRejectsMalformed(t *testing.T) {

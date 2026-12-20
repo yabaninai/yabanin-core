@@ -98,7 +98,7 @@ func TestPackServiceHopPricesAndReservesCodePoints(t *testing.T) {
 	prices := packServicePriceFixture(t, pricing.UnitPerCharacter, 0.0025)
 	binding, decl, sealed, parent := packServiceBudgetFixture(t, "é X7")
 	binding.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: prices.Provenance().SHA256}
-	require.Equal(t, `{"text":"é X7"}`, string(sealed))
+	require.Equal(t, packServiceTestBody, string(sealed))
 	admission := &packServiceAdmissionFixture{bound: 10_000}
 	ctx := packServiceTestContext(t, t.Context())
 	for range 2 {
@@ -108,7 +108,7 @@ func TestPackServiceHopPricesAndReservesCodePoints(t *testing.T) {
 		require.Equal(t, 4, plan.Quantity)
 		require.Equal(t, money.MicroUSD(10_000), plan.Bound)
 		require.Equal(t, pricing.UnitPerCharacter, plan.Unit)
-		require.Equal(t, 0.0025, plan.RateUSD)
+		require.InDelta(t, 0.0025, plan.RateUSD, 0)
 		require.Equal(t, binding.Price.SHA256, plan.PriceDigest)
 		require.Equal(t, "2026-12-19", plan.PriceAsOf)
 		require.Equal(t, money.MicroUSD(10_000), plan.dispatch.reservation.Scopes[0].Bound)

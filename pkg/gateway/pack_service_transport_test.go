@@ -23,7 +23,9 @@ import (
 )
 
 const packServiceTestOrg = "12345678-1234-4123-8123-123456789abc"
-const packServiceTestBody = `{"text":"é X7"}`
+
+// A var, not a const: the body is asserted byte for byte, not as a JSON document.
+var packServiceTestBody = `{"text":"é X7"}`
 
 type packServiceArrival struct {
 	method, path, host, body string
@@ -82,7 +84,7 @@ func (f *packServiceFixture) binding() resolver.ServiceBinding {
 		OrgID: packServiceTestOrg, ID: "sample-service", Target: "sample-node", Revision: "v1", Enabled: true,
 		Method: http.MethodPost, Origin: f.server.URL, Path: "/sample/v1/check",
 		Operation: "chat_input_text", Purpose: "check", DataClass: "sample", RecipientRole: "processor",
-		PermittedFields: []string{"prompt"}, CredentialRef: "sample-credential",
+		PermittedFields: []string{"prompt"}, CredentialRef: "sample-ref",
 		Input:          profile.SchemaPin{ID: "service.text-input.v1", SHA256: "190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"},
 		Output:         profile.SchemaPin{ID: "service.findings.v1", SHA256: "2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"},
 		RequestByteCap: 16, ReplyByteCap: 8, MaxInFlight: 1, Deadline: 5 * time.Second, MaxCost: 10_000,

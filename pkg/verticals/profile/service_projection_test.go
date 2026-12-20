@@ -18,15 +18,13 @@ func TestSealedServiceBody(t *testing.T) {
 	d := projectionDecl()
 	s, err := CompileServiceSchemas(d)
 	require.NoError(t, err)
-	for _, meta := range []map[string]string{{"org_id": "spoof", "text": "private"}, {"text": "hidden", "org_id": "other"}} {
-		in := verticals.Request{OrgID: "spoof", SystemPrompt: "decoy", ModelRequested: "fake", Metadata: meta, Prompt: "é X7"}
-		out, err := s.ProjectInput(d, in, 16)
-		require.NoError(t, err)
-		require.Equal(t, `{"text":"é X7"}`, string(out))
-		in.Prompt = "<&>"
-		out, err = s.ProjectInput(d, in, 16)
-		require.NoError(t, err)
-		require.Equal(t, `{"text":"<&>"}`, string(out))
+	for _, tc := range []struct{ prompt, body string }{{"é X7", `{"text":"é X7"}`}, {"<&>", `{"text":"<&>"}`}} {
+		for _, meta := range []map[string]string{{"org_id": "spoof", "text": "private"}, {"text": "hidden", "org_id": "other"}} {
+			in := verticals.Request{OrgID: "spoof", SystemPrompt: "decoy", ModelRequested: "fake", Metadata: meta, Prompt: tc.prompt}
+			out, err := s.ProjectInput(d, in, 16)
+			require.NoError(t, err)
+			require.Equal(t, tc.body, string(out))
+		}
 	}
 }
 

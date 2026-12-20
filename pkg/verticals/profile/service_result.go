@@ -13,6 +13,7 @@ type ServiceResultError string
 
 func (e ServiceResultError) Error() string { return string(e) }
 
+// Each result error names the rule a reply broke, never the reply itself.
 const (
 	ErrServiceResultVersion  ServiceResultError = "service result revision does not match binding"
 	ErrServiceResultSchema   ServiceResultError = "service result does not match pinned schema or finding types"
