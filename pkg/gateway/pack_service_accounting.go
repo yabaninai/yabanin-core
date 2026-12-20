@@ -12,9 +12,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/provider"
 )
 
-// packServiceMatch is what the sender proved about a validated reply. Zero is
-// what the transport leaves: a succeeded send without it has no provable outcome
-// and its terminal receipt is rejected.
+// packServiceMatch is what validation proved about a validated reply. Zero means
+// nothing was proved: a succeeded send without it has no provable outcome and
+// its terminal receipt is rejected.
 type packServiceMatch uint8
 
 const (

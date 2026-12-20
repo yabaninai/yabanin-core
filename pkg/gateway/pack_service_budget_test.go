@@ -230,3 +230,25 @@ func TestPackServiceHopRefusesBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+// A receipt carries price_as_of as YYYY-MM-DD only. A snapshot dated any other
+// way refuses before a reservation exists, because its receipt cannot commit.
+func TestPackServiceHopRefusesNonCanonicalPriceAsOf(t *testing.T) {
+	for _, date := range []string{"2026-12-19T00:00:00Z", "2026-12-9", "unknown"} {
+		t.Run(date, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"source":"operator test fixture","date":%q,"currency":"USD","units":[{"provider":"pack-service","model":"test-check","unit":"per_character","rate":0.0025}]}`, date)
+			file, digest, err := pricing.ParseUnitFile(strings.NewReader(raw))
+			require.NoError(t, err, "the loader accepts any non-empty snapshot date")
+			prices, err := pricing.NewUnitFilePricer(file, digest)
+			require.NoError(t, err)
+			binding, decl, sealed, parent := packServiceBudgetFixture(t, "é X7")
+			binding.Price = config.PackServicePricePin{Provider: "pack-service", Model: "test-check", SHA256: digest}
+			admission := &packServiceAdmissionFixture{bound: 10_000}
+			plan, err := planPackServiceHop(packServiceTestContext(t, t.Context()), admission, prices, binding, decl, sealed, parent)
+			require.ErrorIs(t, err, errPackServiceUnpriced)
+			require.Zero(t, plan)
+			require.Empty(t, admission.planned)
+			require.Empty(t, admission.reserved)
+		})
+	}
+}

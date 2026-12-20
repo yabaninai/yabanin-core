@@ -79,6 +79,7 @@ func checkStoredReceipt(raw map[string]*string, legacy bool) error {
 }
 
 // matchesRow checks the receipt against the terminal scalars stored beside it.
+// DecodeTerminalAccounting has validated those scalars, so the parses cannot fail.
 func (r PackServiceReceipt) matchesRow(row map[string]*string) bool {
 	status, _ := strconv.ParseInt(*row["status_code"], 10, 64)
 	cost, _ := strconv.ParseFloat(*row["estimated_cost_usd"], 64)

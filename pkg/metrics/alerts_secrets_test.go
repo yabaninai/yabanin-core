@@ -322,7 +322,7 @@ func TestN13P04T05_RenderedMessagesNeverContainCanaryMaterial(t *testing.T) {
 // Test 3: the closed label spaces, fully enumerated.
 // ---------------------------------------------------------------------------
 
-// mirroredSilentFailurePairs mirrors pkg/metrics silentFailurePlaces (35
+// mirroredSilentFailurePairs mirrors pkg/metrics silentFailurePlaces (34
 // pairs over 10 places). Every mirrored pair is driven through the real
 // closed registry — an unregistered pair panics, so REMOVING a registry
 // entry turns this red mechanically. Adding a pair to the registry requires
@@ -345,7 +345,6 @@ var mirroredSilentFailurePairs = []struct{ place, reason string }{
 	{"audit_ingest_decode", "settlement_link"},
 	{"audit_ingest_decode", "tool_frame"},
 	{"audit_ingest_decode", "policy"},
-	{"audit_ingest_decode", "pack_service"},
 	{"audit_ingest_policy_envelope", "unknown_version"},
 	{"audit_ingest_trace_completeness", "unknown_version"},
 	{"audit_ingest_trace_completeness", "invalid_value"},
@@ -413,8 +412,8 @@ func TestN13P04T05_ClosedLabelSpacesEnumerateClean(t *testing.T) {
 	t.Run("silent failure place/reason registry", func(t *testing.T) {
 		const alert = "SilentFailureObserved"
 		rule := mustAlertRule(t, rf, alert)
-		if len(mirroredSilentFailurePairs) != 35 {
-			t.Errorf("mirror carries %d pairs, expected 35 — the registry and the mirror drifted", len(mirroredSilentFailurePairs))
+		if len(mirroredSilentFailurePairs) != 34 {
+			t.Errorf("mirror carries %d pairs, expected 34 — the registry and the mirror drifted", len(mirroredSilentFailurePairs))
 		}
 		for _, pair := range mirroredSilentFailurePairs {
 			// panics on an unregistered pair (closed registry contract)

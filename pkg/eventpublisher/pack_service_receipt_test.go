@@ -22,7 +22,6 @@ var receiptLiterals = map[PackServiceOutcome]string{
 	PackServiceCheckedNoMatch: `{"outcome":"checked/no-match",` + receiptFacts + `,"cost_status":"priced"}`,
 	PackServiceBlocked:        `{"outcome":"blocked",` + receiptFacts + `,"cost_status":"unknown_price"}`,
 	PackServiceDegraded:       `{"outcome":"degraded",` + receiptFacts + `,"cost_status":"unknown_price"}`,
-	PackServiceUnsupported:    `{"outcome":"unsupported",` + receiptFacts + `,"cost_status":"unknown_price"}`,
 }
 
 func TestDecodeTerminalAccountingAcceptsRowsBeforeReceipt(t *testing.T) {
@@ -47,6 +46,20 @@ func packServiceFixture(outcome PackServiceOutcome) Event {
 	event.EstimatedCostUSD, event.ResaleCostUSD = 0, 0
 	event.PackService.CostStatus = "unknown_price"
 	return event
+}
+
+func TestValidPackServicePriceAsOf(t *testing.T) {
+	for date, want := range map[string]bool{
+		"2026-12-19":           true,
+		"":                     false,
+		"2026-12-9":            false,
+		"2026-13-40":           false,
+		"2026-12-19T00:00:00Z": false,
+		"2026-12-19Z":          false,
+		"unknown":              false,
+	} {
+		require.Equal(t, want, ValidPackServicePriceAsOf(date), date)
+	}
 }
 
 func TestPackServiceReceiptRoundTrip(t *testing.T) {
@@ -93,6 +106,7 @@ func TestPackServiceReceiptRejectsMalformed(t *testing.T) {
 		"zero quantity":           strings.Replace(valid, `"quantity":4`, `"quantity":0`, 1),
 		"negative quantity":       strings.Replace(valid, `"quantity":4`, `"quantity":-4`, 1),
 		"unknown outcome":         strings.Replace(valid, `"checked/no-match"`, `"checked"`, 1),
+		"unproduced outcome":      strings.Replace(valid, `"checked/no-match"`, `"unsupported"`, 1),
 		"outcome with free text":  strings.Replace(valid, `"checked/no-match"`, `"checked/no-match confidential"`, 1),
 		"identity with free text": strings.Replace(valid, `"sample-node"`, `"sample node"`, 1),
 		"unknown unit":            strings.Replace(valid, `"per_character"`, `"per_image"`, 1),

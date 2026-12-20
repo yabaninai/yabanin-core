@@ -105,9 +105,12 @@ func packServiceTestPrepare(t *testing.T, b resolver.ServiceBinding) *preparedPa
 
 func packServiceTestCredential() (string, error) { return "sample-token", nil }
 
-func packServiceTestValidate(context.Context, []byte) error { return nil }
+// packServiceTestValidate proves the fixture replies, which carry no findings.
+func packServiceTestValidate(context.Context, []byte) (packServiceMatch, error) {
+	return packServiceMatchNone, nil
+}
 
-func sendPackServiceTransportFixture(ctx context.Context, tr *packServiceTransport, req *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) error) packServiceOutcome {
+func sendPackServiceTransportFixture(ctx context.Context, tr *packServiceTransport, req *preparedPackServiceRequest, credential func() (string, error), validate func(context.Context, []byte) (packServiceMatch, error)) packServiceOutcome {
 	permit := &packServiceDispatch{binding: req.binding, bodyDigest: sha256.Sum256(req.body), deadline: time.Now().Add(req.binding.Deadline)}
 	permit.state.Store(packServiceReady)
 	return sendPackServiceRequest(ctx, tr, req, permit, credential, validate)
@@ -141,6 +144,7 @@ func TestPackServiceExactRequest(t *testing.T) {
 	got := sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
 	require.Equal(t, packServiceSucceeded, got.state)
 	require.NoError(t, got.err)
+	require.Equal(t, packServiceMatchNone, got.match, "the outcome carries what validate proved")
 	require.Equal(t, `{"ok":1}`, string(got.reply))
 	r := receivePackServiceTest(t, f.requests)
 	require.NoError(t, r.err)
@@ -321,9 +325,9 @@ func TestPackServiceReplyReadDeadline(t *testing.T) {
 	b := f.binding()
 	b.Deadline = 500 * time.Millisecond
 	var validated atomic.Bool
-	validate := func(context.Context, []byte) error {
+	validate := func(context.Context, []byte) (packServiceMatch, error) {
 		validated.Store(true)
-		return nil
+		return packServiceMatchNone, nil
 	}
 	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, b), packServiceTestCredential, validate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, context.DeadlineExceeded)
@@ -396,10 +400,10 @@ func TestPackServiceValidationDeadline(t *testing.T) {
 	entered := make(chan context.Context, 1)
 	release := make(chan struct{})
 	defer close(release)
-	validate := func(ctx context.Context, _ []byte) error {
+	validate := func(ctx context.Context, _ []byte) (packServiceMatch, error) {
 		entered <- ctx
 		<-release
-		return nil
+		return packServiceMatchNone, nil
 	}
 	runtime := f.transport(t, true)
 	req := packServiceTestPrepare(t, b)
@@ -414,9 +418,9 @@ func TestPackServiceValidationDeadline(t *testing.T) {
 func TestPackServiceValidationRejectsReply(t *testing.T) {
 	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
 	seen := make(chan string, 1)
-	validate := func(_ context.Context, reply []byte) error {
+	validate := func(_ context.Context, reply []byte) (packServiceMatch, error) {
 		seen <- string(reply)
-		return errors.New("synthetic reply detail")
+		return 0, errors.New("synthetic reply detail")
 	}
 	got := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, validate)
 	requirePackServiceFailure(t, got, packServiceAttemptFailed, errPackServiceValidation)

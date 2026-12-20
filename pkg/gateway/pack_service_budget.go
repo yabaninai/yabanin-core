@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/reireirei/yabanin/pkg/budget"
+	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/money"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/reireirei/yabanin/pkg/resolver"
@@ -116,6 +117,10 @@ func packServiceQuantity(sealed []byte, field string, capBytes int) (int, error)
 
 func pricePackServiceHop(ctx context.Context, prices *pricing.UnitFilePricer, binding resolver.ServiceBinding, req budget.Request, qty int) (packServiceHopPlan, error) {
 	if prices == nil || !binding.Price.Valid() || prices.Provenance().SHA256 != binding.Price.SHA256 {
+		return packServiceHopPlan{}, errPackServiceUnpriced
+	}
+	// Refuse before the reservation: a receipt with another as-of form cannot commit after the send.
+	if !eventpub.ValidPackServicePriceAsOf(prices.Provenance().Date) {
 		return packServiceHopPlan{}, errPackServiceUnpriced
 	}
 	price, ok := prices.LookupUnit(binding.Price.Provider, binding.Price.Model)

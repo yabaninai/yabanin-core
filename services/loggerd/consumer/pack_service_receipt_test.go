@@ -13,7 +13,6 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/reireirei/yabanin/pkg/credits"
 	"github.com/reireirei/yabanin/pkg/eventpublisher"
-	"github.com/reireirei/yabanin/pkg/money"
 	"github.com/stretchr/testify/require"
 )
 
@@ -117,11 +116,6 @@ func TestParseRequestEvent_PackServiceReceiptIsFactsOnly(t *testing.T) {
 	with := parseRequestEvent(wireOf(terminalFactsOf(t, packServiceProducerEvent(t))))
 	without := parseRequestEvent(wireOf(terminalFactsOf(t, packServiceControlEvent())))
 
-	receipt, err := eventpublisher.ParsePackServiceReceipt(packServiceReceipt)
-	require.NoError(t, err)
-	require.Equal(t, &receipt, with.packService)
-	require.Nil(t, without.packService)
-
 	withRow, withoutRow := fullRequestLogRow(with, "sess", nil, 200), fullRequestLogRow(without, "sess", nil, 200)
 	require.Equal(t, withoutRow.insertSQL(), withRow.insertSQL(), "the receipt adds no request_logs column")
 	for i, col := range withoutRow.cols {
@@ -131,34 +125,16 @@ func TestParseRequestEvent_PackServiceReceiptIsFactsOnly(t *testing.T) {
 		require.NotContains(t, fmt.Sprint(withRow.args()[i]), "checked/match")
 	}
 	// The control names no endpoint; that one stored value is the whole difference.
-	with.packService, with.raw, with.acct.endpoint = nil, without.raw, without.acct.endpoint
+	with.raw, with.acct.endpoint = without.raw, without.acct.endpoint
 	require.Equal(t, without, with, "quotes, usage, reservations and termination ignore the receipt")
 }
 
-func TestParseTerminalFactsEvent_ExposesReceiptAsFacts(t *testing.T) {
+// The recovery projection keeps the receipt text for the comparison with the stored facts.
+func TestParseTerminalFactsEvent_KeepsReceiptForComparison(t *testing.T) {
 	ev := parseTerminalFactsEvent(wireOf(terminalFactsOf(t, packServiceProducerEvent(t))))
-	receipt, err := eventpublisher.ParsePackServiceReceipt(packServiceReceipt)
-	require.NoError(t, err)
-	require.Equal(t, &receipt, ev.packService)
+	require.Equal(t, packServiceReceipt, ev.raw["pack_service"])
 	require.Equal(t, "priced", ev.acct.costStatus)
 	require.Equal(t, int64(12), ev.tokensIn)
-}
-
-func TestParseRequestEvent_MalformedPackServiceReceiptBindsNothing(t *testing.T) {
-	before := packServiceDecodeErrors.Load()
-	for name, text := range map[string]string{
-		"raw text":        "confidential prompt text",
-		"incomplete":      `{"outcome":"checked/match"}`,
-		"unknown member":  strings.Replace(packServiceReceipt, `}`, `,"payload":"confidential"}`, 1),
-		"unknown outcome": strings.Replace(packServiceReceipt, `"checked/match"`, `"cleared"`, 1),
-	} {
-		wire := wireOf(terminalFactsOf(t, packServiceProducerEvent(t)))
-		wire["pack_service"] = text
-		ev := parseRequestEvent(wire)
-		require.Nil(t, ev.packService, name)
-		require.Equal(t, money.MicroUSD(12300), ev.costQuote, name)
-	}
-	require.Equal(t, uint64(4), packServiceDecodeErrors.Load()-before)
 }
 
 // One delivery, one intent: the receipt neither adds a debit nor changes its amount.
@@ -187,17 +163,27 @@ func TestPackServiceReceiptDeliversOnceFromQuotes(t *testing.T) {
 	require.Equal(t, "chat.completions", controlLogs[0][diff[0]])
 }
 
-// A receipt that disagrees with the committed facts parks before any write.
+// A wire receipt that is not exactly the stored one — tampered or malformed — parks before any write.
 func TestPackServiceReceiptTamperedOnTheWireParks(t *testing.T) {
-	hop := packServiceProducerEvent(t)
-	c, writes := newPackServiceDelivery(t, hop)
-	wire := wireOf(terminalFactsOf(t, hop))
-	wire["pack_service"] = strings.Replace(packServiceReceipt, `"checked/match"`, `"checked/no-match"`, 1)
-	require.ErrorIs(t, c.processMessage(t.Context(), redis.XMessage{ID: "51-1", Values: wire}), errTerminalFactsDivergent)
-	intents, logs, transitions := writes.snapshot()
-	require.Empty(t, intents)
-	require.Empty(t, logs)
-	require.Zero(t, transitions)
+	for name, text := range map[string]string{
+		"outcome swapped": strings.Replace(packServiceReceipt, `"checked/match"`, `"checked/no-match"`, 1),
+		"raw text":        "confidential prompt text",
+		"incomplete":      `{"outcome":"checked/match"}`,
+		"unknown member":  strings.Replace(packServiceReceipt, `}`, `,"payload":"confidential"}`, 1),
+		"unknown outcome": strings.Replace(packServiceReceipt, `"checked/match"`, `"cleared"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			hop := packServiceProducerEvent(t)
+			c, writes := newPackServiceDelivery(t, hop)
+			wire := wireOf(terminalFactsOf(t, hop))
+			wire["pack_service"] = text
+			require.ErrorIs(t, c.processMessage(t.Context(), redis.XMessage{ID: "51-1", Values: wire}), errTerminalFactsDivergent)
+			intents, logs, transitions := writes.snapshot()
+			require.Empty(t, intents)
+			require.Empty(t, logs)
+			require.Zero(t, transitions)
+		})
+	}
 }
 
 // Recovery after a lost publication delivers the hop once, from the stored receipt.

@@ -156,11 +156,6 @@ var labelDecodeErrors atomic.Uint64
 // allowance settle falls back to the reconcile path).
 var reservationDecodeErrors atomic.Uint64
 
-// packServiceDecodeErrors counts service receipts that failed strict decoding.
-// The receipt is attribution only, so a malformed one binds no facts and never
-// affects the delivery or the charge.
-var packServiceDecodeErrors atomic.Uint64
-
 // terminationKind is how a reserved request ended (ADR-0001 §5.3 Finalize).
 // The consumer bills partial usage for the interrupt kinds exactly as for
 // upstream errors — termination only refines observability, the usage and
@@ -337,10 +332,6 @@ type requestEvent struct {
 	// authoritative per-scope charge plan when present.
 	termination  terminationKind
 	reservations []reservationTuple
-
-	// packService is the typed receipt of a pack service hop, nil for every
-	// other request. Attribution only: no money derives from it.
-	packService *eventpublisher.PackServiceReceipt
 }
 
 // parseRequestEvent reads every field the request.* handlers consume in one
@@ -412,23 +403,6 @@ func parseTerminalFactsEvent(raw map[string]interface{}) requestEvent {
 		}
 	}
 	return parseRequestEventPolicy(filtered, factsDeliveryPolicy())
-}
-
-// parsePackServiceReceipt reads the typed service receipt. Like reservations,
-// a payload outside the strict receipt contract counts as a decode error and
-// binds nothing; it never fails the delivery and never touches money.
-func parsePackServiceReceipt(fields map[string]interface{}) *eventpublisher.PackServiceReceipt {
-	text, _ := fields["pack_service"].(string)
-	if text == "" {
-		return nil
-	}
-	receipt, err := eventpublisher.ParsePackServiceReceipt(text)
-	if err != nil {
-		packServiceDecodeErrors.Add(1)
-		metrics.SilentFailure("audit_ingest_decode", "pack_service")
-		return nil
-	}
-	return &receipt
 }
 
 func parseRequestEventProfile(raw map[string]interface{}, profile config.LogContentProfile, retainOriginal bool) requestEvent {
@@ -538,7 +512,6 @@ func parseRequestEventProfile(raw map[string]interface{}, profile config.LogCont
 		ev.termination = terminationKind(t)
 	}
 	ev.reservations = parseReservationTuples(raw)
-	ev.packService = parsePackServiceReceipt(raw)
 
 	return ev
 }

@@ -10,7 +10,8 @@ import (
 	"github.com/reireirei/yabanin/internal/packfile"
 )
 
-// PackServiceOutcome is the fixed outcome of one pack service hop.
+// PackServiceOutcome is the fixed outcome of one pack service hop. Every value
+// has a gateway producer; a value nothing produces is refused, not stored.
 type PackServiceOutcome string
 
 const (
@@ -22,8 +23,6 @@ const (
 	PackServiceBlocked PackServiceOutcome = "blocked"
 	// PackServiceDegraded: an attempt ended without a validated answer.
 	PackServiceDegraded PackServiceOutcome = "degraded"
-	// PackServiceUnsupported: this gateway cannot run the check.
-	PackServiceUnsupported PackServiceOutcome = "unsupported"
 )
 
 // ErrInvalidPackServiceReceipt rejects text that is not exactly the typed receipt.
@@ -68,7 +67,7 @@ func (r PackServiceReceipt) encoded() (string, error) {
 // valid reports whether the outcome and every member satisfy the receipt contract.
 func (r PackServiceReceipt) valid() bool {
 	switch r.Outcome {
-	case PackServiceCheckedMatch, PackServiceCheckedNoMatch, PackServiceBlocked, PackServiceDegraded, PackServiceUnsupported:
+	case PackServiceCheckedMatch, PackServiceCheckedNoMatch, PackServiceBlocked, PackServiceDegraded:
 		return r.validFacts()
 	}
 	return false
@@ -78,8 +77,13 @@ func (r PackServiceReceipt) validFacts() bool {
 	digest, pinned := strings.CutPrefix(r.PriceDigest, "sha256:")
 	return packfile.ValidID(r.ServiceID) && packfile.ValidID(r.Target) && packfile.ValidID(r.Revision) &&
 		r.PriceUnit == packServicePriceUnit && r.Quantity > 0 && pinned && packfile.ValidDigest(digest) &&
-		canonicalPeriod(r.PriceAsOf, "2006-01-02") && (r.CostStatus == "priced" || r.CostStatus == "unknown_price")
+		ValidPackServicePriceAsOf(r.PriceAsOf) && (r.CostStatus == "priced" || r.CostStatus == "unknown_price")
 }
+
+// ValidPackServicePriceAsOf reports whether a snapshot date is exactly
+// YYYY-MM-DD, the only form a receipt carries. A paid hop priced from any other
+// date must be refused before the send, because its receipt cannot commit after it.
+func ValidPackServicePriceAsOf(asOf string) bool { return canonicalPeriod(asOf, "2006-01-02") }
 
 func (r PackServiceReceipt) checked() bool {
 	return r.Outcome == PackServiceCheckedMatch || r.Outcome == PackServiceCheckedNoMatch
