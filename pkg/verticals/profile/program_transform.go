@@ -162,9 +162,9 @@ func (p *Program) transform(ctx context.Context, in verticals.Request) (vertical
 }
 
 // TransformWithCounts counts findings by declared type, independently of mutable response metadata.
-func (p *Program) TransformWithCounts(in verticals.Request) (verticals.Response, map[string]int, error) {
+func (p *Program) TransformWithCounts(ctx context.Context, in verticals.Request) (verticals.Response, map[string]int, error) {
 	counts := make(map[string]int)
-	out, err := p.run(context.Background(), in, counts)
+	out, err := p.run(ctx, in, counts)
 	return out, counts, err
 }
 

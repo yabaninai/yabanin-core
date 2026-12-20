@@ -129,7 +129,7 @@ func previewVertical(ctx context.Context, pack *profile.Pack, digest string, sam
 	var counts map[string]int
 	var err error
 	if isProgram {
-		response, counts, err = prog.TransformWithCounts(sample)
+		response, counts, err = prog.TransformWithCounts(ctx, sample)
 	} else {
 		_, response, err = pack.Transform(ctx, sample)
 	}

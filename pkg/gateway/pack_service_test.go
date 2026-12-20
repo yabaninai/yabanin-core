@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -211,7 +212,7 @@ func TestPackServiceChatMandatoryOutcomes(t *testing.T) {
 			require.EqualValues(t, 1, c.service.count.Load(), "exactly one service dispatch")
 			arrival := receivePackServiceTest(t, c.service.requests)
 			require.Equal(t, "POST /scan.check/v1", arrival.method+" "+arrival.path)
-			require.Equal(t, sealedHelloBody, string(arrival.body), "only the declared prompt is sealed into the request")
+			require.Zero(t, bytes.Compare([]byte(arrival.body), []byte(sealedHelloBody)), "only the declared prompt is sealed into the request")
 			require.Equal(t, []string{"Bearer sample-token"}, arrival.headers.Values("Authorization"))
 			c.requireHop(t, packServiceTestOrg, tc.receipt)
 		})
@@ -283,7 +284,7 @@ func TestPackServiceChatSecondFixtureUsesSameOperator(t *testing.T) {
 	require.Equal(t, "/scan.check/v1", audit.path)
 	audit = receivePackServiceTest(t, c.service.requests)
 	require.Equal(t, "/audit.check/v1", audit.path)
-	require.Equal(t, sealedHelloBody, string(audit.body))
+	require.Zero(t, bytes.Compare([]byte(audit.body), []byte(sealedHelloBody)), "the audited body must be the sealed bytes")
 }
 
 func TestPackServiceChatMandatoryRefusesUnsupportedRequests(t *testing.T) {

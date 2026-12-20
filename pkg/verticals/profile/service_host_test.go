@@ -62,7 +62,7 @@ func TestServiceCheckStepRefusesWithoutHost(t *testing.T) {
 	require.ErrorIs(t, err, ErrCapability)
 	require.True(t, out.Deny)
 	require.Empty(t, out.Metadata)
-	out, _, err = prog.TransformWithCounts(verticals.Request{Prompt: hostPrompt})
+	out, _, err = prog.TransformWithCounts(t.Context(), verticals.Request{Prompt: hostPrompt})
 	require.ErrorIs(t, err, ErrCapability)
 	require.True(t, out.Deny)
 }
