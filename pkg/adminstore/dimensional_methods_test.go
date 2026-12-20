@@ -4,13 +4,16 @@ package adminstore
 // statement an operation issues is recorded, and each row the database would
 // return is a hand-written fake. Identities and digests are literals from
 // sha256sum, not values this package computes. Scope predicates are checked
-// as statement text, so a statement that drops one fails every path.
+// as statement text, so a statement that drops one fails every path, and a
+// statement fails when its argument count differs from its highest $n
+// placeholder, as PostgreSQL refuses it.
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,9 +91,37 @@ func oneUnless(skipped bool) int64 {
 	return 1
 }
 
+// bindPlaceholders matches every $n bind parameter of a statement.
+var bindPlaceholders = regexp.MustCompile(`\$(\d+)`)
+
+// bindArity is the number of arguments a statement binds: its highest $n
+// placeholder.
+func bindArity(sql string) int {
+	highest := 0
+	for _, m := range bindPlaceholders.FindAllStringSubmatch(sql, -1) {
+		if n, _ := strconv.Atoi(m[1]); n > highest {
+			highest = n
+		}
+	}
+	return highest
+}
+
+// arityRefusal applies PostgreSQL's rule that a statement binds exactly as
+// many arguments as its highest placeholder; the double answers with the
+// refusal the database would give.
+func arityRefusal(sql string, args []any) error {
+	if n := bindArity(sql); n != len(args) {
+		return fmt.Errorf("statement with %d bind parameters got %d arguments: %s", n, len(args), sql)
+	}
+	return nil
+}
+
 func (w *methodStand) exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if sql == dimensionaIsolationExec {
 		return pgconn.NewCommandTag("SET 1"), nil
+	}
+	if err := arityRefusal(sql, args); err != nil {
+		return pgconn.CommandTag{}, err
 	}
 	// The store reads only the affected row count of a write.
 	n, err := w.written(sql, args)
@@ -131,6 +162,9 @@ func (w *methodStand) written(sql string, args []any) (int64, error) {
 
 func (w *methodStand) queryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	w.queries = append(w.queries, sqlCall{sql: sql, args: args})
+	if err := arityRefusal(sql, args); err != nil {
+		return &mockPGXRow{err: err}
+	}
 	switch sql {
 	case dimensionalMethodLoadSQL:
 		return w.loadMethod(sql, args)
@@ -187,6 +221,20 @@ func newMethodStore(t *testing.T, w *methodStand) *Store {
 	return newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
 		return w.tx, nil
 	}}, newTestLogger(), nil)
+}
+
+// TestMethodStand_RefusesAMismatchedArgumentCount: known-red control for the
+// double's arity rule, shaped like a one-parameter DELETE sent two
+// arguments. The extra and the missing argument fail on the write and the
+// read path; the matching count reaches the stand's own answer.
+func TestMethodStand_RefusesAMismatchedArgumentCount(t *testing.T) {
+	w := &methodStand{}
+	_, err := w.exec(context.Background(), `DELETE FROM dimensional_methods WHERE org_id = $1`, methodOrg, []byte(methodDocumentV2))
+	require.ErrorContains(t, err, "statement with 1 bind parameters got 2 arguments")
+	var document []byte
+	err = w.queryRow(context.Background(), dimensionalMethodLoadSQL, methodOrg, "usage.credits").Scan(&document)
+	require.ErrorContains(t, err, "statement with 3 bind parameters got 2 arguments")
+	require.ErrorIs(t, w.queryRow(context.Background(), dimensionalMethodLoadSQL, methodOrg, "usage.credits", int32(1)).Scan(&document), pgx.ErrNoRows)
 }
 
 // methodDocumentRow hands the stored document bytes back to the loader.

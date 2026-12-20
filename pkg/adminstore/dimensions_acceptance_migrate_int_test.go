@@ -5,9 +5,11 @@ package adminstore
 // Migration-cycle acceptance of the dimensional store on a disposable
 // database driven by the real runner: upgrade to the head, store through the
 // real store, downgrade one step, re-upgrade, and read back through a fresh
-// store. The binding column is the only thing that may move in the cycle;
-// rows and monetary data survive bit-for-bit, and the single-candidate
-// backfill — never a guess — restores lineage.
+// store. The columns version 0035 does not carry — the lineage binding, the
+// CSV identity and the method input binding — are the only ones absent at
+// the down version; every other column of every row, and the monetary data,
+// survive bit-for-bit, and the single-candidate backfill — never a guess —
+// restores lineage.
 
 import (
 	"context"
@@ -29,6 +31,7 @@ func TestDimensionalAcceptance_MigrationCycleFreshStoreReadBack(t *testing.T) {
 	world.deliverAll(t)
 	world.requirePersistedExact(t, ctx)
 	world.requireCSVIdentityNull(t, ctx)
+	world.requireMethodInputsNull(t, ctx)
 	rowsBefore := world.bothOrgsRows(t, ctx)
 
 	cycleDownKeepsRowsAndMoney(t, world, connStr)
@@ -61,6 +64,18 @@ func (w *acceptanceWorld) requireCSVIdentityNull(t *testing.T, ctx context.Conte
 		`SELECT count(*) FROM dimensional_components WHERE org_id IN ($1::uuid, $2::uuid) AND csv_external_id IS NOT NULL`,
 		w.orgA, w.orgB).Scan(&count))
 	require.Zero(t, count, "legacy JSON/store observations must retain NULL CSV identity")
+}
+
+// requireMethodInputsNull: the world delivers observations only, so no row
+// carries a method binding the downgrade would lose, and the re-upgraded
+// column stays unbound because 0041 backfills nothing.
+func (w *acceptanceWorld) requireMethodInputsNull(t *testing.T, ctx context.Context) {
+	t.Helper()
+	var count int
+	require.NoError(t, w.pool.QueryRow(ctx,
+		`SELECT count(*) FROM dimensional_components WHERE org_id IN ($1::uuid, $2::uuid) AND method_inputs IS NOT NULL`,
+		w.orgA, w.orgB).Scan(&count))
+	require.Zero(t, count, "delivered observations retain no method input binding")
 }
 
 func acceptanceStandOver(t *testing.T, connStr string) *acceptanceStand {
@@ -126,7 +141,9 @@ func requireLineageColumnAbsent(t *testing.T, ctx context.Context, pool *pgxpool
 func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr string) {
 	t.Helper()
 	ctx := context.Background()
-	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id"}
+	// Only the columns version 0035 does not carry are excluded; each one
+	// keeps its own NULL assertion at the head.
+	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id", "method_inputs"}
 	rowsAWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, columnsAbsentAtDownVersion)
 	rowsBWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, columnsAbsentAtDownVersion)
 
@@ -147,6 +164,7 @@ func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWo
 	requireUpgradeTo(t, ctx, connStr, 42)
 	requireLineageColumnPresent(t, ctx, world.pool)
 	world.requireCSVIdentityNull(t, ctx)
+	world.requireMethodInputsNull(t, ctx)
 	world.requireLineage(t, ctx)
 	require.Equal(t, rowsBefore, world.bothOrgsRows(t, ctx), "the whole cycle restores both orgs' rows bit-for-bit, bindings included")
 	world.requireMoneyUnchanged(t, ctx)
