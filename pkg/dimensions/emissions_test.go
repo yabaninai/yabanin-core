@@ -31,6 +31,10 @@ const testEmissionPackDigest = "fc7908967aa84ebe4298bcd2217ec13032fe94307326c2f8
 // 0.3 that a float64 carrier cannot return.
 const tenthPack = `{"schema_version":"emission.factors.v1","pack_id":"tenth","factors":[{"factor_id":"tenth","version":1,"region":"X","provider":"p","valid_from":"2026-01-01","valid_to":"2026-12-31","value":"0.1","unit":"u","uncertainty":{"class":"measured"}}]}`
 
+// wideRangePack states a range far above its value, so a quantity can scale
+// the value into the decimal limits and the upper bound out of them.
+const wideRangePack = `{"schema_version":"emission.factors.v1","pack_id":"wide","factors":[{"factor_id":"wide","version":1,"region":"X","provider":"p","valid_from":"2026-01-01","valid_to":"2026-12-31","value":"0.001","unit":"u","uncertainty":{"class":"modeled","lower":"0.001","upper":"99999999999999999999999999999999999999"}}]}`
+
 func mustParseEmissionPack(t *testing.T, doc string) EmissionPack {
 	t.Helper()
 	p, err := ParseEmissionPack([]byte(doc))
@@ -97,6 +101,11 @@ func TestEmissionPack_MissingOrExpiredFactorIsUnknownNeverZero(t *testing.T) {
 		}
 	}
 	require.Nil(t, unknown.Quantity)
+	// A missing factor needs no quantity: the never-set value is an error
+	// only under a present factor.
+	r, err := p.Evaluate(on("ZZ", "grid", "kWh", "2025-06-15"), Decimal{})
+	require.NoError(t, err)
+	require.Equal(t, unknown, r)
 }
 
 func TestEmissionPack_UnknownFactorCitesItselfWithoutANumber(t *testing.T) {
@@ -190,6 +199,29 @@ func TestEmissionPack_EvaluateRefusesWhatADecimalCannotHold(t *testing.T) {
 	_, err = p.Evaluate(grid2025(), mustParseDecimal("99999999999999999999999999999999999999"))
 	require.ErrorIs(t, err, ErrOverflow)
 	require.NotErrorIs(t, err, ErrUnrepresentable)
+}
+
+// TestEmissionPack_ARangeBeyondTheLimitsYieldsNoPartialResult: the value's
+// product fits and the upper bound's does not — 0.001 × 1000 = 1 while the
+// 38-digit bound × 1000 has 41 digits, and 0.001999999999999999 × 0.5 needs
+// 19 fractional digits. No partial quantity or range is returned.
+func TestEmissionPack_ARangeBeyondTheLimitsYieldsNoPartialResult(t *testing.T) {
+	const bound = `"upper":"99999999999999999999999999999999999999"`
+	for _, tc := range []struct {
+		name, upper, quantity string
+		want, other           error
+	}{
+		{"upper bound past 38 digits", bound, "1000", ErrOverflow, ErrUnrepresentable},
+		{"upper bound past 18 fractional digits", `"upper":"0.001999999999999999"`, "0.5", ErrUnrepresentable, ErrOverflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustParseEmissionPack(t, strings.Replace(wideRangePack, bound, tc.upper, 1))
+			r, err := p.Evaluate(on("X", "p", "u", "2026-06-15"), mustParseDecimal(tc.quantity))
+			require.ErrorIs(t, err, tc.want)
+			require.NotErrorIs(t, err, tc.other)
+			require.Equal(t, EmissionResult{}, r)
+		})
+	}
 }
 
 func TestParseEmissionPack_PinBindsTheExactBytes(t *testing.T) {
@@ -347,6 +379,26 @@ func TestLoadShippedEmissionPack_ShippedBytesMatchThePin(t *testing.T) {
 		FactorID: "synthetic.grid.energy", Version: 1, Unit: "gCO2e", Uncertainty: UncertaintyModeled,
 		Quantity: decPtr("0.966"), Bounds: &Bounds{Lower: decPtr("0.7"), Upper: decPtr("1.4")},
 	}, r)
+}
+
+// TestLoadShippedEmissionPack_RelocatedDirectoryStillPinned: through the
+// relocation variable the shipped pin still applies. One changed byte is
+// refused although the document still parses as the shipped pack.
+func TestLoadShippedEmissionPack_RelocatedDirectoryStillPinned(t *testing.T) {
+	shipped, err := os.ReadFile(filepath.Join(shippedEmissionDir(t), ShippedEmissionPackID+".json"))
+	require.NoError(t, err)
+	tampered := append([]byte{}, shipped...)
+	tampered[len(tampered)-1] = ' '
+	admitted, err := ParseEmissionPack(tampered)
+	require.NoError(t, err, "the changed copy is still the shipped pack, only its bytes differ")
+	require.Equal(t, ShippedEmissionPackID, admitted.Pin().PackID)
+
+	dir := t.TempDir()
+	writePack(t, dir, string(tampered))
+	t.Setenv(emissionAssetsEnv, dir)
+	p, err := LoadShippedEmissionPack("", "")
+	require.ErrorIs(t, err, ErrEmissionPackDigest)
+	require.Equal(t, EmissionPack{}, p)
 }
 
 func TestLoadShippedEmissionPack_UnavailableWithoutTheAsset(t *testing.T) {

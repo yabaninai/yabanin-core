@@ -1,8 +1,9 @@
 package dimensions
 
-// The emission-factor pack ships as an Apache asset beside the vertical and
-// residency packs and is read the same way: the exact bytes are checked
-// against a SHA-256 pin before anything in them is admitted.
+// The emission-factor pack is an Apache asset shipped beside the vertical and
+// residency packs in both gateway images and every standalone distribution,
+// and is read the same way: the exact bytes are checked against a SHA-256
+// pin before anything in them is admitted.
 
 import (
 	"errors"
@@ -71,7 +72,7 @@ func readEmissionPack(dir, digest string) (EmissionPack, error) {
 	}
 	root, err := packfile.OpenDirectory(dir)
 	if err != nil {
-		return EmissionPack{}, fmt.Errorf("%w: %s", ErrEmissionPackUnavailable, dir)
+		return EmissionPack{}, ErrEmissionPackUnavailable
 	}
 	raw, readErr := packfile.ReadPinned(root, ShippedEmissionPackID+".json", digest)
 	closeErr := root.Close()
@@ -79,7 +80,7 @@ func readEmissionPack(dir, digest string) (EmissionPack, error) {
 		return EmissionPack{}, ErrEmissionPackDigest
 	}
 	if readErr != nil || closeErr != nil {
-		return EmissionPack{}, fmt.Errorf("%w: %s", ErrEmissionPackUnavailable, dir)
+		return EmissionPack{}, ErrEmissionPackUnavailable
 	}
 	return ParseEmissionPack(raw)
 }

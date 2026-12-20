@@ -34,6 +34,10 @@ VERTICAL_PINS = {
     "packs/verticals/healthcare_phi.json": "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767",
     "packs/verticals/legal_privilege.json": "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424",
 }
+EMISSION_PINS = {
+    "packs/emissions/emission_factors_synthetic.json": "098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99",
+}
+INSTALLED_PINS = {**VERTICAL_PINS, **EMISSION_PINS}
 
 
 class ResidencyBundleTest(unittest.TestCase):
@@ -48,7 +52,7 @@ class ResidencyBundleTest(unittest.TestCase):
 
     def copy_repo(self, name):
         repo = self.workspace / name
-        for relative in (*INPUTS, *VERTICAL_PINS, SCRIPT):
+        for relative in (*INPUTS, *INSTALLED_PINS, SCRIPT):
             target = repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
@@ -80,9 +84,9 @@ class ResidencyBundleTest(unittest.TestCase):
             result = self.stage()
             self.assertEqual(result.returncode, 0, result.stderr)
             files = {str(p.relative_to(release)) for p in release.rglob("*") if p.is_file()}
-            self.assertEqual(files, {"yabanin", *PACK_PINS, *VERTICAL_PINS})
+            self.assertEqual(files, {"yabanin", *PACK_PINS, *INSTALLED_PINS})
             self.assertEqual((release / "yabanin").read_bytes(), b"sentinel")
-            for relative, pin in {**PACK_PINS, **VERTICAL_PINS}.items():
+            for relative, pin in {**PACK_PINS, **INSTALLED_PINS}.items():
                 path = release / relative
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), pin)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o644)
@@ -97,11 +101,11 @@ class ResidencyBundleTest(unittest.TestCase):
         subprocess.run(["bash", "-ec", command], cwd=self.workspace, check=True, capture_output=True,
                        env={"PATH": os.defpath, "RELEASE_DIR": str(release), "LC_ALL": "C"}, timeout=10)
         records = (release / "SHA256SUMS").read_text().splitlines()
-        for name, pin in {**PACK_PINS, **VERTICAL_PINS}.items():
+        for name, pin in {**PACK_PINS, **INSTALLED_PINS}.items():
             self.assertEqual([line for line in records if line.endswith(name)], [f"{pin}  {name}"])
 
-    def test_verticals_required_only_for_installation(self):
-        for relative in VERTICAL_PINS:
+    def test_verticals_and_emissions_required_only_for_installation(self):
+        for relative in INSTALLED_PINS:
             source = self.repo / relative
             original = source.read_bytes()
             source.write_bytes(original + b" ")
@@ -110,7 +114,8 @@ class ResidencyBundleTest(unittest.TestCase):
             self.assertEqual(self.stage().returncode, 1)
             self.assertFalse((self.output.parent / "packs").exists())
             source.write_bytes(original)
-        shutil.rmtree(self.repo / "packs/verticals")
+        for folder in ("verticals", "emissions"):
+            shutil.rmtree(self.repo / "packs" / folder)
         self.assertEqual(self.run_bundle(self.repo, self.output).returncode, 0)
 
     def test_audit_distribution_binds_binaries_and_pinned_companion(self):
@@ -131,7 +136,7 @@ class ResidencyBundleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         digest = hashlib.sha256(b"fixture").hexdigest()
         notices = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in ("LICENSE", "NOTICE")}
-        expected = {**PACK_PINS, **VERTICAL_PINS, **notices,
+        expected = {**PACK_PINS, **INSTALLED_PINS, **notices,
                     "yb-dev-linux-amd64": digest, "yb-dev-darwin-arm64": digest}
         self.assertCountEqual((dist / "SHA256SUMS").read_text().splitlines(),
                               [f"{pin}  {name}" for name, pin in expected.items()])
@@ -140,7 +145,7 @@ class ResidencyBundleTest(unittest.TestCase):
 
     def test_stage_never_repairs_a_modified_or_incomplete_installation(self):
         self.assertEqual(self.stage().returncode, 0)
-        for relative in VERTICAL_PINS:
+        for relative in INSTALLED_PINS:
             with self.subTest(profile=relative):
                 installed = self.output.parent / relative
                 source = self.repo / relative

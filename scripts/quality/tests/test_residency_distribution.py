@@ -17,7 +17,8 @@ PROFILES = tuple(f"packs/residency/{name}.json" for name in (
 )) + tuple(f"packs/verticals/{name}.json" for name in (
     "carbon_brsr", "defense_itar", "education_ferpa", "finance_rbi",
     "halal_bpjph", "healthcare_phi", "legal_privilege",
-))
+)) + ("packs/emissions/emission_factors_synthetic.json",)
+PACK_DIRECTORIES = ("packs/residency", "packs/verticals", "packs/emissions")
 
 
 def digest(path):
@@ -72,8 +73,9 @@ class DistributionTest(unittest.TestCase):
         for name in ("yabanin", "yabanin-gateway"):
             with self.subTest(target=name), tempfile.TemporaryDirectory() as base:
                 root = Path(base) / "release"
-                (root / "packs/residency").mkdir(parents=True)
-                (root / "packs/verticals").mkdir()
+                (root / "packs").mkdir(parents=True)
+                for directory in PACK_DIRECTORIES:
+                    (root / directory).mkdir()
                 fixture(root, name)
                 for path in PROFILES:
                     shutil.copyfile(ROOT / path, root / path)
@@ -97,7 +99,7 @@ class DistributionTest(unittest.TestCase):
                         shutil.copyfile(ROOT / path, root / path)
 
     def test_linked_directory_is_rejected_even_when_all_files_match(self):
-        for directory in ("packs/residency", "packs/verticals"):
+        for directory in PACK_DIRECTORIES:
             with self.subTest(directory=directory), tempfile.TemporaryDirectory() as base:
                 root = Path(base) / "release"
                 (root / "packs").mkdir(parents=True)

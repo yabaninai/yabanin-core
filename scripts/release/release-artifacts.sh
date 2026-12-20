@@ -318,7 +318,7 @@ for entry in $UNIFIED $SERVICES; do
         -o "$RELEASE_DIR/$name" "./$dir" || exit 1
 done
 echo "computing SHA256SUMS"
-(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* packs/residency/*.json packs/verticals/*.json > SHA256SUMS && cat SHA256SUMS)
+(cd "$RELEASE_DIR" && shasum -a 256 yabanin yabanin-* packs/residency/*.json packs/verticals/*.json packs/emissions/*.json > SHA256SUMS && cat SHA256SUMS)
 echo "generating SBOM"
 if command -v syft > /dev/null 2>&1; then
     # An absent scanner permits a fallback. An installed scanner that fails must stop the build.

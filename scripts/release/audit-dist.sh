@@ -27,5 +27,5 @@ done
 [ -n "${binaries[*]-}" ] || { echo "No yb build platforms selected" >&2; exit 1; }
 echo "computing SHA256SUMS"
 cd dist
-shasum -a 256 "${binaries[@]}" LICENSE NOTICE packs/residency/*.json packs/verticals/*.json > SHA256SUMS
+shasum -a 256 "${binaries[@]}" LICENSE NOTICE packs/residency/*.json packs/verticals/*.json packs/emissions/*.json > SHA256SUMS
 cat SHA256SUMS

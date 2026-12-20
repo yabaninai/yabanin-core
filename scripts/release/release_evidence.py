@@ -1881,6 +1881,7 @@ _GATEWAY_PACKS = (
     "packs/verticals/education_ferpa.json", "packs/verticals/finance_rbi.json",
     "packs/verticals/halal_bpjph.json", "packs/verticals/healthcare_phi.json",
     "packs/verticals/legal_privilege.json",
+    "packs/emissions/emission_factors_synthetic.json",
 )
 
 
@@ -1903,13 +1904,15 @@ def _pack_file_failure(source: Path, shipped: Path, digests: list[str], pin: str
 
 def _gateway_pack_failures(root: Path, dist: Path, lines: list[str]) -> list[str]:
     for directory in (root / "packs", root / "packs/residency", root / "packs/verticals",
-                      dist / "packs", dist / "packs/residency", dist / "packs/verticals"):
+                      root / "packs/emissions", dist / "packs", dist / "packs/residency",
+                      dist / "packs/verticals", dist / "packs/emissions"):
         if directory.is_symlink() or not directory.is_dir():
             return [f"distribution: {directory.relative_to(root)} is not a non-symlink directory"]
 
     records = [line.partition(" ") for line in lines]
     fails = []
-    pins = dict(residency_bundle.RESIDENCY_INPUTS + residency_bundle.VERTICAL_INPUTS)
+    pins = dict(residency_bundle.RESIDENCY_INPUTS + residency_bundle.VERTICAL_INPUTS
+                + residency_bundle.EMISSION_INPUTS)
     for rel in _GATEWAY_PACKS:
         digests = [digest for digest, _, field in records if field in (" " + rel, "*" + rel)]
         problem = _pack_file_failure(root / rel, dist / rel, digests, pins.get(rel))
