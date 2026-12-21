@@ -63,7 +63,7 @@ func TestPackServiceProgramsPinPerOrganizationInFileOrder(t *testing.T) {
 	t.Setenv("YABANIN_PACK_SERVICE_PROGRAMS_FILE", "")
 	pinned, err = loadPins(t)
 	require.NoError(t, err)
-	require.Nil(t, pinned, "an unset file pins nothing")
+	require.Empty(t, pinned, "an unset file pins nothing")
 }
 
 func TestPackServiceProgramsRefuseUnusablePins(t *testing.T) {
