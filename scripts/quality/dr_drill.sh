@@ -98,7 +98,9 @@ echo "  ✓ up→down→up cycle idempotent (disposable PG)"
 
 echo "== profile: restore (pg_dump → second container → inventory parity)"
 PG="dr-pg-$$"; PG2="dr-pg2-$$"; PW="drill-$$"
-PORT1=$((20000 + $$ % 20000)); PORT2=$((PORT1 + 1))
+# Stay below the ephemeral range so an unrelated outgoing connection
+# cannot hold the drill's host port when the container binds it.
+PORT1=$((20000 + $$ % 12000)); PORT2=$((PORT1 + 1))
 cleanup() { docker rm -f "$PG" "$PG2" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
