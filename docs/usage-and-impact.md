@@ -334,6 +334,70 @@ Limitation: this revision provides the evaluator and the loader only. No
 store operation, API route, dashboard or startup step applies or loads a
 factor yet, and the synthetic pack is not a verified emissions inventory.
 
+### Internal eco units and carbon-credit evidence (separate ledgers)
+
+Preview3 adds two organization-scoped ledgers that share nothing with each
+other or with any accounting table (migration 0043). Neither is a balance
+in the sense of the Units & spend cards above, and neither feeds them.
+
+**Internal eco units.** A unit version is data: a `unit` name, a `version`,
+the declared CO2e unit (`gCO2e`), an exact decimal ratio — a `co2e_quantity`
+of CO2e per `per` units — and the emission-factor version it cites. The
+store admits a version against an admitted emission-factor pack (the
+shipped synthetic pack or an operator's pinned replacement), and the unit
+inherits that factor version's uncertainty class, `measured` or `modeled`.
+A factor the pack does not declare, or declares without a value, lends no
+class, and the version is refused. A stored version is never updated:
+registering the same definition again returns it, another definition under
+the same unit and version is refused, and a changed ratio lands as the next
+version.
+
+A unit **balance** is not stored. It is derived by one read over the
+recorded emission results of one organization and one tenant: every exact
+result in grams CO2e is summed once and converted once
+(`sum × per ÷ co2e_quantity`), and the conversion is exact or refused — a
+result beyond 38 significant digits is an overflow, and a ratio with no
+exact decimal form at 18 fractional digits is an inexact error; nothing is
+rounded. Money and every other unit never match the read, so a balance never
+derives from spend, credits or prices. An estimated or unknown result carries
+no exact quantity: it is counted in the balance's `excluded` count and never
+summed, so a balance with `excluded > 0` is not the organization's whole
+emission record. A result that a stored correction supersedes is left out
+and its successor counts. No results at all is the known zero. The balance
+carries the unit version, the inherited uncertainty class and the factor
+reference.
+
+**Carbon-credit evidence.** A certificate record states what the
+organization holds: registry id, serial, vintage, an exact quantity, the
+registry's issued instant and a status. Its lifecycle is its own:
+`recorded` → `retired` → `expired` or `revoked`. Recording stores the record
+once. Recording it again is a replay that answers with the stored record and
+its current status, while the same registry and serial with another vintage,
+quantity or issued instant is a conflict and never an update. Retiring
+stores the SHA-256 of the retirement evidence and the retirement instant;
+retiring again with the same evidence is a replay, and other evidence is a
+conflict. A retired certificate then expires or is revoked with its
+retirement facts as recorded; a certificate that was never retired never
+leaves `recorded`. Every write is one transaction, and every lifecycle write
+is guarded by the status the record was read in, so a repeated or concurrent
+step cannot move a certificate twice.
+
+Recording a certificate verifies nothing. The status `recorded` means only
+that the organization wrote the record: no registry is consulted, the
+evidence digest is not checked against any document by this release, and
+recording or retiring a certificate changes no recorded emission result and
+no unit balance. The certificate table has no foreign key into any
+accounting table on purpose. These records are evidence an organization
+keeps. They are not a verified offset, a net-emissions figure or a
+compliance claim.
+
+Limits: this revision provides storage and store operations only. No API
+route, dashboard or startup step registers a unit, derives a balance,
+records a certificate or moves its lifecycle yet. Certificate instants must
+be microsecond-aligned; the store refuses a finer instant rather than let
+the storage carrier truncate it. A downgrade from 0043 drops both ledgers
+with their rows.
+
 Limitation: persistence semantics only. Only the admin API's observation
 ingest and the store operations write these components — there is no gateway
 ingestion, no correction lineage application in reads (stored correction
