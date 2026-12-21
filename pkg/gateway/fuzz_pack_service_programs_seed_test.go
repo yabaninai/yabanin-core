@@ -26,8 +26,9 @@ func fuzzSeedPackServicePrograms(f *fuzzSeedRegistrar) {
 }
 
 // packServiceProgramsSeedPinsVerified covers loadPackServicePrograms: the good
-// snapshot, an unset file, and every refusal naming the program. The fuzzed text
-// is what the changed file contains under an unchanged pin.
+// snapshot, an unset file, and every refusal naming the program or the startup
+// file. The fuzzed text is what the changed file contains under an unchanged
+// pin, and a setting that names no absolute file.
 func packServiceProgramsSeedPinsVerified(t *testing.T, text string) {
 	t.Helper()
 	const org = packServiceTestOrg
@@ -37,6 +38,7 @@ func packServiceProgramsSeedPinsVerified(t *testing.T, text string) {
 	high := strings.NewReplacer(`"scan.check.profile"`, `"high.profile"`,
 		`"remote_evaluate","min_major":1,"max_major":1`, `"remote_evaluate","min_major":3,"max_major":4`).Replace(packServiceProgramDocument("scan.check.profile", "scan.check", "marker", "mandatory", "5s"))
 	highPath, highPin := writeProgramFile(t, "high.profile", high)
+	marker := filepath.Join(verticalTestEnv(t), educationID+".json")
 	pinPrograms(t, programPin(org, local, "GLOBAL", localPin), programPin(packServiceSecondOrg, scan, "GLOBAL", scanPin), programPin(org, scan, "GLOBAL", scanPin))
 	pinned, err := loadPins(t)
 	require.NoError(t, err)
@@ -59,6 +61,7 @@ func packServiceProgramsSeedPinsVerified(t *testing.T, text string) {
 		{name: "region mismatch", row: programPin(org, regionPath, "US", regionPin), want: profile.ErrInvalid},
 		{name: "missing file", row: programPin(org, filepath.Join(t.TempDir(), "absent.profile.json"), "GLOBAL", scanPin), want: profile.ErrUnavailable},
 		{name: "capability above the host", row: programPin(org, highPath, "GLOBAL", highPin), want: profile.ErrCapability, reason: "remote_evaluate requires [3,4]"},
+		{name: "profile without a program", row: programPin(org, marker, "US", educationDigest), want: profile.ErrCapability},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.arrange != nil {
@@ -70,6 +73,20 @@ func packServiceProgramsSeedPinsVerified(t *testing.T, text string) {
 			require.ErrorIs(t, err, tc.want)
 			require.ErrorContains(t, err, "pack service programs: organization "+org+": ", "the refusal names the organization and its program")
 			require.ErrorContains(t, err, tc.reason)
+		})
+	}
+
+	unusable := filepath.Join(t.TempDir(), "programs.json")
+	require.NoError(t, os.WriteFile(unusable, []byte(`{"programs":[{"org_id":"not-a-uuid"}]}`), 0o600))
+	for _, tc := range []struct{ name, setting, reason string }{
+		{name: "relative path", setting: text, reason: "expected absolute file path"},
+		{name: "invalid document", setting: unusable, reason: "program 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("YABANIN_PACK_SERVICE_PROGRAMS_FILE", tc.setting)
+			pinned, err := loadPins(t)
+			require.Nil(t, pinned, "an unusable startup file pins nothing")
+			require.ErrorContains(t, err, "pack service programs: "+tc.reason)
 		})
 	}
 }
@@ -91,6 +108,22 @@ func packServiceProgramsSeedSelection(t *testing.T, text string) {
 	foreign, err := packServiceSelection(nil, pinned, text)
 	require.NoError(t, err)
 	require.Equal(t, packServiceAssignment{}, foreign)
+
+	// A program without a check is skipped after a check, and selects nothing alone.
+	local, localPin := writeProgramFile(t, "local_only.profile", packServiceSeedLocalProgram)
+	pinPrograms(t, programPin(org, scan, "GLOBAL", scanPin), programPin(org, local, "GLOBAL", localPin))
+	withLocal, err := loadPins(t)
+	require.NoError(t, err)
+	require.Equal(t, []string{"scan.check", ""}, packServiceCheckIDs(withLocal[org]))
+	skipped, err := packServiceSelection(nil, withLocal, org)
+	require.NoError(t, err)
+	require.Equal(t, "scan.check", skipped.decl.ID, "a program without a check neither selects nor makes the choice ambiguous")
+	pinPrograms(t, programPin(org, local, "GLOBAL", localPin))
+	onlyLocal, err := loadPins(t)
+	require.NoError(t, err)
+	unchosen, err := packServiceSelection(nil, onlyLocal, org)
+	require.NoError(t, err)
+	require.Equal(t, packServiceAssignment{}, unchosen)
 
 	none, err := packServiceEnabledCheck(nil, org)
 	require.NoError(t, err)

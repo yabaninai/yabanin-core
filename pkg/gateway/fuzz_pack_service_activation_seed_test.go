@@ -32,6 +32,7 @@ func fuzzSeedPackServiceActivation(f *fuzzSeedRegistrar) {
 		packServiceSeedStartupRefusals,
 		packServiceSeedSelectionSkipsOtherPacks,
 		packServiceSeedStartupWiringRefuses,
+		packServiceSeedRuntimeRefusesAllowList,
 		packServiceSeedMandatoryOutcomes,
 		packServiceSeedAdvisoryCoverage,
 		packServiceSeedUnassignedAndDisabled,
@@ -220,6 +221,51 @@ func packServiceSeedStartupWiringRefuses(t *testing.T, _ string) {
 	gw, err = buildGateway(cfg, nil, nil, fuzzDiscardLogger(), t.Context(), JWTWiring{}, CircuitScopeWiring{})
 	require.NoError(t, err)
 	require.Nil(t, gw.packServices, "an unset file installs nothing")
+}
+
+// packServiceSeedRuntimeRefusesAllowList covers the builder's own guard. The
+// loader refuses an unparseable allow-list before any row reaches the builder,
+// so the posture hands the builder rows that loader accepted. The fuzzed text
+// is a setting no origin list can contain.
+func packServiceSeedRuntimeRefusesAllowList(t *testing.T, text string) {
+	t.Helper()
+	c := newPackServiceChat(t, packServiceTestReply(packServiceNoFindings))
+	c.assign(t, packServiceTestOrg, "scan.check", "marker", "mandatory", "5s")
+	name := filepath.Join(t.TempDir(), "services.json")
+	require.NoError(t, os.WriteFile(name, []byte(c.document()), 0o600))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packServiceAuthRef), []byte("sample-token\n"), 0o600))
+	t.Setenv("YABANIN_PACK_SERVICES_FILE", name)
+	t.Setenv("YABANIN_PACK_SERVICE_CREDENTIALS_DIR", dir)
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", c.service.server.URL)
+	rows, err := c.gw.cfg.PackServices()
+	require.NoError(t, err)
+	var lists []config.PackServiceAllowedOrigins
+	t.Cleanup(swapFor(&packServiceTransportFor, func(allowed config.PackServiceAllowedOrigins) *packServiceTransport {
+		lists = append(lists, allowed)
+		return c.service.transportWith(allowed)
+	}))
+	w := &gatewayWiring{cfg: c.gw.cfg, l: c.gw.log}
+	runtime, err := buildPackServiceRuntime(w, c.gw, rows)
+	require.NoError(t, err)
+	require.NotNil(t, runtime, "the listed origin builds the whole snapshot")
+	require.True(t, lists[0].AdmitsDial(strings.TrimPrefix(c.service.server.URL, "https://")),
+		"the transport re-checks the operator's list at every dial")
+
+	for _, tc := range []struct{ setting, reason string }{
+		{setting: text, reason: "expected HTTPS origin without path"},
+		{setting: "https://*.example.test", reason: "wildcard origin forbidden"},
+		{setting: c.service.server.URL + ",", reason: "expected an origin"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", tc.setting)
+			runtime, err := buildPackServiceRuntime(w, c.gw, rows)
+			require.ErrorContains(t, err, "pack services: YABANIN_PACK_SERVICE_ALLOWED_ORIGINS")
+			require.ErrorContains(t, err, tc.reason)
+			require.Nil(t, runtime, "an unparseable allow-list installs no runtime")
+			require.Len(t, lists, 1, "and builds no transport")
+		})
+	}
 }
 
 func packServiceSeedMandatoryOutcomes(t *testing.T, _ string) {

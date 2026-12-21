@@ -195,27 +195,30 @@ test('AC-VIEW-HISTORY returns from an opened row to the same list on Back and re
   ])
   await expectTable(page, a, served)
   const drawer = page.getByRole('dialog', { name: 'Request details' })
+  // The chooser exists only for a selected row, so the list state is read from the hash.
   const view = page.getByRole('combobox', { name: 'Request view' })
-  await expect(view).toHaveValue('table')
   await expect(drawer).toHaveCount(0)
   expectUrlScope(page, a)
   const listParams = hashParams(page)
+  expect(listParams.get('view')).toBe('table')
   for (const key of ['inspect', 'selected', 'row_key']) expect(listParams.has(key), key).toBe(false)
   const listUrl = page.url()
 
   await openRowFromList(page, served)
   expectOpenRowUrl(page, a, served, rowKey)
+  await expect(view).toHaveValue('inspector')
   const detailUrl = page.url()
   expect(detailUrl).not.toBe(listUrl)
 
   await page.goBack()
   await expect(drawer).toHaveCount(0)
   await expectTable(page, a, served)
-  await expect(view).toHaveValue('table')
+  expect(hashParams(page).get('view')).toBe('table')
   expect(page.url()).toBe(listUrl)
 
   await page.goForward()
   await expectDetail(page, served)
+  await expect(view).toHaveValue('inspector')
   expect(page.url()).toBe(detailUrl)
 })
 
