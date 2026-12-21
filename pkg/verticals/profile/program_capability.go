@@ -16,8 +16,17 @@ type CapabilitySet struct {
 	localOperators, costRecords, remoteLookup, remoteEvaluate int
 }
 
-func defaultCapabilities() CapabilitySet {
+// DefaultCapabilities describes a host running this package's local operators
+// and cost records, and no remote service.
+func DefaultCapabilities() CapabilitySet {
 	return CapabilitySet{localOperators: 1, costRecords: 1}
+}
+
+// WithRemoteEvaluate returns c with remote_evaluate installed at major. A host
+// grants it only when it discharges a program's service checks itself.
+func (c CapabilitySet) WithRemoteEvaluate(major int) CapabilitySet {
+	c.remoteEvaluate = major
+	return c
 }
 
 func (c CapabilitySet) major(name string) int {

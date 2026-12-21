@@ -78,8 +78,41 @@ func swapFor[T any](slot *T, value T) func() {
 // operator binding. The profile's own matcher declares the finding type a reply may carry.
 func (c *packServiceChat) assign(t *testing.T, org, serviceID, findingType, effect, deadline string) {
 	t.Helper()
-	packID, dir := serviceID+".profile", t.TempDir()
-	raw := `{"schema_version":"vertical.profile.v1","pack_id":"` + packID + `","pack_version":"1","region":"GLOBAL","name":"Fixture","description":"Synthetic service check",
+	c.bind(org, serviceID, deadline)
+	packID := serviceID + ".profile"
+	raw := packServiceProgramDocument(packID, serviceID, findingType, effect, deadline)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packID+".json"), []byte(raw), 0o600))
+	pack, err := profile.LoadServiceProgram(dir, packID, "GLOBAL", fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
+	require.NoError(t, err)
+	if c.gw.verticalReg == nil {
+		c.gw.verticalReg = verticals.NewRegistry()
+	}
+	require.NoError(t, c.gw.verticalReg.Register(pack))
+	require.NoError(t, c.gw.verticalReg.EnableFor(org, packID))
+}
+
+// bind adds the operator binding for the organization's service check.
+func (c *packServiceChat) bind(org, serviceID, deadline string) {
+	price := `,"price":{"provider":"pack-service","model":"test-check","sha256":"` + c.prices.Provenance().SHA256 + `"}`
+	c.bindings = append(c.bindings, packServiceBindingRow(org, serviceID, c.service.server.URL, deadline, price))
+}
+
+// packServiceBindingRow is one operator binding: a literal HTTPS origin and path
+// plus the caps the fixture program declares; price is an optional member suffix.
+func packServiceBindingRow(org, serviceID, origin, deadline, price string) string {
+	return `{"org_id":"` + org + `","id":"` + serviceID + `","target":"fixture","revision":"v1","enabled":true,"method":"POST",
+"origin":"` + origin + `","path":"/` + serviceID + `/v1","operation":"chat_input_text","purpose":"check","data_class":"sample","recipient_role":"processor",
+"permitted_fields":["prompt"],"processing_location":"SG","storage_location":"SG","evidence_expires":"2030-01-01T00:00:00Z",
+"input":{"id":"service.text-input.v1","sha256":"190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"},
+"output":{"id":"service.findings.v1","sha256":"2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"},
+"credential_ref":"` + packServiceAuthRef + `","deadline":"` + deadline + `","request_byte_cap":64,"reply_byte_cap":1024,"max_in_flight":2,"max_cost":100000` + price + `}`
+}
+
+// packServiceProgramDocument is a synthetic service program whose one check is
+// declared for the service ID; it is pinned by both the vertical and pin paths.
+func packServiceProgramDocument(packID, serviceID, findingType, effect, deadline string) string {
+	return `{"schema_version":"vertical.profile.v1","pack_id":"` + packID + `","pack_version":"1","region":"GLOBAL","name":"Fixture","description":"Synthetic service check",
 "defaults":{"allowed_jurisdictions":["GLOBAL"],"allowed_model_families":["local"],"cross_border_allowed":false,"data_residency":"GLOBAL"},
 "program":{"version":2,"requires":{"local_operators":{"min_major":1,"max_major":1}},"services":[
 {"id":"` + serviceID + `","capability":"remote_evaluate","min_major":1,"max_major":1,
@@ -91,21 +124,6 @@ func (c *packServiceChat) assign(t *testing.T, org, serviceID, findingType, effe
 "evaluate":{"reason":"empty","checks":[]},
 "transform":{"metadata_init":"on_write","steps":[{"op":"service_check","service_id":"` + serviceID + `"}]},
 "report":{"encoding":"json_v1","fields":[{"name":"count","kind":"number","value":0}]}}}`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packID+".json"), []byte(raw), 0o600))
-	pack, err := profile.LoadServiceProgram(dir, packID, "GLOBAL", fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
-	require.NoError(t, err)
-	if c.gw.verticalReg == nil {
-		c.gw.verticalReg = verticals.NewRegistry()
-	}
-	require.NoError(t, c.gw.verticalReg.Register(pack))
-	require.NoError(t, c.gw.verticalReg.EnableFor(org, packID))
-	c.bindings = append(c.bindings, `{"org_id":"`+org+`","id":"`+serviceID+`","target":"fixture","revision":"v1","enabled":true,"method":"POST",
-"origin":"`+c.service.server.URL+`","path":"/`+serviceID+`/v1","operation":"chat_input_text","purpose":"check","data_class":"sample","recipient_role":"processor",
-"permitted_fields":["prompt"],"processing_location":"SG","storage_location":"SG","evidence_expires":"2030-01-01T00:00:00Z",
-"input":{"id":"service.text-input.v1","sha256":"190dc6cb959c4f4d22d83a1ed04b34490f32b9d3cfbb27bf5f92a776e1632ef7"},
-"output":{"id":"service.findings.v1","sha256":"2f50aebc6ef16b10a443956dc6f7e47a1c42e31e7ae4d6d374094edb2b0fbfa5"},
-"credential_ref":"`+packServiceAuthRef+`","deadline":"`+deadline+`","request_byte_cap":64,"reply_byte_cap":1024,"max_in_flight":2,"max_cost":100000,
-"price":{"provider":"pack-service","model":"test-check","sha256":"`+c.prices.Provenance().SHA256+`"}}`)
 }
 
 // install points the startup variables at a fresh bindings file, the fixture's

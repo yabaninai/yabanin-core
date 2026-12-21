@@ -38,7 +38,7 @@ func TestPinnedServiceSnapshot(t *testing.T) {
 	p, err := Load(dir, "example.local", "GLOBAL", pin)
 	require.Nil(t, p)
 	require.ErrorIs(t, err, ErrCapability)
-	host := defaultCapabilities()
+	host := DefaultCapabilities()
 	host.remoteEvaluate = 2
 	p, err = load(dir, "example.local", "GLOBAL", pin, false, host)
 	require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestInvalidServiceAdmission(t *testing.T) {
 			dir := t.TempDir()
 			raw := strings.Replace(serviceProfile, tc.from, tc.to, 1)
 			raw = strings.Replace(raw, `"encoding":"json_v1"`, `"encoding":"bad"`, 1)
-			host := defaultCapabilities()
+			host := DefaultCapabilities()
 			host.remoteEvaluate = 2
 			p, err := load(dir, "example.local", "GLOBAL", pinService(t, dir, raw), false, host)
 			require.Nil(t, p)
@@ -119,7 +119,7 @@ func TestV1ServiceCheckRejectedBeforeMatcherCompilation(t *testing.T) {
 func TestServiceDeclarationWithoutCheck(t *testing.T) {
 	dir := t.TempDir()
 	raw := strings.NewReplacer(sampleCheck, "", `"mandatory"`, `"advisory"`).Replace(serviceProfile)
-	host := defaultCapabilities()
+	host := DefaultCapabilities()
 	host.remoteEvaluate = 1
 	p, err := load(dir, "example.local", "GLOBAL", pinService(t, dir, raw), false, host)
 	require.NoError(t, err)

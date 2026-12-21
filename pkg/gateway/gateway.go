@@ -1769,6 +1769,9 @@ type gatewayCompliance struct {
 	// PC2: vertical compliance packs registry.
 	verticalReg *verticals.Registry
 
+	// Operator-pinned service programs from the startup file; nil = none pinned.
+	packPrograms packServicePrograms
+
 	// Scoped pack service checks installed from the startup file; nil = none installed.
 	packServices *packServiceRuntime
 

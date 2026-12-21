@@ -191,11 +191,11 @@ func packServiceSeedSelectionSkipsOtherPacks(t *testing.T, _ string) {
 	rec := packServiceChatPost(t, c.gw, packServiceTestOrg, packServiceChatBody)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "clean", rec.Header().Get(packServiceCoverageHeader))
-	// Without a registry nothing is selected, so no binding has a grant.
-	none, err := packServiceSelection(nil, packServiceTestOrg)
+	// Without a registry or pins nothing is selected, so no binding has a grant.
+	none, err := packServiceSelection(nil, nil, packServiceTestOrg)
 	require.NoError(t, err)
 	require.Equal(t, packServiceAssignment{}, none)
-	unassigned, err := packServiceAssignments(nil, []config.PackService{{OrgID: packServiceTestOrg}})
+	unassigned, err := packServiceAssignments(nil, nil, []config.PackService{{OrgID: packServiceTestOrg}})
 	require.NoError(t, err)
 	require.Empty(t, unassigned)
 }

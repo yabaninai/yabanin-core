@@ -21,8 +21,12 @@ import (
 	"github.com/reireirei/yabanin/pkg/verticals/profile"
 )
 
-const maxServicesFile = 256 << 10
-const maxBindings = 256
+const (
+	maxServicesFile     = 256 << 10
+	maxBindings         = 256
+	packServicesLabel   = "pack services"
+	packServicesFileEnv = "YABANIN_PACK_SERVICES_FILE"
+)
 
 // PackServicePricePin selects a row in an operator snapshot; the digest also pins its as-of date.
 type PackServicePricePin struct {
@@ -71,15 +75,8 @@ type PackService struct {
 
 // PackServices loads one startup snapshot. An unset path grants no bindings.
 func (gw Gateway) PackServices() ([]PackService, error) {
-	name := os.Getenv("YABANIN_PACK_SERVICES_FILE")
-	if name == "" {
-		return nil, nil
-	}
-	if !filepath.IsAbs(name) {
-		return nil, errors.New("pack services: expected absolute file path")
-	}
-	raw, err := readServiceFile(name)
-	if err != nil {
+	raw, err := startupFile(packServicesFileEnv, packServicesLabel)
+	if err != nil || raw == nil {
 		return nil, err
 	}
 	rows, err := decodePackServices(raw)
@@ -107,9 +104,22 @@ func refuseUnlistedPins(rows []PackService, allowed PackServiceAllowedOrigins) e
 	return nil
 }
 
-// readServiceFile opens the file below its parent directory as an os.Root, so
+// startupFile reads the bounded regular file an absolute setting names. An unset
+// setting installs nothing.
+func startupFile(env, label string) ([]byte, error) {
+	name := os.Getenv(env)
+	if name == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(name) {
+		return nil, errors.New(label + ": expected absolute file path")
+	}
+	return readStartupFile(label, name)
+}
+
+// readStartupFile opens the file below its parent directory as an os.Root, so
 // a symlink swapped in at the configured path cannot redirect the read.
-func readServiceFile(name string) (raw []byte, err error) {
+func readStartupFile(label, name string) (raw []byte, err error) {
 	dir, base := filepath.Split(name)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -118,7 +128,7 @@ func readServiceFile(name string) (raw []byte, err error) {
 	defer func() { err = errors.Join(err, root.Close()) }()
 	before, err := root.Lstat(base)
 	if err != nil || !before.Mode().IsRegular() {
-		return nil, errors.New("pack services: expected regular file")
+		return nil, errors.New(label + ": expected regular file")
 	}
 	f, err := root.Open(base)
 	if err != nil {
@@ -127,7 +137,7 @@ func readServiceFile(name string) (raw []byte, err error) {
 	defer f.Close()
 	after, err := f.Stat()
 	if err != nil || !os.SameFile(before, after) {
-		return nil, errors.New("pack services: file changed")
+		return nil, errors.New(label + ": file changed")
 	}
 	return io.ReadAll(io.LimitReader(f, maxServicesFile+1))
 }
@@ -145,7 +155,7 @@ func decodePackServices(raw []byte) ([]PackService, error) {
 	var doc struct {
 		Bindings []jsontext.Value `json:"bindings"`
 	}
-	if err := decodeServiceJSON(raw, &doc); err != nil {
+	if err := decodeStartupJSON(packServicesLabel, raw, &doc); err != nil {
 		return nil, err
 	}
 	if doc.Bindings == nil || len(doc.Bindings) > maxBindings {
@@ -174,7 +184,7 @@ func decodeBinding(row jsontext.Value) (PackService, error) {
 		Duration string `json:"deadline"`
 		Cost     *int64 `json:"max_cost"`
 	}
-	if err := decodeServiceJSON(row, &wire); err != nil {
+	if err := decodeStartupJSON(packServicesLabel, row, &wire); err != nil {
 		return PackService{}, err
 	}
 	if wire.Cost == nil {
@@ -190,24 +200,24 @@ func decodeBinding(row jsontext.Value) (PackService, error) {
 	return b, b.Validate()
 }
 
-func decodeServiceJSON(raw []byte, dst any) error {
+// decodeStartupJSON refuses unknown and duplicate members under the file's label.
+func decodeStartupJSON(label string, raw []byte, dst any) error {
 	err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true))
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, jsontext.ErrDuplicateName):
-		return errors.New("pack services: duplicate key")
+		return errors.New(label + ": duplicate key")
 	case errors.Is(err, jsonv2.ErrUnknownName):
-		return errors.New("pack services: unknown member")
+		return errors.New(label + ": unknown member")
 	default:
-		return errors.New("pack services: invalid JSON or field type")
+		return errors.New(label + ": invalid JSON or field type")
 	}
 }
 
 // Validate reports whether every member is explicit, canonical and within its cap.
 func (b PackService) Validate() error {
-	org, err := uuid.Parse(b.OrgID)
-	if err != nil || org == uuid.Nil || org.String() != b.OrgID {
+	if !canonicalOrg(b.OrgID) {
 		return errors.New("expected canonical org UUID")
 	}
 	if err := b.validateIdentifiers(); err != nil {
@@ -222,6 +232,13 @@ func (b PackService) Validate() error {
 		return err
 	}
 	return b.validateEndpoint()
+}
+
+// canonicalOrg reports whether s spells a non-nil UUID exactly as the gateway
+// spells it, so a startup row cannot miss its organization over letter case.
+func canonicalOrg(s string) bool {
+	org, err := uuid.Parse(s)
+	return err == nil && org != uuid.Nil && org.String() == s
 }
 
 func (b PackService) validateIdentifiers() error {

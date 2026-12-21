@@ -238,6 +238,7 @@ than deriving environment names from arbitrary YAML field names.
 | `YABANIN_ENCRYPTION_KEY` | Stored-credential encryption key |
 | `YABANIN_CONFIG_STRICT` | Fail config loading on malformed supported numeric environment values |
 | `YABANIN_PACK_SERVICES_FILE` | Startup bindings for [vertical service checks](vertical-profiles.md#gateway-service-checks); unset installs none |
+| `YABANIN_PACK_SERVICE_PROGRAMS_FILE` | Startup [service program pins](vertical-profiles.md#operator-pinned-service-programs) per organization; unset pins none |
 | `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` | One bearer token file per binding `credential_ref` |
 | `YABANIN_PACK_SERVICE_ALLOWED_ORIGINS` | Comma-separated exact `https://host[:port]` origins a binding may pin when its host is an IP literal; checked again before every dial; a change requires a restart |
 

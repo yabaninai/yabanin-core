@@ -166,11 +166,12 @@ service declaration, set the nested `program.version` to `2`. Keep the local
 program's `requires`, `evaluate`, `transform` and `report`. Add `services`
 with 1–16 unique logical IDs. Each declaration is a capability requirement;
 the installed major must fall between `min_major` and `max_major`, inclusive.
-Core supplies `local_operators` and `cost_records` at major 1. Neither
-`remote_lookup` nor `remote_evaluate` is installed, so `profile.Load` refuses
-a service program with `ErrCapability`. Inspection does not contact a service.
-`profile.LoadServiceProgram` admits a service program to a host that executes
-its checks itself.
+Core supplies `local_operators` and `cost_records` at major 1. `profile.Load`
+grants neither `remote_lookup` nor `remote_evaluate`, so it refuses a service
+program with `ErrCapability`. Inspection does not contact a service.
+`profile.LoadForHost` admits a service program to a host that passes the
+capabilities it discharges itself; `profile.LoadServiceProgram` is that load
+with `remote_evaluate` at major 1.
 
 Example `services` entry (synthetic schema pins):
 
@@ -256,3 +257,33 @@ toward `gateway_vertical_chat_outcomes_total` as `denied` or `annotated`.
 The shipped education and legal adapters load marker-based profiles only. No
 shipped assignable profile declares a service, so activation needs a
 program-capable profile revision that this release does not ship.
+
+## Operator-pinned service programs
+
+`YABANIN_PACK_SERVICE_PROGRAMS_FILE` names an absolute JSON file with a
+`programs` array. Each row pins one program file for one organization:
+`org_id`, the canonical lowercase UUID; `path`, the absolute location of a
+`<pack_id>.json` file; `region`, the region of its documented identity; and
+`sha256`, the lowercase digest of its bytes. The digest below is a placeholder.
+
+```json
+{"programs":[
+  {"org_id":"00000000-0000-4000-8000-000000000000",
+   "path":"/etc/yabanin/programs/scan.check.profile.json",
+   "region":"GLOBAL",
+   "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+]}
+```
+
+The gateway verifies every pinned program at startup with `remote_evaluate`
+at major 1, which it grants because it runs the checks itself. A missing,
+changed or mismatched file stops startup and names the path; nothing is pinned
+partially. A duplicate organization and path pair, more than 256 rows and a
+file above 256 KiB are refused. One file may serve several organizations, and a
+pin needs no vertical assignment.
+
+A pinned program is never a vertical and receives no chat traffic. Its check
+is what lets `YABANIN_PACK_SERVICES_FILE` hold a binding for that
+organization; a binding for an organization without a selected check still
+stops startup. The check itself runs only from the transform of an assigned
+profile, as described above.
