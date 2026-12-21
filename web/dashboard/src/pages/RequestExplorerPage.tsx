@@ -6,7 +6,7 @@ import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
 import { CorrelationDecisions } from './CorrelationDecisions'
 import { requestBodyText } from './requestBodyText'
-import { checkRequestSelection, inspectorTargetId, readDrawerDetail, selectedDrawerDetail, selectionIsMissing,
+import { checkRequestSelection, readDrawerDetail, selectedDrawerDetail, selectionIsMissing,
   type DetailFailure, type DrawerResult, type SelectionCheck } from './requestInspectorSelection'
 import { answerStatusText } from './answerStatusText'
 import type { RequestDetail, RequestRow } from '../api/client'
@@ -685,7 +685,8 @@ function useExplorerSelection(view: RequestViewState['view'], selected: RequestS
     if (missing) clearMissingRequestSelection(detailKey)
   }, [detailKey, missing])
   const selection = missing || next.status === 'pending' ? undefined : selected
-  const inspectId = inspectorTargetId(view, selected, missing)
+  // The URL keeps the drawer open: a carried selection waits for results, and only a confirmed absence closes it.
+  const inspectId = view === 'inspector' && selected && !missing ? selected.id : ''
   return { rowId, selection, inspectId }
 }
 
