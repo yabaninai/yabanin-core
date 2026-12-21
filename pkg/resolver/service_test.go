@@ -1,6 +1,7 @@
 package resolver_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,5 +115,61 @@ func TestServiceGrantMismatch(t *testing.T) {
 		r, err := resolver.NewServiceResolver(rows, grant, time.Now)
 		require.ErrorContains(t, err, "grant")
 		require.Nil(t, r)
+	}
+}
+
+func TestServiceResolverRefusals(t *testing.T) {
+	rows, err := readBindings(t, binding)
+	require.NoError(t, err)
+	invalid := rows[0]
+	invalid.Deadline = 0
+	unassigned := func(_, _ string) (resolver.ServiceGrant, bool) { return resolver.ServiceGrant{}, false }
+	for _, tc := range []struct {
+		name, reason string
+		rows         []config.PackService
+		grant        func(org, id string) (resolver.ServiceGrant, bool)
+	}{
+		{"invalid binding", "invalid deadline", []config.PackService{invalid}, grant},
+		{"missing grant", "service grant unavailable", rows, nil},
+		{"unassigned organization", "exceeds grant", rows, unassigned},
+		{"duplicate binding", "duplicate service binding", []config.PackService{rows[0], rows[0]}, grant},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := resolver.NewServiceResolver(tc.rows, tc.grant, time.Now)
+			require.ErrorContains(t, err, tc.reason)
+			require.Nil(t, r)
+		})
+	}
+}
+
+func TestServiceResolverDefaultClockDeniesExpiredEvidence(t *testing.T) {
+	rows, err := readBindings(t, strings.Replace(binding, "2030-01-01T00:00:00Z", "2000-01-01T00:00:00Z", 1))
+	require.NoError(t, err)
+	r, err := resolver.NewServiceResolver(rows, grant, nil)
+	require.NoError(t, err)
+	assertServiceDenied(t, r, orgA, "sample", resolver.ErrServiceEvidenceExpired)
+}
+
+func TestServiceResolveRefusesCancelledContext(t *testing.T) {
+	rows, err := readBindings(t, binding)
+	require.NoError(t, err)
+	r, err := resolver.NewServiceResolver(rows, grant, func() time.Time { return time.Unix(1, 0) })
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got, err := r.ResolveService(ctx, orgA, "sample")
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, resolver.ServiceBinding{}, got)
+}
+
+func TestServiceDenialText(t *testing.T) {
+	for denial, want := range map[resolver.ServiceDenial]string{
+		resolver.ErrUnknownServiceOrg:      "unknown service organization",
+		resolver.ErrUnknownService:         "unknown logical service",
+		resolver.ErrServiceDisabled:        "service binding disabled",
+		resolver.ErrServiceLocation:        "service location not permitted",
+		resolver.ErrServiceEvidenceExpired: "service location evidence absent or expired",
+	} {
+		require.Equal(t, want, denial.Error())
 	}
 }
