@@ -21,7 +21,7 @@ func TestDimensionalMeterRegistryRollback0037Only_Integration(t *testing.T) {
 	var version int64
 	require.NoError(t, oracle.QueryRow(ctx,
 		"SELECT max(version) FROM public.schema_migrations WHERE NOT dirty").Scan(&version))
-	require.EqualValues(t, 42, version, "fresh job-owned database starts at the current head")
+	require.EqualValues(t, 43, version, "fresh job-owned database starts at the current head")
 	registry, err := migrate.Down(ctx, connStr, "sg", 37)
 	require.NoError(t, err)
 	require.EqualValues(t, 37, registry.Version)
@@ -51,7 +51,7 @@ func TestDimensionalMeterRegistryRollback0037Only_Integration(t *testing.T) {
 
 	up, err := migrate.Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 42, up.Version)
+	require.EqualValues(t, 43, up.Version)
 	// Compare the full sentinel row at the same schema version on both legs.
 	registry, err = migrate.Down(ctx, connStr, "sg", 37)
 	require.NoError(t, err)
