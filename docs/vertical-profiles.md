@@ -233,6 +233,15 @@ ceilings, an IP-literal origin that is not allow-listed, a missing or malformed
 credential, or several service checks for one organization each stop startup
 and install nothing. Without the startup file nothing is installed.
 
+A hop is paid from the operator unit price table that
+`YABANIN_UNIT_PRICING_FILE` names: the binding's `price` pin selects the row by
+provider and model and must carry the table's SHA-256 digest, and the table's
+`date` must be a calendar day (`YYYY-MM-DD`) so the receipt can record it. The
+gateway loads the table once at startup, logs its digest and as-of date, and
+refuses to start on a missing, malformed or ambiguous file. Without a table,
+or with a pin that names another one, the hop stays unpriced and a mandatory
+check answers `pack_service_unavailable` before anything is dispatched.
+
 A check sends only the declared prompt text under the configured wire field.
 A `mandatory` effect refuses the request before any model call or response
 cache lookup, with a stable error `code`:
