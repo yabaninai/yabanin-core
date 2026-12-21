@@ -324,6 +324,7 @@ func TestDimensionalMethods_ResultIsNotARegisteredMeter_Integration(t *testing.T
 	require.NoError(t, err)
 	require.Empty(t, meters, "applying a method registers no meter")
 	var registered int
-	require.NoError(t, w.pool.QueryRow(ctx, `SELECT count(*) FROM dimensional_meters WHERE meter = $1`, result.Meter).Scan(&registered))
+	// Other tests may register the same method id in their own organizations.
+	require.NoError(t, w.pool.QueryRow(ctx, `SELECT count(*) FROM dimensional_meters WHERE meter = $1 AND org_id = $2`, result.Meter, w.org).Scan(&registered))
 	require.Zero(t, registered, "the result meter is the method id")
 }
