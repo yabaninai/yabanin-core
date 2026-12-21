@@ -70,7 +70,7 @@ type PackService struct {
 }
 
 // PackServices loads one startup snapshot. An unset path grants no bindings.
-func (Gateway) PackServices() ([]PackService, error) {
+func (gw Gateway) PackServices() ([]PackService, error) {
 	name := os.Getenv("YABANIN_PACK_SERVICES_FILE")
 	if name == "" {
 		return nil, nil
@@ -82,7 +82,29 @@ func (Gateway) PackServices() ([]PackService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodePackServices(raw)
+	rows, err := decodePackServices(raw)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := gw.PackServiceAllowedOrigins()
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseUnlistedPins(rows, allowed); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// refuseUnlistedPins refuses a binding whose origin host is an IP literal unless the
+// exact origin is allow-listed: a literal is an operator pin, never an ordinary target.
+func refuseUnlistedPins(rows []PackService, allowed PackServiceAllowedOrigins) error {
+	for i, b := range rows {
+		if dial, literal := literalOriginDial(b.Origin); literal && !allowed.has(dial) {
+			return fmt.Errorf("binding %d: origin %q is an IP literal; list the exact origin in %s", i, b.Origin, packServiceAllowedOriginsEnv)
+		}
+	}
+	return nil
 }
 
 // readServiceFile opens the file below its parent directory as an os.Root, so
@@ -243,17 +265,26 @@ func (b PackService) validateEndpoint() error {
 	if !literalPath.MatchString(b.Path) || path.Clean(b.Path) != b.Path {
 		return errors.New("expected exact absolute path")
 	}
-	u, err := url.Parse(b.Origin)
+	_, err := parseServiceOrigin(b.Origin)
+	return err
+}
+
+// parseServiceOrigin accepts an exact HTTPS origin: no path, userinfo, query or fragment.
+func parseServiceOrigin(origin string) (*url.URL, error) {
+	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Path != "" {
-		return errors.New("expected HTTPS origin without path")
+		return nil, errors.New("expected HTTPS origin without path")
 	}
 	if u.User != nil {
-		return errors.New("origin userinfo forbidden")
+		return nil, errors.New("origin userinfo forbidden")
 	}
-	if strings.ContainsAny(b.Origin, "?#") {
-		return errors.New("origin query or fragment forbidden")
+	if strings.ContainsAny(origin, "?#") {
+		return nil, errors.New("origin query or fragment forbidden")
 	}
-	return validateServiceHost(u)
+	if err := validateServiceHost(u); err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 func validateServiceHost(u *url.URL) error {

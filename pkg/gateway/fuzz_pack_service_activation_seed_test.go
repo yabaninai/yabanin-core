@@ -162,6 +162,11 @@ func packServiceSeedStartupRefusals(t *testing.T, _ string) {
 				t.Helper()
 				packServiceWriteCredential(t, "not a token")
 			}},
+		{name: "origin not allow-listed", bind: scan, document: document(), want: "is an IP literal",
+			arrange: func(t *testing.T) {
+				t.Helper()
+				t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "")
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newPackServiceChat(t, packServiceTestReply(packServiceNoFindings))
@@ -205,6 +210,7 @@ func packServiceSeedStartupWiringRefuses(t *testing.T, _ string) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, packServiceAuthRef), []byte("sample-token"), 0o600))
 	t.Setenv("YABANIN_PACK_SERVICES_FILE", name)
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", c.service.server.URL)
 	t.Setenv("YABANIN_PACK_SERVICE_CREDENTIALS_DIR", dir)
 	cfg := newGatewayConfig("header", "startup-test-key", "")
 	gw, err := buildGateway(cfg, nil, nil, fuzzDiscardLogger(), t.Context(), JWTWiring{}, CircuitScopeWiring{})
@@ -363,7 +369,7 @@ func packServiceSeedRefusalsBeforeSend(t *testing.T, _ string) {
 		{name: "service target refused", blocked: true, build: func(t *testing.T) *packServiceChat {
 			t.Helper()
 			c := newPackServiceChat(t, reply)
-			t.Cleanup(swapFor(&packServiceTransportFor, func() *packServiceTransport { return c.service.transport(t, false) }))
+			t.Cleanup(swapFor(&packServiceTransportFor, func(config.PackServiceAllowedOrigins) *packServiceTransport { return c.service.transport(t, false) }))
 			return c
 		}},
 	} {
