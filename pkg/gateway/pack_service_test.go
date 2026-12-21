@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/cache"
+	"github.com/reireirei/yabanin/pkg/config"
 	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/reireirei/yabanin/pkg/retry"
@@ -62,7 +63,7 @@ func newPackServiceChatBase(t *testing.T, reply http.HandlerFunc) *packServiceCh
 	c.gw = streamTestGateway(c.model.srv.URL)
 	c.gw.retryPolicy, c.gw.wl = retry.Policy{MaxAttempts: 1}, &rt02Access{}
 	c.gw.unitPricer = c.prices
-	t.Cleanup(swapFor(&packServiceTransportFor, func() *packServiceTransport { return c.service.transport(t, true) }))
+	t.Cleanup(swapFor(&packServiceTransportFor, func(config.PackServiceAllowedOrigins) *packServiceTransport { return c.service.transport(t, true) }))
 	t.Cleanup(observeEvent(func(ev *eventpub.Event) { c.events = append(c.events, ev) }))
 	return c
 }
@@ -107,13 +108,15 @@ func (c *packServiceChat) assign(t *testing.T, org, serviceID, findingType, effe
 "price":{"provider":"pack-service","model":"test-check","sha256":"`+c.prices.Provenance().SHA256+`"}}`)
 }
 
-// install points the startup variables at a fresh bindings file and a valid
-// credential, lets arrange replace one of them, then runs the production loader.
+// install points the startup variables at a fresh bindings file, the fixture's
+// allow-listed origin and a valid credential, lets arrange replace one of them,
+// then runs the production loader.
 func (c *packServiceChat) install(t *testing.T, document string, arrange func(*testing.T)) error {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "services.json")
 	require.NoError(t, os.WriteFile(name, []byte(document), 0o600))
 	t.Setenv("YABANIN_PACK_SERVICES_FILE", name)
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", c.service.server.URL)
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, packServiceAuthRef), []byte("sample-token\n"), 0o600))
 	t.Setenv("YABANIN_PACK_SERVICE_CREDENTIALS_DIR", dir)
@@ -441,6 +444,7 @@ func TestPackServiceStartupWiringThroughBuildGateway(t *testing.T) {
 		// The production registry loads no program profile, so the same binding has no grant.
 		require.NoError(t, os.WriteFile(name, []byte(c.document()), 0o600))
 		t.Setenv("YABANIN_PACK_SERVICES_FILE", name)
+		t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", c.service.server.URL)
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, packServiceAuthRef), []byte("sample-token"), 0o600))
 		t.Setenv("YABANIN_PACK_SERVICE_CREDENTIALS_DIR", dir)

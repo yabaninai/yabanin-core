@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/ssrf"
 )
@@ -84,8 +85,20 @@ type packServiceTransport struct {
 type packServiceBindingKey struct{ org, id string }
 
 // Share one transport across the startup binding snapshot so admissions contend by binding, not request.
-func newPackServiceTransport() *packServiceTransport {
+// The allow-list snapshot is checked again at every dial: only an exact listed origin waives
+// the reserved-range verdict, so a request never reaches a private address on the loader's word alone.
+func newPackServiceTransport(allowed config.PackServiceAllowedOrigins) *packServiceTransport {
 	tr := ssrf.NewTransport(ssrf.TransportOptions{GuardDialedIP: true})
+	guarded := tr.DialContext
+	// The pinned dialer trusts every address it is given: the wrapper below hands it
+	// only a host:port the allow-list has already matched exactly.
+	pinned := ssrf.NewGuardedDialer(ssrf.DialerOptions{TrustedExactHosts: func(string) bool { return true }})
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if allowed.AdmitsDial(addr) {
+			return pinned(ctx, network, addr)
+		}
+		return guarded(ctx, network, addr)
+	}
 	// A fresh HTTP/1 connection and non-rewindable body exclude implicit transport replays.
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)

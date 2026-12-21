@@ -80,8 +80,9 @@ var packServiceAdmissionFor = func(gw *gateway) packServiceAdmission {
 	return gw.admission
 }
 
-// packServiceTransportFor builds the guarded transport shared by the snapshot. The
-// indirection lets a test point the dialer at a local service sink.
+// packServiceTransportFor builds the guarded transport shared by the snapshot, with
+// the allow-list it re-checks at every dial. The indirection lets a test point the
+// dialer at a local service sink.
 var packServiceTransportFor = newPackServiceTransport
 
 // loadPackServiceAssignments installs every binding of the startup file together
@@ -117,8 +118,12 @@ func buildPackServiceRuntime(w *gatewayWiring, gw *gateway, rows []config.PackSe
 	if err != nil {
 		return nil, err
 	}
+	allowed, err := w.cfg.PackServiceAllowedOrigins()
+	if err != nil {
+		return nil, fmt.Errorf("pack services: %w", err)
+	}
 	return &packServiceRuntime{
-		services: services, transport: packServiceTransportFor(), credentials: credentials, assignments: assignments,
+		services: services, transport: packServiceTransportFor(allowed), credentials: credentials, assignments: assignments,
 		planner: packServicePlanner{resolve: services.ResolveService, admission: packServiceAdmissionFor(gw), prices: packServicePrices(gw.unitPricer)},
 	}, nil
 }

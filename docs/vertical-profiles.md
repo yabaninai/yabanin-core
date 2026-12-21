@@ -217,11 +217,20 @@ A database-backed gateway discharges a program's `service_check` for
 - `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` names an absolute directory holding
   one bearer token file per `credential_ref`. Rotation requires a restart.
 
+A binding whose origin host is an IP literal — a loopback fixture, a private
+or internal address — is refused unless its exact origin is listed in
+`YABANIN_PACK_SERVICE_ALLOWED_ORIGINS`: comma-separated exact
+`https://host[:port]` origins, checked again by the transport before every
+dial. One entry admits one host and port only: never a wildcard, a path, a
+redirect or another port of the same host. A DNS-name origin needs no entry,
+but one that resolves to a private address is dialed only when its exact
+origin is listed. Changing the list requires a restart.
+
 The gateway installs the whole snapshot at startup or refuses to start. A
 binding without a matching verified declaration, one above the declaration's
-ceilings, a missing or malformed credential, or several service checks for one
-organization each stop startup and install nothing. Without the startup file
-nothing is installed.
+ceilings, an IP-literal origin that is not allow-listed, a missing or malformed
+credential, or several service checks for one organization each stop startup
+and install nothing. Without the startup file nothing is installed.
 
 A check sends only the declared prompt text under the configured wire field.
 A `mandatory` effect refuses the request before any model call or response

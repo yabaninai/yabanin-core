@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/ssrf"
 	"github.com/reireirei/yabanin/pkg/verticals"
@@ -65,18 +66,24 @@ func packServiceTestReply(body string) http.HandlerFunc {
 	}
 }
 
+// transportWith builds the production transport with allowed as its allow-list snapshot
+// and trusts the fixture's certificate.
+func (f *packServiceFixture) transportWith(allowed config.PackServiceAllowedOrigins) *packServiceTransport {
+	runtime := newPackServiceTransport(allowed)
+	runtime.http.TLSClientConfig = f.server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	return runtime
+}
+
+// transport lists the fixture's exact origin when pin is set, which is the only
+// way the loopback fixture is dialed.
 func (f *packServiceFixture) transport(t *testing.T, pin bool) *packServiceTransport {
 	t.Helper()
-	runtime := newPackServiceTransport()
-	runtime.http.TLSClientConfig = f.server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	if pin {
-		u, err := url.Parse(f.server.URL)
-		require.NoError(t, err)
-		allow, err := ssrf.NewAllowListTrustingExactPins([]string{u.Hostname()})
-		require.NoError(t, err)
-		runtime.http.DialContext = ssrf.NewGuardedDialer(ssrf.DialerOptions{TrustedExactHosts: allow.TrustsExactPin})
+	if !pin {
+		return f.transportWith(config.PackServiceAllowedOrigins{})
 	}
-	return runtime
+	allowed, err := config.ParsePackServiceAllowedOrigins(f.server.URL)
+	require.NoError(t, err)
+	return f.transportWith(allowed)
 }
 
 func (f *packServiceFixture) binding() resolver.ServiceBinding {
@@ -189,6 +196,36 @@ func TestPackServiceForbiddenListener(t *testing.T) {
 	requirePackServiceFailure(t, got, packServiceRefused, ssrf.ErrReservedTarget)
 	require.Zero(t, f.conns.Load())
 	require.Zero(t, f.count.Load())
+}
+
+// The list is a startup snapshot: a transport keeps the origins it was built with,
+// and a transport built once an entry was removed refuses that origin at the dial.
+func TestPackServiceListedOriginSnapshot(t *testing.T) {
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	req := packServiceTestPrepare(t, f.binding())
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", f.server.URL)
+	listed, err := (config.Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	runtime := f.transportWith(listed)
+	got := sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, got.state)
+	require.EqualValues(t, 1, f.count.Load())
+
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "")
+	got = sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, got.state, "a built transport never re-reads the list")
+	removed, err := (config.Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	got = sendPackServiceTransportFixture(t.Context(), f.transportWith(removed), req, packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, got, packServiceRefused, ssrf.ErrReservedTarget)
+	// Another port of the same host is not the listed origin.
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "https://127.0.0.1:1")
+	other, err := (config.Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	got = sendPackServiceTransportFixture(t.Context(), f.transportWith(other), req, packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, got, packServiceRefused, ssrf.ErrReservedTarget)
+	require.EqualValues(t, 2, f.conns.Load())
+	require.EqualValues(t, 2, f.count.Load())
 }
 
 func TestPackServiceNoEnvironmentProxy(t *testing.T) {
