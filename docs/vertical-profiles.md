@@ -166,11 +166,12 @@ service declaration, set the nested `program.version` to `2`. Keep the local
 program's `requires`, `evaluate`, `transform` and `report`. Add `services`
 with 1–16 unique logical IDs. Each declaration is a capability requirement;
 the installed major must fall between `min_major` and `max_major`, inclusive.
-Core supplies `local_operators` and `cost_records` at major 1. Neither
-`remote_lookup` nor `remote_evaluate` is installed, so `profile.Load` refuses
-a service program with `ErrCapability`. Inspection does not contact a service.
-`profile.LoadServiceProgram` admits a service program to a host that executes
-its checks itself.
+Core supplies `local_operators` and `cost_records` at major 1. `profile.Load`
+grants neither `remote_lookup` nor `remote_evaluate`, so it refuses a service
+program with `ErrCapability`. Inspection does not contact a service.
+`profile.LoadForHost` admits a service program to a host that passes the
+capabilities it discharges itself; `profile.LoadServiceProgram` is that load
+with `remote_evaluate` at major 1.
 
 Example `services` entry (synthetic schema pins):
 
@@ -217,11 +218,33 @@ A database-backed gateway discharges a program's `service_check` for
 - `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` names an absolute directory holding
   one bearer token file per `credential_ref`. Rotation requires a restart.
 
+A binding whose origin host is an IP literal — a loopback fixture, a private
+or internal address — is refused unless its exact origin is listed in
+`YABANIN_PACK_SERVICE_ALLOWED_ORIGINS`: comma-separated exact
+`https://host[:port]` origins, checked again by the transport before every
+dial. One entry admits one host and port only: never a wildcard, a path, a
+redirect or another port of the same host. A DNS-name origin needs no entry,
+and listing one changes nothing at the dial: a name's answer can rebind, so a
+name that resolves to a private address is refused like any other name.
+Changing the list requires a restart.
+
 The gateway installs the whole snapshot at startup or refuses to start. A
 binding without a matching verified declaration, one above the declaration's
-ceilings, a missing or malformed credential, or several service checks for one
-organization each stop startup and install nothing. Without the startup file
-nothing is installed.
+ceilings, an IP-literal origin that is not allow-listed, a missing or malformed
+credential, or several service checks for one organization each stop startup
+and install nothing. Without the startup file nothing is installed.
+
+A hop is paid from the operator unit price table that
+`YABANIN_UNIT_PRICING_FILE` names: the binding's `price` pin selects the row by
+provider and model and must carry the table's SHA-256 digest, and the table's
+`date` must be a calendar day (`YYYY-MM-DD`) so the receipt can record it. The
+gateway loads the table once at startup, logs its digest and as-of date, and
+refuses to start on a missing, malformed or ambiguous file. A `date` in
+another form is warned about instead: the gateway starts and audio and image
+metering still price from the table, while a paid hop fails closed as
+unpriced. Without a table, with a pin that names another one, or with such a
+date, the hop stays unpriced and a mandatory
+check answers `pack_service_unavailable` before anything is dispatched.
 
 A check sends only the declared prompt text under the configured wire field.
 A `mandatory` effect refuses the request before any model call or response
@@ -247,3 +270,33 @@ toward `gateway_vertical_chat_outcomes_total` as `denied` or `annotated`.
 The shipped education and legal adapters load marker-based profiles only. No
 shipped assignable profile declares a service, so activation needs a
 program-capable profile revision that this release does not ship.
+
+## Operator-pinned service programs
+
+`YABANIN_PACK_SERVICE_PROGRAMS_FILE` names an absolute JSON file with a
+`programs` array. Each row pins one program file for one organization:
+`org_id`, the canonical lowercase UUID; `path`, the absolute location of a
+`<pack_id>.json` file; `region`, the region of its documented identity; and
+`sha256`, the lowercase digest of its bytes. The digest below is a placeholder.
+
+```json
+{"programs":[
+  {"org_id":"00000000-0000-4000-8000-000000000000",
+   "path":"/etc/yabanin/programs/scan.check.profile.json",
+   "region":"GLOBAL",
+   "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+]}
+```
+
+The gateway verifies every pinned program at startup with `remote_evaluate`
+at major 1, which it grants because it runs the checks itself. A missing,
+changed or mismatched file stops startup and names the path; nothing is pinned
+partially. A duplicate organization and path pair, more than 256 rows and a
+file above 256 KiB are refused. One file may serve several organizations, and a
+pin needs no vertical assignment.
+
+A pinned program is never a vertical and receives no chat traffic. Its check
+is what lets `YABANIN_PACK_SERVICES_FILE` hold a binding for that
+organization; a binding for an organization without a selected check still
+stops startup. The check itself runs only from the transform of an assigned
+profile, as described above.

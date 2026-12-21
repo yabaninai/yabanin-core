@@ -1,7 +1,8 @@
 package cli
 
 // The transport seeds pin what one paid service send may do on the wire: the
-// exact request, and every refusal before or after the dial.
+// exact request, every refusal before or after the dial, and the origin
+// allow-list the dial is checked against.
 
 import (
 	"bytes"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reireirei/yabanin/pkg/config"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/ssrf"
 	"github.com/stretchr/testify/require"
@@ -33,6 +35,9 @@ func fuzzSeedPackServiceTransport(f *fuzzSeedRegistrar) {
 		packServiceSeedRefusedBeforeDial,
 		packServiceSeedSaturatedSlot,
 		packServiceSeedForbiddenListener,
+		packServiceSeedListedOriginReachedOnlyWhenListed,
+		packServiceSeedListedNameKeepsGuard,
+		packServiceSeedAllowListSnapshot,
 		packServiceSeedDialFailure,
 		packServiceSeedRedirectNotFollowed,
 		packServiceSeedReplyCaps,
@@ -172,6 +177,74 @@ func packServiceSeedForbiddenListener(t *testing.T, _ string) {
 	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
 	require.Zero(t, f.conns.Load())
 	require.Zero(t, f.count.Load())
+}
+
+func packServiceSeedListedOriginReachedOnlyWhenListed(t *testing.T, _ string) {
+	t.Helper()
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	req := packServiceTestPrepare(t, f.binding())
+	out := sendPackServiceTransportFixture(t.Context(), f.transport(t, true), req, packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, out.state)
+	require.Equal(t, `{"ok":1}`, string(out.reply))
+	// A listed origin is one host and port: the same host on another port stays refused.
+	other, err := config.ParsePackServiceAllowedOrigins("https://127.0.0.1:1")
+	require.NoError(t, err)
+	out = sendPackServiceTransportFixture(t.Context(), f.transportWith(other), req, packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
+	require.EqualValues(t, 1, f.conns.Load())
+	require.EqualValues(t, 1, f.count.Load())
+}
+
+// A listed DNS name keeps the guarded dialer: a name answering in a reserved range is
+// refused, where the same service spelled as its IP literal is the listed pin and is dialed.
+func packServiceSeedListedNameKeepsGuard(t *testing.T, _ string) {
+	t.Helper()
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	literal, err := config.ParsePackServiceAllowedOrigins(f.server.URL)
+	require.NoError(t, err)
+	out := sendPackServiceTransportFixture(t.Context(), f.transportWith(literal), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, out.state, "a listed IP literal is admitted")
+	// Like pkg/ssrf's own default-lookup test, the name must answer from the hosts file, not the network.
+	ips, err := net.DefaultResolver.LookupIPAddr(t.Context(), "localhost")
+	if err != nil {
+		t.Skipf("localhost not resolvable on this host: %v", err)
+	}
+	require.NotEmpty(t, ips)
+	for _, ip := range ips {
+		require.True(t, ssrf.IsReserved(ip.IP), "%s must answer in a reserved range for this posture to prove the guard", ip.IP)
+	}
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(f.server.URL, "https://"))
+	require.NoError(t, err)
+	b := f.binding()
+	b.Origin = "https://localhost:" + port
+	listed, err := config.ParsePackServiceAllowedOrigins(b.Origin)
+	require.NoError(t, err)
+	require.True(t, listed.AdmitsDial("localhost:"+port), "the name is listed")
+	out = sendPackServiceTransportFixture(t.Context(), f.transportWith(listed), packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
+	require.EqualValues(t, 1, f.conns.Load(), "only the literal's connection reached the service")
+	require.EqualValues(t, 1, f.count.Load())
+}
+
+// The list is read when a transport is built and never at a dial.
+func packServiceSeedAllowListSnapshot(t *testing.T, _ string) {
+	t.Helper()
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	req := packServiceTestPrepare(t, f.binding())
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", f.server.URL)
+	listed, err := (config.Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	runtime := f.transportWith(listed)
+	// The binding was loaded while its origin was listed; the entry is gone before the next snapshot.
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "")
+	removed, err := (config.Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	out := sendPackServiceTransportFixture(t.Context(), f.transportWith(removed), req, packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
+	require.Zero(t, f.conns.Load())
+	out = sendPackServiceTransportFixture(t.Context(), runtime, req, packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, out.state, "a built transport keeps the origins it was built with")
+	require.EqualValues(t, 1, f.count.Load())
 }
 
 func packServiceSeedDialFailure(t *testing.T, _ string) {
@@ -427,7 +500,7 @@ func packServiceSeedReplyAfterCancellation(t *testing.T, _ string) {
 	release := sync.OnceFunc(func() { close(held) })
 	parent, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	runtime := newPackServiceTransport()
+	runtime := newPackServiceTransport(config.PackServiceAllowedOrigins{})
 	runtime.http.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)
 		if err != nil {

@@ -351,7 +351,9 @@ type UnitPricer interface {
 	LookupUnit(provider, model string) (UnitEntry, bool)
 }
 
-// UnitFilePricer serves unit rates from a validated UnitFile snapshot.
+// UnitFilePricer serves unit rates from a validated UnitFile snapshot. It is
+// read-only: built once from one snapshot, it has no mutating method, and
+// Provenance reports the digest and as-of date recorded at construction.
 type UnitFilePricer struct {
 	file       UnitFile
 	provenance UnitProvenance

@@ -274,7 +274,7 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
 	}
-	if err := buildGatewayAccounting(ctx, w, gw); err != nil {
+	if err := buildGatewayAccountingWithUnitPrices(ctx, w, gw); err != nil {
 		return nil, err
 	}
 	mlClassifier, err := buildGatewayRouting(ctx, w, gw)
@@ -1768,6 +1768,9 @@ type gatewayCompliance struct {
 
 	// PC2: vertical compliance packs registry.
 	verticalReg *verticals.Registry
+
+	// Operator-pinned service programs from the startup file; nil = none pinned.
+	packPrograms packServicePrograms
 
 	// Scoped pack service checks installed from the startup file; nil = none installed.
 	packServices *packServiceRuntime

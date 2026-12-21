@@ -29,6 +29,23 @@ activity; loss or expiry makes coverage partial. Malformed submissions return ty
 The stricter retained action wins in the advisory view, with the first retained spelling on a rank tie.
 No gateway, pipeline registry, durable admission, routing or billing behavior is changed.
 
+These contracts are pinned by `pkg/runtimesignal/shadow_contract_test.go` and
+`pkg/gateway/runtimesignal_shadow_test.go`. The package tests verify that resubmitting one logical request's
+event keeps a single retained observation per replica whose timestamps a replay never refreshes, that distinct
+request keys stay distinct, that capacity overflow refuses before insertion in a deterministic order (a replay
+of a retained key loses nothing; a replay of an already-dropped key is counted as lost again) and leaves two
+runs' snapshots identical apart from the random replica ID, that a new store reports **no signals observed**
+under a fresh identity and refuses late traffic carrying the crashed replica's identity without counting a
+loss, and that loop, concentration and retry-pressure findings for one request are all retained, one per kind.
+The gateway tests send one logical request three times through the real chat pipeline (a primary that always
+answers `503`, a fallback hop that streams the fixture, retries, access and budget checks, durable accounting
+and the event stream) while a test-side producer maps the published events to signals. They verify that a full
+store and emitting detectors, including a retained `deny`, leave the client's status line, headers and body,
+the routing, the access and budget checks, the accounting records and the published events identical to a run
+without any store, that overflow never evicts a live observation, and that each replica retains one `agent_loop`
+and one `provider_concentration` observation for the request, each stamped at its first emitting retry and not
+replaced by a later retry's evidence.
+
 ### Agent-loop detector
 
 `DetectAgentLoop` is a pure built-in detector for a complete, arrival-ordered `LoopStream` from one

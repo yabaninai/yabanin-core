@@ -8,11 +8,11 @@ beside an existing binary does not change its embedded migration set.
 
 ## Current schema and numbering
 
-- Current embedded head: **0042** (`dimensional_methods`). A successful
-  migration to this release records `version = 42` and `dirty = false`.
-- Next available migration number: **0043**.
-- The shipped set contains **41 up/down pairs**: `0001` through `0022`, then
-  `0024` through `0042`. Version **0023 is permanently reserved and unused**;
+- Current embedded head: **0043** (`eco_units_carbon_credits`). A successful
+  migration to this release records `version = 43` and `dirty = false`.
+- Next available migration number: **0044**.
+- The shipped set contains **42 up/down pairs**: `0001` through `0022`, then
+  `0024` through `0043`. Version **0023 is permanently reserved and unused**;
   do not create a replacement file for it or renumber later migrations.
 - Files use the format `NNNN_name.up.sql` and `NNNN_name.down.sql`, with a
   four-digit version and a lowercase descriptive name. Each version has exactly
@@ -61,6 +61,7 @@ The later additions include:
 | `0040` | Guard pack revision and exact manifest hashes. Legacy rows start unpinned at revision zero. Switch to the built-in chain before downgrade. |
 | `0041` | Sealed per-invocation attempt sets and bounded metadata rows. Apply before enabling readers/writers; no staged observations or counter backfill. Parent retention cascades atomically. Downgrade drops all attempt evidence; retire readers and writers first. |
 | `0042` | Calculation methods as data (expand): org-scoped `dimensional_methods` keyed by `(org_id, method_id, version)` storing each admitted document as exact bytes with a generated SHA-256 digest; FORCE RLS like `dimensional_components`, and a trigger refuses `UPDATE` and `DELETE` of a method row except through its organization's delete cascade. Adds nullable `method_inputs` jsonb on `dimensional_components` — the observation set a method result was computed from, NULL on every other row; no backfill. Old readers retain their explicit columns. Downgrade preserves component quantities but loses documents and input bindings: stop method writers and back up both tables before rollback. |
+| `0043` | Internal eco units and carbon-credit evidence (expand): two org-scoped ledgers with no foreign key into each other or into any accounting table. `eco_units` is keyed by `(org_id, unit, version)` and stores the exact decimal ratio (`co2e_quantity_text` of `co2e_unit`, always `gCO2e`, per `per_text` units), the cited `factor_id`/`factor_version` and the inherited `uncertainty_class` (`measured` or `modeled`); a trigger refuses `UPDATE` and `DELETE` except through the organization's delete cascade. `carbon_credit_certificates` is keyed by `(org_id, registry_id, serial)` and stores the vintage, an exact `quantity_text`, the `retirement_evidence_digest`, `issued_at`/`retired_at` and a `status` (`recorded`, `retired`, `expired`, `revoked`) constrained so the retirement facts exist exactly once the status leaves `recorded`; a trigger refuses `DELETE` except through the organization's delete cascade. Unit balances are not stored. Downgrade drops both ledgers and their rows: back them up before rollback. |
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL
@@ -92,6 +93,22 @@ from a re-upgrade with `method_inputs` NULL. Their `dimensional_method`
 source kind still keeps them out of every method's observations, and
 applying a method again to observations whose earlier result survived is
 refused: the surviving row lost the binding a replay would have to verify.
+
+`0043` is storage only: it exposes no registration, balance, recording or
+lifecycle route. SQL constrains the unit, the status, the digest shape and
+the pairing of the retirement facts with the status; the decimal texts, the
+vintage, the instants and the uncertainty class are admitted by the store
+through `pkg/dimensions` before any statement runs. A unit's class is the
+class of the emission-factor version it cites — the store assigns it at
+registration from an admitted pack, and nothing updates the row afterwards.
+A unit balance is derived by a read over the recorded emission results of
+one organization and tenant and is never stored, so the table holds no
+balance a write could move. Recording a certificate verifies nothing: the
+status `recorded` means only that the organization wrote the record, no
+registry is consulted, and no emission total changes when a row lands. The
+immutability and no-delete triggers cover ordinary writers' `UPDATE` and
+`DELETE` only: `TRUNCATE`, and a role that can alter triggers, are not
+constrained by them.
 
 ## Before applying migrations
 

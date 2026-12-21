@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 
 	"github.com/reireirei/yabanin/pkg/budget"
+	eventpub "github.com/reireirei/yabanin/pkg/eventpublisher"
 	"github.com/reireirei/yabanin/pkg/pricing"
 )
 
@@ -13,6 +17,55 @@ import (
 // operator-supplied unit pricer. No unit price dataset is bundled. A missing
 // non-token rate stays unpriced and keeps the fail-closed behavior; no rate
 // is invented from token prices.
+
+// loadUnitPricing returns the unit price snapshot YABANIN_UNIT_PRICING_FILE
+// names, or the empty default when the setting is absent. A loaded snapshot is
+// read once and never reloaded; its digest and as-of date are logged so a
+// priced request can be traced to the table that priced it.
+func loadUnitPricing(w *gatewayWiring) (*pricing.UnitFilePricer, error) {
+	snapshot, err := w.cfg.UnitPricingFile()
+	if err != nil {
+		return nil, err
+	}
+	if len(snapshot) == 0 {
+		return pricing.DefaultUnitPricer(), nil
+	}
+	file, digest, err := pricing.ParseUnitFile(bytes.NewReader(snapshot))
+	var pricer *pricing.UnitFilePricer
+	if err == nil {
+		pricer, err = pricing.NewUnitFilePricer(file, digest)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("YABANIN_UNIT_PRICING_FILE: %w", err)
+	}
+	prov := pricer.Provenance()
+	w.l.Info("unit pricing snapshot loaded",
+		"entries", prov.Entries, "sha256", prov.SHA256, "as_of", prov.Date, "source", prov.Source)
+	if !eventpub.ValidPackServicePriceAsOf(prov.Date) {
+		// The receipt of a paid service hop cannot carry any other date form.
+		w.l.Warn("unit pricing snapshot date is not a calendar day; paid service hops stay unpriced", "as_of", prov.Date)
+	}
+	return pricer, nil
+}
+
+// buildGatewayAccountingWithUnitPrices builds the accounting over the snapshot
+// YABANIN_UNIT_PRICING_FILE names. The accounting reads the process default,
+// so the snapshot stands in for that default during this build only and never
+// reaches a gateway built without the setting. Without a database no unit
+// price is installed, so the file is not read.
+func buildGatewayAccountingWithUnitPrices(ctx context.Context, w *gatewayWiring, gw *gateway) error {
+	if w.pool == nil {
+		return buildGatewayAccounting(ctx, w, gw)
+	}
+	units, err := loadUnitPricing(w)
+	if err != nil {
+		return err
+	}
+	previous := pricing.DefaultUnitPricer()
+	pricing.SetDefaultUnitPricer(units)
+	defer pricing.SetDefaultUnitPricer(previous)
+	return buildGatewayAccounting(ctx, w, gw)
+}
 
 // unitPrice resolves a non-token metering rate. Fail-closed: an unwired
 // pricer, an unknown model, a unit-kind mismatch or a non-finite/negative
