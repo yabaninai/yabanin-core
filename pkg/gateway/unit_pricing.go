@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -45,6 +46,25 @@ func loadUnitPricing(w *gatewayWiring) (*pricing.UnitFilePricer, error) {
 		w.l.Warn("unit pricing snapshot date is not a calendar day; paid service hops stay unpriced", "as_of", prov.Date)
 	}
 	return pricer, nil
+}
+
+// buildGatewayAccountingWithUnitPrices builds the accounting over the snapshot
+// YABANIN_UNIT_PRICING_FILE names. The accounting reads the process default,
+// so the snapshot stands in for that default during this build only and never
+// reaches a gateway built without the setting. Without a database no unit
+// price is installed, so the file is not read.
+func buildGatewayAccountingWithUnitPrices(ctx context.Context, w *gatewayWiring, gw *gateway) error {
+	if w.pool == nil {
+		return buildGatewayAccounting(ctx, w, gw)
+	}
+	units, err := loadUnitPricing(w)
+	if err != nil {
+		return err
+	}
+	previous := pricing.DefaultUnitPricer()
+	pricing.SetDefaultUnitPricer(units)
+	defer pricing.SetDefaultUnitPricer(previous)
+	return buildGatewayAccounting(ctx, w, gw)
 }
 
 // unitPrice resolves a non-token metering rate. Fail-closed: an unwired

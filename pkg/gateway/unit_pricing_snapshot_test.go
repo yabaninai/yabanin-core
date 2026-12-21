@@ -45,7 +45,7 @@ func newSnapshotPackServiceChat(t *testing.T) *packServiceChat {
 	return c
 }
 
-// wireUnitPricing runs the production wiring and accounting over the chat
+// wireUnitPricing runs the production accounting wiring over the chat
 // fixture with YABANIN_UNIT_PRICING_FILE set to snapshot, or unset when it is
 // empty. Every database query of the fixture fails: there is no database. The
 // fixture keeps its own whitelist double, since the installed loader would
@@ -58,7 +58,7 @@ func (c *packServiceChat) wireUnitPricing(t *testing.T, snapshot string) *captur
 	t.Setenv("YABANIN_UNIT_PRICING_FILE", snapshot)
 	w, err := newGatewayWiring(c.gw.cfg, nil, deps.pool, slog.New(logs), t.Context(), PolicyWiring{}, JWTWiring{}, CircuitScopeWiring{})
 	require.NoError(t, err)
-	require.NoError(t, buildGatewayAccounting(t.Context(), w, c.gw))
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, c.gw))
 	c.gw.wl = &rt02Access{}
 	return logs
 }
@@ -136,4 +136,39 @@ func TestUnitPricingSnapshotPricesPackServiceHop(t *testing.T) {
 		requirePackServiceHopPriced(t, newSnapshotPackServiceChat(t), snapshotDigest(packServiceSnapshotRaw))
 	})
 	t.Run("controller quote must equal the snapshot bound", requirePackServiceHopQuoteBound)
+}
+
+// TestPackServicePricingStaysWithItsGateway: the snapshot stands in as the
+// process default for one accounting build. The default is the same table
+// again after a priced build and after a refused file, a gateway built
+// without the setting prices nothing from another gateway's snapshot, and a
+// gateway without a database never reads the file.
+func TestPackServicePricingStaysWithItsGateway(t *testing.T) {
+	before := pricing.DefaultUnitPricer()
+
+	t.Setenv("YABANIN_UNIT_PRICING_FILE", writeUnitPricingSnapshot(t, packServiceSnapshotRaw))
+	w, gw, _ := gwGapWiring(t)
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
+	entry, ok := gw.unitPrice("pack-service", "test-check", pricing.UnitPerCharacter)
+	require.True(t, ok, "the gateway priced from the snapshot")
+	require.Equal(t, pricing.UnitEntry{Provider: "pack-service", Model: "test-check", Unit: pricing.UnitPerCharacter, Rate: 0.0025}, entry)
+	require.Same(t, before, pricing.DefaultUnitPricer(), "a priced build restores the default it found")
+
+	t.Setenv("YABANIN_UNIT_PRICING_FILE", writeUnitPricingSnapshot(t, `{`))
+	w, gw, _ = gwGapWiring(t)
+	require.Error(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
+	require.Same(t, before, pricing.DefaultUnitPricer(), "a refused file leaves the default in place")
+	require.Nil(t, gw.unitPricer)
+
+	t.Setenv("YABANIN_UNIT_PRICING_FILE", "")
+	w, gw, _ = gwGapWiring(t)
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
+	_, ok = gw.unitPrice("pack-service", "test-check", pricing.UnitPerCharacter)
+	require.False(t, ok, "a gateway without the setting shares no other gateway's table")
+
+	t.Setenv("YABANIN_UNIT_PRICING_FILE", "units.json")
+	w, gw, _ = gwGapWiring(t)
+	w.pool = nil
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw), "without a database the unusable file is not read")
+	require.Nil(t, gw.unitPricer)
 }

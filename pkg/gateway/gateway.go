@@ -274,7 +274,7 @@ func buildGateway(cfg config.Gateway, rdb *redis.Client, pool *pgxpool.Pool, l *
 	if err := buildGatewayEgress(ctx, w, gw); err != nil {
 		return nil, err
 	}
-	if err := buildGatewayAccounting(ctx, w, gw); err != nil {
+	if err := buildGatewayAccountingWithUnitPrices(ctx, w, gw); err != nil {
 		return nil, err
 	}
 	mlClassifier, err := buildGatewayRouting(ctx, w, gw)
@@ -789,13 +789,10 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	gw.agentEnforcer = budget.NewAgentEnforcer(w.pool, w.l)
 
 	// T02: unit side-catalog for non-token metering (audio seconds /
-	// characters / images). No unit rates are bundled; YABANIN_UNIT_PRICING_FILE
-	// installs the operator's validated snapshot, and an absent setting keeps
-	// the empty default.
-	unitPricer, err := loadUnitPricing(w)
-	if err != nil {
-		return err
-	}
+	// characters / images). The default has no bundled unit rates; an
+	// embedding application can install its validated operator-provided
+	// snapshot with SetDefaultUnitPricer before startup.
+	unitPricer := pricing.DefaultUnitPricer()
 	gw.unitPricer = unitPricer
 	w.l.Info("unit pricing catalog wired", "entries", unitPricer.Provenance().Entries)
 
@@ -836,7 +833,26 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 		logHistoryAdmissionArmed(w, historyGate, gateMode)
 	}
 
-	wireFairAdmission(w, gw)
+	// Zero overrides keep the library defaults. Nonpositive capacity would
+	// disable enforcement inside the controller.
+	if w.cfg.FairAdmissionEnabled {
+		faCfg := router.DefaultFairAdmissionConfig()
+		if w.cfg.FairAdmissionCapacity > 0 {
+			faCfg.Capacity = w.cfg.FairAdmissionCapacity
+		}
+		if w.cfg.FairAdmissionMaxPerTenant > 0 {
+			faCfg.MaxPerTenant = w.cfg.FairAdmissionMaxPerTenant
+		}
+		if w.cfg.FairAdmissionQueueLimit > 0 {
+			faCfg.QueueLimit = w.cfg.FairAdmissionQueueLimit
+		}
+		gw.fair = router.NewFairAdmission(faCfg)
+		w.l.Info("fair admission enabled",
+			"capacity", faCfg.Capacity,
+			"max_per_tenant", faCfg.MaxPerTenant,
+			"queue_limit", faCfg.QueueLimit,
+			"wait_timeout", faCfg.WaitTimeout.String())
+	}
 
 	if err := wireCacheService(ctx, w, gw); err != nil {
 		return err
@@ -886,31 +902,6 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 			"session_tokens", w.cfg.SessionTokenBudget)
 	}
 	return nil
-}
-
-// wireFairAdmission installs the fair admission controller when it is enabled.
-// Zero overrides keep the library defaults. Nonpositive capacity would disable
-// enforcement inside the controller.
-func wireFairAdmission(w *gatewayWiring, gw *gateway) {
-	if !w.cfg.FairAdmissionEnabled {
-		return
-	}
-	faCfg := router.DefaultFairAdmissionConfig()
-	if w.cfg.FairAdmissionCapacity > 0 {
-		faCfg.Capacity = w.cfg.FairAdmissionCapacity
-	}
-	if w.cfg.FairAdmissionMaxPerTenant > 0 {
-		faCfg.MaxPerTenant = w.cfg.FairAdmissionMaxPerTenant
-	}
-	if w.cfg.FairAdmissionQueueLimit > 0 {
-		faCfg.QueueLimit = w.cfg.FairAdmissionQueueLimit
-	}
-	gw.fair = router.NewFairAdmission(faCfg)
-	w.l.Info("fair admission enabled",
-		"capacity", faCfg.Capacity,
-		"max_per_tenant", faCfg.MaxPerTenant,
-		"queue_limit", faCfg.QueueLimit,
-		"wait_timeout", faCfg.WaitTimeout.String())
 }
 
 // embedderProvenanceGate requires a confirmed manifest for the default

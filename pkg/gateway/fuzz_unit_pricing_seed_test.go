@@ -33,7 +33,7 @@ func unitPricingSeedAbsentLeavesUnitsUnpriced(t *testing.T, text string) {
 	t.Helper()
 	w, gw, logs := gwGapWiring(t)
 	t.Setenv("YABANIN_UNIT_PRICING_FILE", "")
-	require.NoError(t, buildGatewayAccounting(t.Context(), w, gw))
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
 	table, ok := gw.unitPricer.(*pricing.UnitFilePricer)
 	require.True(t, ok)
 	require.Zero(t, table.Provenance().Entries, "the default table is empty")
@@ -47,7 +47,7 @@ func unitPricingSeedSnapshotServesRates(t *testing.T, text string) {
 	t.Helper()
 	t.Setenv("YABANIN_UNIT_PRICING_FILE", writeUnitPricingSnapshot(t, unitPricingSeedSnapshot))
 	w, gw, logs := gwGapWiring(t)
-	require.NoError(t, buildGatewayAccounting(t.Context(), w, gw))
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
 	table, ok := gw.unitPricer.(*pricing.UnitFilePricer)
 	require.True(t, ok)
 	entry, ok := gw.unitPrice("openai", "tts-1", pricing.UnitPerCharacter)
@@ -74,7 +74,7 @@ func unitPricingSeedNonCalendarDateWarns(t *testing.T, text string) {
 	raw := `{"source":"` + text + `","date":"2026-12-19T00:00:00Z","currency":"USD","units":[{"provider":"openai","model":"tts-1","unit":"per_character","rate":0.0025}]}`
 	t.Setenv("YABANIN_UNIT_PRICING_FILE", writeUnitPricingSnapshot(t, raw))
 	w, gw, logs := gwGapWiring(t)
-	require.NoError(t, buildGatewayAccounting(t.Context(), w, gw))
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
 	require.Contains(t, logs.String(), "unit pricing snapshot date is not a calendar day; paid service hops stay unpriced | as_of=2026-12-19T00:00:00Z")
 	require.Contains(t, logs.String(), "source="+text)
 	entry, ok := gw.unitPrice("openai", "tts-1", pricing.UnitPerCharacter)
@@ -102,7 +102,7 @@ func unitPricingSeedUnusableFileRefusesStartup(t *testing.T, text string) {
 			}
 			t.Setenv("YABANIN_UNIT_PRICING_FILE", tc.setting)
 			w, gw, _ := gwGapWiring(t)
-			err := buildGatewayAccounting(t.Context(), w, gw)
+			err := buildGatewayAccountingWithUnitPrices(t.Context(), w, gw)
 			require.ErrorContains(t, err, tc.reason)
 			require.Nil(t, gw.unitPricer, "a refused snapshot installs nothing")
 		})
@@ -129,7 +129,7 @@ func fairAdmissionSeedDefaults(t *testing.T, _ string) {
 	t.Helper()
 	w, gw, logs := gwGapWiring(t)
 	w.cfg.FairAdmissionEnabled = true
-	require.NoError(t, buildGatewayAccounting(t.Context(), w, gw))
+	require.NoError(t, buildGatewayAccountingWithUnitPrices(t.Context(), w, gw))
 	require.NotNil(t, gw.fair)
 	for _, want := range []string{"fair admission enabled", "capacity=256", "max_per_tenant=64", "queue_limit=32"} {
 		require.Contains(t, logs.String(), want)

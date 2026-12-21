@@ -25,6 +25,24 @@ func certificateCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 	return n
 }
 
+// requireSameCertificate pins that two answers state one stored record.
+// issued_at and retired_at are timestamptz columns (0043): the carrier keeps
+// the instant and no zone, and a row read back carries the decoding client's
+// location, so the instants compare by Equal and never by struct identity.
+func requireSameCertificate(t *testing.T, want, got dimensions.CarbonCreditCertificate) {
+	t.Helper()
+	require.Equal(t, want.CertificateRef, got.CertificateRef)
+	require.Equal(t, want.Vintage, got.Vintage)
+	require.Equal(t, want.Quantity.String(), got.Quantity.String())
+	require.Equal(t, want.EvidenceDigest, got.EvidenceDigest)
+	require.Equal(t, want.Status, got.Status)
+	require.True(t, want.IssuedAt.Equal(got.IssuedAt), "issued_at: want %s, got %s", want.IssuedAt, got.IssuedAt)
+	require.Equal(t, want.RetiredAt == nil, got.RetiredAt == nil, "one record carries a retirement iff the other does")
+	if want.RetiredAt != nil && got.RetiredAt != nil {
+		require.True(t, want.RetiredAt.Equal(*got.RetiredAt), "retired_at: want %s, got %s", *want.RetiredAt, *got.RetiredAt)
+	}
+}
+
 func TestCarbonCredits_RecordReplayAndLifecycle_Integration(t *testing.T) {
 	skipWithoutMethodDatabase(t)
 	ctx := context.Background()
@@ -53,7 +71,7 @@ func TestCarbonCredits_RecordReplayAndLifecycle_Integration(t *testing.T) {
 	// An exact replay is the stored record; other facts never update it.
 	again, err := store.RecordCarbonCreditCertificate(ctx, org, recordedVCS(t))
 	require.NoError(t, err)
-	require.Equal(t, recorded, again)
+	requireSameCertificate(t, recorded, again)
 	other := recordedVCS(t)
 	other.Quantity = mustLedgerDecimal(t, "1001")
 	_, err = store.RecordCarbonCreditCertificate(ctx, org, other)
@@ -72,9 +90,10 @@ func TestCarbonCredits_RecordReplayAndLifecycle_Integration(t *testing.T) {
 	require.True(t, storedRetiredAt.Equal(ledgerRetired), "the instant survives the microsecond carrier exactly: %s", storedRetiredAt)
 	require.Equal(t, "retired", status)
 
+	// Retiring it again with the same evidence is the stored record.
 	replay, err := store.RetireCarbonCreditCertificate(ctx, org, ledgerRef, ledgerRetirementDigest, ledgerRetired)
 	require.NoError(t, err)
-	require.Equal(t, retired, replay, "the same retirement is the stored record")
+	requireSameCertificate(t, retired, replay)
 	_, err = store.RetireCarbonCreditCertificate(ctx, org, ledgerRef, ledgerOtherDigest, ledgerRetired)
 	require.ErrorAs(t, err, &conflict)
 	require.Equal(t, "retirement_evidence_digest", conflict.Field)
@@ -83,7 +102,7 @@ func TestCarbonCredits_RecordReplayAndLifecycle_Integration(t *testing.T) {
 	// current lifecycle, and the lifecycle goes only forward.
 	afterRetirement, err := store.RecordCarbonCreditCertificate(ctx, org, recordedVCS(t))
 	require.NoError(t, err)
-	require.Equal(t, retired, afterRetirement)
+	requireSameCertificate(t, retired, afterRetirement)
 	expired, err := store.ExpireCarbonCreditCertificate(ctx, org, ledgerRef)
 	require.NoError(t, err)
 	require.Equal(t, dimensions.CarbonCreditExpired, expired.Status)
