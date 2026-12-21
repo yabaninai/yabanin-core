@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { detailRecordJSON } from '../../api/requestDetailJSON'
 import { EvidenceLabel, EvidenceTier, SignatureStatus } from './EvidenceLabel'
 import { CopyIdButton } from './CopyIdButton'
+import { RequestAttempts, type RequestAttemptsScope } from './RequestAttempts'
 import { StateNotice } from './StateNotice'
 import { FOCUSABLE, useFocusTrap } from './useFocusTrap'
 
@@ -39,6 +40,7 @@ export interface RequestInspectorProps {
     evidence?: { tier: EvidenceTier; explanation: ReactNode }
     signature?: { status: SignatureStatus; detail?: ReactNode }
     raw?: unknown
+    attempts?: RequestAttemptsScope
   } | null
   onClose?: () => void
   /** Renders as an accessible modal dialog instead of an inline panel. */
@@ -261,6 +263,7 @@ function InspectorBody({
         ))}
       </dl>
       {routeTimeline}
+      <RequestAttempts scope={record.attempts} />
       {record.evidence && (
         <EvidenceLabel tier={record.evidence.tier} explanation={record.evidence.explanation} signature={record.signature} />
       )}

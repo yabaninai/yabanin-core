@@ -101,8 +101,13 @@ export function formatMetricValue(id: string, value: number | null | undefined, 
   const format = METRIC_BY_ID.get(id)?.format
   if (format === 'money') return formatUsdMoney(value, opts.currency, locale)
   if (format === 'percent') return formatIntl(locale, { style: 'percent', maximumFractionDigits: 1 }, value)
-  if (format === 'ms') return formatIntl(locale, { maximumFractionDigits: value >= 100 ? 0 : 1 }, value)
+  if (format === 'ms') return formatMs(value, locale)
   return formatIntl(locale, { maximumFractionDigits: 2 }, value)
+}
+
+/** Milliseconds as the registry's speed metrics show them: whole at 100 and above, one decimal below. */
+export function formatMs(value: number, locale = 'en'): string {
+  return formatIntl(locale, { maximumFractionDigits: value >= 100 ? 0 : 1 }, value)
 }
 
 /** Locale-rounded percent for deltas and shares (a ratio 0.123 → "12.3%"). */

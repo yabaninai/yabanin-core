@@ -58,10 +58,9 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	t.Cleanup(func() { waitPool.Close() })
 	waitForDBReady(t, ctx, waitPool)
 
-	// Fresh install: the full set including 0040 applies.
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 41, up1.Version)
+	require.EqualValues(t, 42, up1.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	requireLineageColumnPresent(t, ctx, connStr, true,
 		"the 0036 up must add the resolved-binding column")
@@ -75,13 +74,9 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	seedDimensionalAndMoneyRow(t, ctx, p)
 	seedLineageRows(t, ctx, p)
 	requireCSVIdentityNullRows(t, ctx, p)
+	requireMethodInputsNullRows(t, ctx, p)
 	var dimRow string
-	require.NoError(t, p.QueryRow(ctx,
-		// The two nullable columns introduced after 0035 are absent during the
-		// down state. Assert CSV identity stays NULL separately; all other row
-		// contents must survive the cycle bit-for-bit.
-		`SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id']::text[])::text FROM dimensional_components dc
-		 WHERE dc.component_id = 'comp-cycle'`).Scan(&dimRow))
+	require.NoError(t, p.QueryRow(ctx, dimensionalCycleRow).Scan(&dimRow))
 
 	// Down to 0035: the index and the binding column are gone, the table
 	// and its rows survive.
@@ -94,9 +89,7 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 		"the 0036 down must drop the lineage index (structural reverse)")
 	requireTableExists(t, connStr, "dimensional_components")
 	var dimRowAfterDown string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id']::text[])::text FROM dimensional_components dc
-		 WHERE dc.component_id = 'comp-cycle'`).Scan(&dimRowAfterDown))
+	require.NoError(t, p.QueryRow(ctx, dimensionalCycleRow).Scan(&dimRowAfterDown))
 	require.Equal(t, dimRow, dimRowAfterDown, "the dimensional row must survive the 0036 down bit-for-bit")
 
 	// Re-upgrade to the embedded head: the structure is back, the data is
@@ -104,8 +97,9 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	// unambiguous, pair-compatible reference — never the ambiguous one.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 41, up2.Version)
+	require.EqualValues(t, 42, up2.Version)
 	requireCSVIdentityNullRows(t, ctx, p)
+	requireMethodInputsNullRows(t, ctx, p)
 	requireLineageColumnPresent(t, ctx, connStr, true,
 		"re-upgrading must restore the binding column")
 	requireLineageIndexPresent(t, ctx, connStr, true,
@@ -115,11 +109,16 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	requireBackfillBinding(t, ctx, p, false, "comp-cycle-c2", "",
 		"the ambiguous reference must never be guessed by the backfill")
 	var dimRowAfterUp string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id']::text[])::text FROM dimensional_components dc
-		 WHERE dc.component_id = 'comp-cycle'`).Scan(&dimRowAfterUp))
+	require.NoError(t, p.QueryRow(ctx, dimensionalCycleRow).Scan(&dimRowAfterUp))
 	require.Equal(t, dimRow, dimRowAfterUp, "the dimensional row must survive the whole cycle bit-for-bit")
 }
+
+// dimensionalCycleRow is the comp-cycle row as text without the nullable
+// columns introduced after 0035, which are absent during the down state.
+// CSV identity and method inputs keep their own NULL assertions; every
+// other column must survive the cycle bit-for-bit.
+const dimensionalCycleRow = `SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id', 'method_inputs']::text[])::text
+ FROM dimensional_components dc WHERE dc.component_id = 'comp-cycle'`
 
 func requireCSVIdentityNullRows(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
 	t.Helper()
@@ -127,6 +126,16 @@ func requireCSVIdentityNullRows(t *testing.T, ctx context.Context, p *pgxpool.Po
 	require.NoError(t, p.QueryRow(ctx,
 		`SELECT count(*) FROM public.dimensional_components WHERE csv_external_id IS NOT NULL`).Scan(&count))
 	require.Zero(t, count, "legacy dimensional rows must retain NULL CSV identity")
+}
+
+// requireMethodInputsNullRows asserts the 0041 input binding stays unbound:
+// the seeded rows predate any method, and the re-upgrade backfills nothing.
+func requireMethodInputsNullRows(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
+	t.Helper()
+	var count int
+	require.NoError(t, p.QueryRow(ctx,
+		`SELECT count(*) FROM public.dimensional_components WHERE method_inputs IS NOT NULL`).Scan(&count))
+	require.Zero(t, count, "legacy dimensional rows must retain an unbound method_inputs")
 }
 
 // requireLineageColumnPresent asserts the resolved-binding column's
@@ -303,7 +312,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "the fresh install must apply the full schema")
-	require.EqualValues(t, 41, up1.Version)
+	require.EqualValues(t, 42, up1.Version)
 	p := mustPool(t, connStr)
 	seedLineageRows(t, ctx, p)
 
@@ -362,7 +371,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 	require.EqualValues(t, 35, down1.Version)
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 41, up2.Version)
+	require.EqualValues(t, 42, up2.Version)
 	requireBackfillBinding(t, ctx, p, true, "comp-cycle-c", "evt-cycle-p0",
 		"the actual 0036 backfill binds the single pair-compatible candidate")
 	requireBackfillBinding(t, ctx, p, false, "comp-cycle-c2", "",

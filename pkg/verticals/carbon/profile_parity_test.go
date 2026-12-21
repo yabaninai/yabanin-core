@@ -198,7 +198,7 @@ func TestProfileEmptyModelUsesPinnedFallback(t *testing.T) {
 	want := verticals.Response{Model: "claude-haiku", Prompt: "text", Metadata: metadata}
 	assertTransform(t, legacy, in, want)
 	assertTransform(t, p, in, want)
-	got, counts, err := program.TransformWithCounts(in)
+	got, counts, err := program.TransformWithCounts(t.Context(), in)
 	require.NoError(t, err)
 	require.Empty(t, counts)
 	require.Equal(t, want, got)

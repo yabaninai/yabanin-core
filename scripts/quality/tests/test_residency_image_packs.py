@@ -26,8 +26,10 @@ PACK_DIGESTS = {
     "verticals/halal_bpjph.json": "fc7102f9a44f065f24d3b529517130d60eb9fb4f419769695be7e895ed31a2e3",
     "verticals/healthcare_phi.json": "82d48215455fde9c9e44f469a0e1cdecf1e7ea17cbf59317dd2da1de59045767",
     "verticals/legal_privilege.json": "3e9236429727eabff244685b260f326188d0937ae3a3569c62a312e3d9e9d424",
+    "emissions/emission_factors_synthetic.json": "098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99",
 }
 EPOCH = 1700000000
+PACK_DIRECTORIES = ("residency", "verticals", "emissions")
 
 
 class ResidencyImagePacks(unittest.TestCase):
@@ -72,7 +74,7 @@ class ResidencyImagePacks(unittest.TestCase):
             originals[name] = asset.read_bytes()
             asset.chmod(0o600)
             os.utime(asset, (EPOCH - 1, EPOCH - 1))
-        for directory in (source, source / "residency", source / "verticals"):
+        for directory in (source, *(source / name for name in PACK_DIRECTORIES)):
             (directory / "extra.json").write_bytes(b"{}\n")
             directory.chmod(0o700)
             os.utime(directory, (EPOCH - 1, EPOCH - 1))
@@ -82,7 +84,7 @@ class ResidencyImagePacks(unittest.TestCase):
         packs = output / "packs"
         self.assertEqual(set(output.iterdir()), {packs})
         self._assert_metadata(packs, stat.S_IFDIR | 0o755)
-        self.assertEqual(set(packs.iterdir()), {packs / "residency", packs / "verticals"})
+        self.assertEqual(set(packs.iterdir()), {packs / name for name in PACK_DIRECTORIES})
         for directory in packs.iterdir():
             self._assert_metadata(directory, stat.S_IFDIR | 0o755)
         self.assertEqual({str(p.relative_to(packs)) for p in packs.glob("*/*")}, set(PACK_DIGESTS))
@@ -109,7 +111,7 @@ class ResidencyImagePacks(unittest.TestCase):
                 self.assertIn(name, result.stdout + result.stderr)
 
     def test_refuses_linked_source_directories(self):
-        for directory in ("packs", "packs/residency", "packs/verticals"):
+        for directory in ("packs", *("packs/" + name for name in PACK_DIRECTORIES)):
             with self.subTest(directory=directory):
                 _, output = self._fixture()
                 original = output.parent / directory
@@ -163,7 +165,7 @@ class ResidencyImageRecipes(unittest.TestCase):
     def test_context_limits_local_packs(self):
         rules = (REPO / ".dockerignore").read_text().splitlines()
         expected = ["packs/*"]
-        for directory in ("residency", "verticals"):
+        for directory in PACK_DIRECTORIES:
             expected.extend([f"!packs/{directory}", f"packs/{directory}/*"])
             expected.extend("!packs/" + name for name in PACK_DIGESTS if name.startswith(directory + "/"))
         self.assertEqual([line for line in rules if line.lstrip("!").startswith("packs/")], expected)

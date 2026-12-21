@@ -76,6 +76,14 @@ func LoadLegacy(dir, id string, region policy.Region, digest string) (*Pack, err
 	return load(dir, id, region, digest, true, defaultCapabilities())
 }
 
+// LoadServiceProgram verifies like Load and admits a program that declares
+// services: the caller executes their checks itself (remote_evaluate major 1).
+func LoadServiceProgram(dir, id string, region policy.Region, digest string) (*Pack, error) {
+	host := defaultCapabilities()
+	host.remoteEvaluate = 1
+	return load(dir, id, region, digest, false, host)
+}
+
 func load(dir, id string, region policy.Region, digest string, legacyOnly bool, host CapabilitySet) (*Pack, error) {
 	data, err := readPinned(dir, id, digest)
 	if err != nil {

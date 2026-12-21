@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// adGapDispatch is the fuzz function of the fuzzAdGap* sets, which
-// FuzzGatewayPolicySeedPostures hosts.
+// adGapDispatch is the fuzz function of the fuzzAdGap* sets and the pack
+// service budget seeds, which FuzzGatewayPolicySeedPostures hosts.
 func adGapDispatch(f *fuzzSeedRegistrar, postures ...func(*testing.T, string)) {
 	f.Helper()
 	for i := range postures {

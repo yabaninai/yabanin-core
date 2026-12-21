@@ -557,17 +557,21 @@ func dimensionalWhere(orgID, tenantID string, filters DimensionalComponentFilter
 // StoreDimensionalComponents persists every component in one org-scoped
 // transaction. Validation happens before any statement: a malformed
 // component refuses the whole batch with the named problem and no
-// transaction is opened. Any failure — a statement error, a replay
-// conflict, an unresolved correction lineage — rolls the whole batch back
-// (withPolicyTx), so partial persistence is impossible. An identical
-// replay of an already-stored delivery deduplicates: success, no second
-// row, no doubled quantity.
+// transaction is opened. A delivery is an observation: a component that
+// claims a method result's provenance or identity is refused here too. Any
+// failure — a statement error, a replay conflict, an unresolved correction
+// lineage — rolls the whole batch back (withPolicyTx), so partial
+// persistence is impossible. An identical replay of an already-stored
+// delivery deduplicates: success, no second row, no doubled quantity.
 func (s *Store) StoreDimensionalComponents(ctx context.Context, orgID string, components []dimensions.Component) error {
 	if orgID == "" {
 		return fmt.Errorf("org id is required")
 	}
 	for i := range components {
 		if err := components[i].Validate(); err != nil {
+			return fmt.Errorf("component %d: %w", i, err)
+		}
+		if err := refuseMethodProvenance(components[i]); err != nil {
 			return fmt.Errorf("component %d: %w", i, err)
 		}
 	}

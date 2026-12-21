@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { ApiError, resetCsrf } from './transport.ts'
-import { getRequestDetail, revealExchange } from './requests.ts'
+import { getRequestAttempts, getRequestDetail, revealExchange } from './requests.ts'
 import { requestBodyText } from '../pages/requestBodyText.ts'
 import { detailRecordJSON, parseDetailJSON } from './requestDetailJSON.ts'
 
@@ -22,6 +22,15 @@ const TOKEN = 'a3f1e2d3c4b5a6978'.repeat(4)
 const MALFORMED = /payload grant is missing or malformed/
 const NOT_A_ROW = /disclosed request row is missing or malformed/
 const NOT_A_DETAIL = /request detail is missing or malformed/
+const ATTEMPT = {
+  ordinal: 1, hop: 1, pass: 1, candidate_id: 'primary', provider: 'demo', model_requested: 'demo/chat',
+  outcome: 'executed', no_send: false, http_status: 503, termination: 'upstream_error', error_class: 'upstream',
+  start_ms: 10, first_byte_ms: null, end_ms: 50,
+}
+const ATTEMPT_PAGE = {
+  schema_version: 1, coverage: 'partial', invocation_id: '176c0cb0-10f9-4aaa-a8f5-b1e2dcf6cefd',
+  attempts: [ATTEMPT], next_cursor: 'a8d0ef87-fe07-4c4f-ab0b-68fd173eec27',
+}
 // One row as the server answers it, with every field it always sends.
 const ROW: Record<string, unknown> = {
   request_id: 'r1', org_id: 'A', model_requested: 'demo', model_used: 'demo', method: 'POST',
@@ -68,6 +77,81 @@ const issuances = () => calls.filter(call => call.url.startsWith(GRANT_URL)).len
 afterEach(() => {
   globalThis.fetch = realFetch
   resetCsrf()
+})
+
+function stubAttempts(body: unknown, status = 200) {
+  calls.length = 0
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init: init ?? {} })
+    return Response.json(body, { status })
+  }
+}
+
+test('attempts read preserves the exact bigint row key and forwards the cursor without a payload grant', async () => {
+  stubAttempts(ATTEMPT_PAGE)
+  const { signal } = new AbortController()
+  const row = { orgId: 'A team', requestId: 'run?part=1', rowKey: '9007199254740993' }
+
+  assert.deepEqual(await getRequestAttempts(row, { signal }), ATTEMPT_PAGE)
+  assert.deepEqual(await getRequestAttempts(row, { signal, limit: 2, cursor: 'opaque+&token' }), ATTEMPT_PAGE)
+  const base = '/api/organizations/A%20team/requests/run%3Fpart%3D1/attempts?row_key=9007199254740993'
+  assert.deepEqual(calls.map(call => call.url), [base, `${base}&limit=2&cursor=opaque%2B%26token`])
+  assert.deepEqual(calls.map(call => new Request(`http://dashboard.test${call.url}`, call.init).method), ['GET', 'GET'])
+  for (const { init } of calls) {
+    assert.equal(init.cache, 'no-store')
+    assert.equal(init.credentials, 'include')
+    assert.equal(new Headers(init.headers).has('X-Request-Payload-Grant'), false)
+  }
+})
+
+test('attempts read preserves unknown, partial and explicitly complete empty pages', async () => {
+  const row = { orgId: 'A', requestId: 'r', rowKey: '17' }
+  for (const page of [
+    { schema_version: 1, coverage: 'unknown' },
+    { schema_version: 1, coverage: 'partial', invocation_id: ATTEMPT_PAGE.invocation_id },
+    { schema_version: 1, coverage: 'complete', invocation_id: ATTEMPT_PAGE.invocation_id },
+  ]) {
+    stubAttempts(page)
+    assert.deepEqual(await getRequestAttempts(row), page)
+  }
+})
+
+test('a malformed attempt page cannot appear as measured zero or replay rows', async () => {
+  const row = { orgId: 'A', requestId: 'r', rowKey: '17' }
+  for (const body of [
+    {}, { schema_version: 2, coverage: 'complete' }, { schema_version: 1, coverage: 'complete' },
+    { ...ATTEMPT_PAGE, coverage: 'unknown' }, { ...ATTEMPT_PAGE, attempts: [] },
+    { ...ATTEMPT_PAGE, attempts: [ATTEMPT, ATTEMPT] },
+    { ...ATTEMPT_PAGE, attempts: [{ ...ATTEMPT, no_send: 'false' }] },
+  ]) {
+    stubAttempts(body)
+    await assert.rejects(getRequestAttempts(row), /attempt page is missing or malformed/)
+  }
+})
+
+test('a failed attempt read is not converted to unknown coverage', async () => {
+  const row = { orgId: 'A', requestId: 'r', rowKey: '17' }
+  for (const status of [403, 404, 503]) {
+    stubAttempts({ error: 'read unavailable' }, status)
+    await assert.rejects(getRequestAttempts(row), (error: unknown) => error instanceof ApiError && error.status === status)
+  }
+})
+
+test('the caller signal aborts an in-flight attempt read without a retry', async () => {
+  calls.length = 0
+  globalThis.fetch = (url, init) => {
+    calls.push({ url: String(url), init: init ?? {} })
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+    })
+  }
+  const row = { orgId: 'A', requestId: 'r', rowKey: '17' }
+  const controller = new AbortController()
+  const read = getRequestAttempts(row, { signal: controller.signal })
+  assert.equal(calls.length, 1)
+  controller.abort()
+  await assert.rejects(read, { name: 'AbortError' })
+  assert.equal(calls.length, 1)
 })
 
 test('a usable grant is redeemed once, by header, from a read the browser must not store', async () => {

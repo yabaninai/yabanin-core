@@ -81,8 +81,9 @@ func FuzzGatewayLifecycleSeedPostures(f *testing.F) {
 // FuzzGatewayPolicySeedPostures covers key scope, guard and rate-limit
 // admission, the auth mode contract and the residual gateway behaviors; the
 // policy wire, snapshot, startup and cache contracts; the policy registry
-// wiring; the guard packs, shadow dispatch and dependency seams; and the
-// upstream, credential-pool and reservation seams.
+// wiring; the guard packs, shadow dispatch and dependency seams; the
+// upstream, credential-pool and reservation seams; and the pack service
+// budget.
 func FuzzGatewayPolicySeedPostures(f *testing.F) {
 	fuzzSeedTarget(f,
 		fuzzSeedAdmissionHelpers,
@@ -94,6 +95,7 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 		fuzzSeedScopeKeys,
 		fuzzSeedScopeWiring,
 		fuzzSeedSmallResiduals,
+		fuzzSeedPackServiceBudget,
 
 		fuzzSeedPolicyCompressBlockRejectsInvalidHint,
 		fuzzSeedPolicyDisabledPassThrough,
@@ -146,7 +148,8 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 // tool calls, audit and session keys) and the MCP credential flow; the
 // guard packs, feature wiring, store and cache seams; native response
 // delivery and the durable invocation outcomes; the budget, candidate,
-// endpoint and storage boundaries; labels, events, cache and shutdown; the
+// endpoint and storage boundaries; the pack service transport, hop
+// accounting and activation; labels, events, cache and shutdown; the
 // batch routes, parser and store seam and the file routes and upload spool;
 // the upstream provider surfaces (A2A send, native provider errors, paid
 // completion responses, embeddings and image handlers); and model routing
@@ -175,6 +178,10 @@ func FuzzGatewayInfrastructureSeedPostures(f *testing.F) {
 		fuzzSbGapCandidates,
 		fuzzSbGapEndpoints,
 		fuzzSbGapStorage,
+
+		fuzzSeedPackServiceTransport,
+		fuzzSeedPackServiceAccounting,
+		fuzzSeedPackServiceActivation,
 
 		fuzzMxGapLabels,
 		fuzzMxGapEvents,

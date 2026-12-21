@@ -9,7 +9,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/attemptmeta"
 )
 
-var terminalFieldSchema = (&Event{}).terminalFields("")
+var terminalFieldSchema = (&Event{}).terminalFields("", "")
 
 // DecodeTerminalAccounting reconstructs the Redis scalar map from committed
 // facts. The admitted keys are authoritative and the producer defines the schema.
@@ -20,8 +20,9 @@ func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[stri
 	}
 	capture, present := raw[attemptmeta.Field]
 	delete(raw, attemptmeta.Field)
-	if len(raw) != len(terminalFieldSchema) {
-		return nil, errors.New("unexpected terminal accounting field count")
+	legacy, err := terminalFactsShape(raw)
+	if err != nil {
+		return nil, err
 	}
 	fields := make(map[string]any, len(raw))
 	if present {
@@ -41,6 +42,9 @@ func DecodeTerminalAccounting(data []byte, invocationID, orgID string) (map[stri
 		fields[key] = *v
 	}
 	if err := checkStoredAttribution(raw, invocationID, orgID); err != nil {
+		return nil, err
+	}
+	if err := checkStoredReceipt(raw, legacy); err != nil {
 		return nil, err
 	}
 	return fields, nil
@@ -69,6 +73,51 @@ func terminalScalars(data []byte) (map[string]*string, error) {
 		fields[k] = scalar
 	}
 	return fields, nil
+}
+
+// terminalFactsShape admits the current keyset and the one committed before
+// the pack service receipt, which lacks exactly that member, and completes a
+// legacy map with the missing empty receipt.
+func terminalFactsShape(raw map[string]*string) (bool, error) {
+	switch len(raw) {
+	case len(terminalFieldSchema):
+		return false, nil
+	case len(terminalFieldSchema) - 1:
+		if _, present := raw["pack_service"]; !present {
+			raw["pack_service"] = new(string)
+			return true, nil
+		}
+	}
+	return false, errors.New("unexpected terminal accounting field count")
+}
+
+// checkStoredReceipt re-derives the stored receipt as canonical text and binds
+// it to its row. Only a row written before the receipt existed may name a pack
+// service hop without one.
+func checkStoredReceipt(raw map[string]*string, legacy bool) error {
+	text := *raw["pack_service"]
+	if text == "" {
+		if !legacy && *raw["endpoint"] == "pack_service" {
+			return errors.New("pack service terminal facts lack a receipt")
+		}
+		return nil
+	}
+	receipt, err := ParsePackServiceReceipt(text)
+	if err != nil {
+		return err
+	}
+	if encoded, _ := receipt.encoded(); encoded != text || !receipt.matchesRow(raw) {
+		return ErrInvalidPackServiceReceipt
+	}
+	return nil
+}
+
+// matchesRow checks the receipt against the terminal scalars stored beside it.
+// DecodeTerminalAccounting has validated those scalars, so the parses cannot fail.
+func (r PackServiceReceipt) matchesRow(row map[string]*string) bool {
+	status, _ := strconv.ParseInt(*row["status_code"], 10, 64)
+	cost, _ := strconv.ParseFloat(*row["estimated_cost_usd"], 64)
+	return r.matchesTerminal(&Event{Endpoint: *row["endpoint"], EventType: *row["event_type"], CostStatus: *row["cost_status"], StatusCode: status, EstimatedCostUSD: cost})
 }
 func validAccountingScalar(key, value string) bool {
 	switch key {

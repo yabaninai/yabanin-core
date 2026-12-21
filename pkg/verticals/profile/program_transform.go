@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ type pendingPut struct {
 	key, value string
 }
 type execution struct {
+	ctx         context.Context
 	p           *Program
 	in          verticals.Request
 	model, text string
@@ -83,8 +85,7 @@ func (x *pipeline) compile(p *Program) error {
 func (x *pipeline) compileStep(raw jsontext.Value, p *Program) error {
 	op := discriminator(raw, "op")
 	if op == "service_check" && p.serviceCheck != "" {
-		// Local transforms cannot discharge a scoped gateway service check.
-		x.actions = append(x.actions, func(*execution) error { return ErrCapability })
+		x.actions = append(x.actions, (*execution).serviceCheck)
 		return nil
 	}
 	if op == "substitute_if_over" {
@@ -156,18 +157,18 @@ func (c check) require(t *execution) error {
 	return nil
 }
 
-func (p *Program) transform(in verticals.Request) (verticals.Response, error) {
-	return p.run(in, nil)
+func (p *Program) transform(ctx context.Context, in verticals.Request) (verticals.Response, error) {
+	return p.run(ctx, in, nil)
 }
 
 // TransformWithCounts counts findings by declared type, independently of mutable response metadata.
-func (p *Program) TransformWithCounts(in verticals.Request) (verticals.Response, map[string]int, error) {
+func (p *Program) TransformWithCounts(ctx context.Context, in verticals.Request) (verticals.Response, map[string]int, error) {
 	counts := make(map[string]int)
-	out, err := p.run(in, counts)
+	out, err := p.run(ctx, in, counts)
 	return out, counts, err
 }
 
-func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Response, error) {
+func (p *Program) run(ctx context.Context, in verticals.Request, counts map[string]int) (verticals.Response, error) {
 	w, err := p.transformBudget(in)
 	if err != nil {
 		return verticals.Response{Deny: true}, err
@@ -178,7 +179,7 @@ func (p *Program) run(in verticals.Request, counts map[string]int) (verticals.Re
 	p.mu.RLock()
 	epoch := p.epoch
 	p.mu.RUnlock()
-	t := execution{in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: &w}
+	t := execution{ctx: ctx, in: in, p: p, model: in.ModelRequested, text: in.Prompt, found: map[string][]Finding{}, w: &w}
 	if counts != nil {
 		defer t.countFindings(counts)
 	}

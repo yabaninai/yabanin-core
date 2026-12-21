@@ -138,3 +138,14 @@ Keep this attempt open for investigation. Missing evidence establishes
 neither zero usage nor a billable amount. Later authoritative terminal
 facts can still reconcile the same invocation. Recovery does not resend
 the provider request.
+
+### Upgrade order
+
+The terminal facts row and the loggerd decoder share one exact key set.
+Upgrade loggerd before the gateway, and do not roll loggerd back to a build
+from before the `pack_service` receipt key while a newer gateway runs. That
+older consumer answers `unexpected terminal accounting field count` for every
+row the newer gateway commits and parks each identity-bearing terminal event.
+Recovery fails on the same decode, so nothing resolves or charges until
+loggerd is upgraded again. The reverse order is safe: the newer loggerd reads
+rows written before the key existed.

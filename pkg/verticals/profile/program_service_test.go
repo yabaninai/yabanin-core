@@ -56,7 +56,7 @@ func TestPinnedServiceSnapshot(t *testing.T) {
 	require.Nil(t, p)
 	require.ErrorIs(t, err, ErrDigestMismatch)
 	require.Equal(t, "example.scan", prog.Services()[0].ID)
-	out, _, err := prog.TransformWithCounts(verticals.Request{Prompt: "sample"})
+	out, _, err := prog.TransformWithCounts(t.Context(), verticals.Request{Prompt: "sample"})
 	require.True(t, out.Deny)
 	require.ErrorIs(t, err, ErrCapability)
 }

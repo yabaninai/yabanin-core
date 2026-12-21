@@ -286,10 +286,14 @@ func (s *Store) IngestDimensionalObservations(ctx context.Context, orgID string,
 	return result, nil
 }
 
-// validateIngestComponent applies the component contract and the JSON
-// read-back rule to one observation of a delivery.
+// validateIngestComponent applies the component contract, the JSON
+// read-back rule and the observation-only provenance rule to one component
+// of a delivery.
 func validateIngestComponent(c dimensions.Component) error {
 	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := refuseMethodProvenance(c); err != nil {
 		return err
 	}
 	return c.ValidateJSONInstants()

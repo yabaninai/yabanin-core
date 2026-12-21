@@ -207,9 +207,137 @@ orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
 refuses its exact replay fail-closed instead of guessing lineage.
 
-Limitation: persistence semantics only. Nothing writes these components
-yet — there is no gateway ingestion, no correction lineage application in
-reads (stored correction references are data, not applied analytics), no
-Units & spend surface change, and no analytics or budget use. The cards and
-tables above therefore do not include these components, and monetary
-request-log reads and writes are unchanged.
+### Calculation methods (versioned data)
+
+A calculation method is stored as data, not code: a strict JSON document
+admitted once per organization under `(method_id, version)` and stored
+verbatim with the SHA-256 of its exact bytes (migration 0042). Registering the
+same bytes again returns the same identity; different bytes for a stored
+version are refused, so a result that carries a version's digest can always
+be recomputed from that version.
+
+A document names its `unit` and its `inputs` — each a name with the meter and
+unit its observations must carry — and runs ordered `steps`. A step is one of
+three forms and nothing else:
+
+- `add` sums two or more earlier values that share one unit;
+- `multiply` scales one earlier value by an exact decimal constant;
+- `divide` divides one earlier value by a positive exact decimal constant.
+
+A multiply or divide step declares the unit of its result, which is how a
+price or a tariff converts a measured quantity; the last step must produce
+the method's unit. A step reads only inputs and earlier steps, so there are
+no loops, and every input and every step but the last must be read by a later
+step. Unknown members are refused, so a method cannot name a model. Admission
+also refuses a zero divisor, a unit mismatch, and constants beyond the
+decimal limits (38 significant, 18 fractional digits).
+
+```json
+{"method_id":"energy.cost","version":1,"unit":"USD",
+ "inputs":[{"name":"compute","meter":"energy.grid","unit":"Wh"}],
+ "steps":[{"id":"kwh","op":"divide","of":["compute"],"by":"1000","unit":"kWh"},
+          {"id":"cost","op":"multiply","of":["kwh"],"by":"0.15","unit":"USD"}],
+ "rounding":"exact","scale":18}
+```
+
+Evaluation is exact: no intermediate value passes through a float. Every step
+lands at the method's `scale` (0 to 18 fractional digits): `half_up` rounds a
+surplus away from zero, and `exact` refuses a result the scale cannot hold. A
+result beyond 38 significant digits is refused, never rounded to fit.
+
+Applying a method to stored observations appends one new component in one
+transaction. The identity of a result is the method digest plus the ordered
+observation set, so applying the same method to the same observations again
+returns the stored result instead of a second row. A reported result is never
+rewritten; a correction is a new component that names its predecessor. The
+identity covers only the method version and the observation set, so a
+correction binds another observation set or another method version: the same
+version over observations it already priced is the stored row, and asking for
+it as a correction is a replay conflict. The result row carries the method id
+as its meter, the digest in `formula`, the version in `factor_version`, and
+the observation set in `method_inputs`. A method reads only directly
+delivered observations, never another method's result, and the observations
+of one application must share a tenant, request and task. One observation
+feeds at most one input, so it is never counted twice, and the whole binding
+is checked before the transaction opens.
+
+Only applying a method writes a method result. A JSON or CSV delivery that
+claims the `dimensional_method` source kind or a `calc:` identity is refused
+as a contract violation before anything is stored: a result is recomputable
+from its registered document and its bound observation set, and a delivered
+row would be neither.
+
+A result meter is not registered in the meter registry and does not pass the
+registry's unit gate, which applies to delivered observations. The method
+document is the result meter's registry: it is immutable and declares the
+unit. Input meters are checked at application instead — every bound
+observation must carry exactly the input's meter and unit.
+
+Limits: a document is at most 8192 bytes with at most 16 inputs and 32 steps,
+and one application binds at most 64 observations in total. This revision
+provides the store operations only; no API route or dashboard registers or
+applies a method yet.
+
+### Emission-factor packs (data with explicit uncertainty)
+
+An emission-factor pack is a strict JSON document
+(`schema_version` `emission.factors.v1`), not code: grams of CO₂e per
+declared unit. Each factor carries a `factor_id` and `version`, a `region`,
+a `provider` label (the provider or model family), calendar dates
+`valid_from`/`valid_to`, its `value` as a quoted exact decimal, the `unit`
+the value is per, and an explicit uncertainty `class`:
+
+- `measured` or `modeled`: a positive `value`, with optional `lower`/`upper`
+  bounds that must be complete, ordered and contain the value;
+- `unknown`: the factor is declared without a value and without bounds.
+
+```json
+{"factor_id":"grid.eu","version":1,"region":"EU","provider":"grid",
+ "valid_from":"2025-01-01","valid_to":"2025-12-31","value":"0.276","unit":"kWh",
+ "uncertainty":{"class":"modeled","lower":"0.2","upper":"0.4"}}
+```
+
+Evaluation is pure and exact: a quantity times a factor never passes through
+a float, and a stated range is scaled by the same quantity. The result
+carries the factor id, version, uncertainty class and bounds. **Unknown is
+never zero:** when no factor covers the requested region, provider, unit and
+date — missing, expired or not yet valid — or when the pack declares the
+factor as `unknown`, the result has class `unknown` and no numeric total. A
+zero is reported only for an explicit zero quantity under a present factor.
+A product beyond 38 significant digits, or one needing more than 18
+fractional digits, is refused rather than rounded. Admission refuses unknown
+members, a factor id and version declared twice, two factors covering one
+region/provider/unit on the same day, non-positive values, one-sided or
+inverted bounds, a value outside its own bounds, and malformed dates.
+
+Core ships one synthetic pack, staged with the vertical and residency assets:
+
+| Pack ID | File in `packs/emissions` | SHA-256 of the shipped bytes |
+| --- | --- | --- |
+| `emission_factors_synthetic` | `emission_factors_synthetic.json` | `098f9675668cb40fff179dad5670a234af453c1725170ef57af9ce866ca7fb99` |
+
+Both gateway images stage the file under `packs/emissions` beside the
+executable after checking it against the pin; `make release-artifacts` and
+`make audit-dist` stage it the same way and list it in `SHA256SUMS`. The
+release gate, `release_evidence.py` and the air-gap verifier check it against
+the pin above. It is not part of the residency archive.
+`LoadShippedEmissionPack("", "")` reads it from `packs/emissions`
+beside the executable, or from the absolute directory in
+`YABANIN_EMISSION_ASSETS` (the shipped pin still applies). **Its factors are
+synthetic placeholders for tests and demos, not real emission factors**, and
+they do not feed the Estimated CO₂e line above. An operator may substitute a
+replacement by supplying a directory and its SHA-256 together; the
+replacement must declare the shipped pack id, so one pack cannot answer for
+another, and unpinned bytes are never read.
+
+Limitation: this revision provides the evaluator and the loader only. No
+store operation, API route, dashboard or startup step applies or loads a
+factor yet, and the synthetic pack is not a verified emissions inventory.
+
+Limitation: persistence semantics only. Only the admin API's observation
+ingest and the store operations write these components — there is no gateway
+ingestion, no correction lineage application in reads (stored correction
+references are data, not applied analytics), no Units & spend surface
+change, and no analytics or budget use. The cards and tables above therefore
+do not include these components, and monetary request-log reads and writes
+are unchanged.

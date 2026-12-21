@@ -228,7 +228,8 @@ every other param survives, and no history entry is added.
 opens the drawer on load.
 
 The request explorer keeps its whole view in the hash instead
-(web/dashboard/src/hooks/useRequestView.ts, src/lib/viewState.ts): `view`
+(web/dashboard/src/hooks/useRequestView.ts, src/lib/viewState.ts,
+src/lib/viewStateQuery.ts): `view`
 (`table` | `inspector`), the selection (`selected=request:<id>` in the
 table view, `inspect=request:<id>` in the inspector, each with one
 `row_key` per physical row), the `org`, the window (`period`, or a pinned

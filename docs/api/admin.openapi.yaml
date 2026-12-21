@@ -442,6 +442,50 @@ components:
       properties:
         home_region: {type: string}
         residency_pinned: {type: boolean, description: pin the residency (default false)}
+    AnalyticsErrorsRetries:
+      type: object
+      additionalProperties: false
+      required: [org_id, from, to, interval_seconds, buckets]
+      properties:
+        org_id: {type: string, format: uuid}
+        from: {type: string, format: date-time, description: Window start}
+        to: {type: string, format: date-time, description: Window end (exclusive)}
+        interval_seconds: {type: integer, format: int64, description: Bucket width in seconds (3600 or 86400)}
+        buckets:
+          type: array
+          items: {$ref: "#/components/schemas/AnalyticsErrorsRetriesBucket"}
+    AnalyticsErrorsRetriesBucket:
+      type: object
+      additionalProperties: false
+      required: [from, to, requests, errors, retries, coverage]
+      properties:
+        from: {type: string, format: date-time, description: Bucket start (clipped to the window on the first bucket)}
+        to: {type: string, format: date-time, description: Bucket end (exclusive and clipped to the window on the last bucket)}
+        requests: {type: integer, format: int64, description: Non-shadow rows whose created_at falls in the bucket}
+        errors: {$ref: "#/components/schemas/AnalyticsErrorsRetriesErrors"}
+        retries:
+          type: integer
+          format: int64
+          nullable: true
+          description: Always null until per-attempt records exist; the per-request summary counters are not summed
+        coverage: {$ref: "#/components/schemas/AnalyticsErrorsRetriesCoverage"}
+    AnalyticsErrorsRetriesErrors:
+      type: object
+      additionalProperties: false
+      required: ['429', 4xx, 5xx]
+      properties:
+        '429': {type: integer, format: int64, description: Rows with status 429}
+        4xx: {type: integer, format: int64, description: Rows with status 400 to 499 other than 429}
+        5xx: {type: integer, format: int64, description: Rows with status 500 or above}
+    AnalyticsErrorsRetriesCoverage:
+      type: object
+      additionalProperties: false
+      required: [rows_without_recorded_retries, late_rows, rows_without_arrival_time, unattributed_rows]
+      properties:
+        rows_without_recorded_retries: {type: integer, format: int64, description: Rows with no recorded per-attempt retries (equals requests while retries is null)}
+        late_rows: {type: integer, format: int64, description: Rows that arrived at or after the end of their bucket on the UTC grid; the last bucket of a window is clipped to the window but lateness is still measured from its unclipped grid end}
+        rows_without_arrival_time: {type: integer, format: int64, description: Rows whose arrival time is not stored (a lower bound applies to late_rows)}
+        unattributed_rows: {type: integer, format: int64, description: Rows whose stored status is below 100 and so in no error class; a status of 600 or above is a 5xx error as in the analytics query}
 
 paths:
   # ── Public ────────────────────────────────────────────────────────────
@@ -695,6 +739,46 @@ paths:
       operationId: analyticsLatency
       x-permission: org:analytics.read
       responses: { "200": { description: Percentiles } }
+  /api/analytics/latency/distribution:
+    get:
+      summary: Fixed-boundary latency histogram with interpolated p50/p95/p99 and coverage
+      description: >-
+        Read-only SQL aggregate over the scoped org's retained non-shadow
+        request_logs rows with created_at in [from, to). No request rows are
+        exported. Buckets are half-open [lower_ms, upper_ms) intervals with
+        edges 0, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000 and
+        60000 ms; the last bucket starts at 60000 ms and has upper_ms null.
+        total_requests counts every matching row. Requests whose duration_ms
+        is 0 or lower (budget and pre-dispatch refusals) are counted in
+        coverage.unknown_duration_requests and in total_requests only.
+        p50_ms, p95_ms and p99_ms are estimated from the bucket counts:
+        rank = quantile * known_duration_requests, the first bucket whose
+        cumulative count reaches the rank holds the estimate, placed
+        linearly inside the bucket (percentile_method linear_within_bucket),
+        so the error is bounded by that bucket's width. A percentile is null
+        when no request has a known duration or when its rank falls in the
+        open bucket. coverage.sampled is always false: every matching
+        retained row is aggregated. coverage.late_rows is always null:
+        request_logs records the event time, not an arrival time, so rows
+        delivered after this read (consumer backlog, DLQ replay) cannot be
+        counted and a window that ends near the read may still gain rows.
+        Retention may already have removed older rows. filter is YQL over
+        request metadata only: request, model, model_requested, status,
+        cost, tokens, tokens_in, tokens_out, latency, ttft, retries,
+        attempts, task, agent, session, cache and label.<key>; text, tool,
+        error, created and order by are rejected. Unknown or repeated
+        parameters are 400.
+      operationId: analyticsLatencyDistribution
+      x-permission: org:analytics.read
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: "Canonical nonzero UUID of the organization" }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time }, description: "Window start, inclusive (RFC3339)" }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time }, description: "Window end, exclusive (RFC3339); at most 93 days after from" }
+        - { name: filter, in: query, required: false, schema: { type: string }, description: "Optional YQL filter over request metadata" }
+      responses:
+        "200": { description: "Distribution: query echo, buckets, total_requests, p50_ms, p95_ms, p99_ms, percentile_method and coverage" }
+        "400": { description: "invalid_org, invalid_range, range_too_large, invalid_parameter or invalid_filter, each with a code field" }
+        "503": { description: "analytics_timeout, or the store cannot serve the distribution" }
   /api/analytics/recent-errors:
     get:
       summary: Recent error log entries
@@ -739,6 +823,74 @@ paths:
       operationId: analyticsLabelKeys
       x-permission: org:analytics.read
       responses: { "200": { description: Label key stats } }
+  /api/analytics/errors-retries:
+    get:
+      summary: Request and error counts per fixed time bucket for the scoped org
+      description: |-
+        Reads the retained non-shadow request-log rows of one organization over an
+        explicit half-open window and groups them into fixed UTC buckets. The first
+        and last bucket are clipped to the window. Error counts follow the documented
+        status classes of the analytics query: `429`, the other `4xx`, and `5xx` (500
+        and above), so the three sum to its `errors` metric. `retries` is null in
+        every bucket: Core stores only per-request summary counters (`attempt_count`
+        and `retry_count`), no per-attempt records, and this read does not infer
+        retries from them; `rows_without_recorded_retries` therefore equals
+        `requests`. `late_rows` counts rows whose durable arrival (the admission's
+        reconciliation timestamp, written when the row was stored) fell at or after
+        the end of their bucket on the UTC grid. The last bucket of a window is
+        clipped to its `to`, but lateness is still measured from that bucket's
+        unclipped grid end. Rows without a reconciled admission, or whose
+        admission belongs to another organization, have no arrival time and are
+        counted in `rows_without_arrival_time` instead. `unattributed_rows` counts
+        rows whose stored status is below 100; a status of 0 is how a failed
+        request without an upstream status is stored and is not an error here,
+        while a status of 600 or above is a `5xx` error, as in the analytics
+        query. One row can appear in several coverage fields. A statement that
+        exceeds the analytics statement timeout answers
+        503 `analytics_timeout`; narrow the window.
+      operationId: analyticsErrorsRetries
+      x-permission: org:analytics.read
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          description: Organization UUID. Required for root as well; this parameter is the data target and wins over the X-Yabanin-Org-Id header.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: true
+          description: Window start, RFC 3339. Must precede to and be in year 0001 or later.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          description: Window end, RFC 3339, exclusive. The window spans at most 90 days and at most 360 buckets.
+          schema:
+            type: string
+            format: date-time
+        - name: interval
+          in: query
+          required: false
+          description: Bucket width aligned to the UTC grid, 1h (default) or 1d.
+          schema:
+            type: string
+            enum: [1h, 1d]
+      responses:
+        "200":
+          description: One bucket per interval the window touches, in order, including buckets without rows.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsErrorsRetries"
+        "400": { description: "Malformed org_id, from, to or interval, a window over 90 days or over 360 buckets, or org_id missing" }
+        "401": { description: Admin session is missing or invalid }
+        "403": { description: Caller lacks analytics.read in this organization }
+        "500": { description: Read failed }
+        "503": { description: "Statement timed out (analytics_timeout) or the store cannot serve this read" }
   /api/label-policy:
     get:
       summary: Read the org label policy

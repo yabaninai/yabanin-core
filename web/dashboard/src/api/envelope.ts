@@ -20,8 +20,8 @@ export class EnvelopeError extends Error {
  * integer aggregate, `integer` a signed one (a rule priority), `ratio` a
  * finite fraction within 0..1, `number` a finite float with no range (a
  * latency percentile) and `timestamp` a real RFC3339 UTC instant.
- * The optional kinds accept an omitted field (Go `omitempty`); a
- * `nullable-string` also accepts a null pointer.
+ * The optional kinds accept an omitted field (Go `omitempty`).
+ * Nullable kinds accept a null pointer; `nullable-string` also accepts omission.
  */
 export type Primitive =
   | 'string'
@@ -34,6 +34,10 @@ export type Primitive =
   | 'optional-instant'
   | 'optional-string'
   | 'nullable-string'
+  | 'string-or-null'
+  | 'count-or-null'
+  | 'number-or-null'
+  | 'ratio-or-null'
 
 /** `[item]` is an array of `item`; an object lists its required fields. */
 export type Schema = Primitive | readonly [Schema] | { readonly [field: string]: Schema }
@@ -49,6 +53,10 @@ type PrimitiveOf = {
   'optional-instant': string | undefined
   'optional-string': string | undefined
   'nullable-string': string | null | undefined
+  'string-or-null': string | null
+  'count-or-null': number | null
+  'number-or-null': number | null
+  'ratio-or-null': number | null
 }
 
 /** The TypeScript shape a schema proves: this is what `parseEnvelope` returns. */
@@ -125,6 +133,10 @@ const isKind: Record<Primitive, (value: unknown) => boolean> = {
   'optional-instant': value => value === undefined || isInstant(value),
   'optional-string': value => value === undefined || isString(value),
   'nullable-string': value => value === undefined || value === null || isString(value),
+  'string-or-null': value => value === null || isString(value),
+  'count-or-null': value => value === null || isCount(value),
+  'number-or-null': value => value === null || isFiniteNumber(value),
+  'ratio-or-null': value => value === null || isRatio(value),
 }
 
 function checkPrimitive(kind: Primitive, value: unknown, path: string): void {

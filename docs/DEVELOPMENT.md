@@ -58,6 +58,12 @@ for file names, regions, SHA-256 pins, and assignment scope. A missing or
 tampered required asset prevents database-backed startup, even without
 assignments. `yb evaluate vertical` takes an explicit `--dir` for offline use.
 
+Images and standalone distributions also stage `packs/emissions`, the
+synthetic [emission-factor pack](usage-and-impact.md#emission-factor-packs-data-with-explicit-uncertainty).
+No startup step loads it. Code that loads it from a checkout with
+`LoadShippedEmissionPack("", "")` sets `YABANIN_EMISSION_ASSETS` to
+`$PWD/packs/emissions` the same way.
+
 ## Source layout
 
 | Path | Responsibility |
@@ -231,6 +237,8 @@ than deriving environment names from arbitrary YAML field names.
 | `YABANIN_CACHE_HMAC_SECRET` | Cached-response signing secret |
 | `YABANIN_ENCRYPTION_KEY` | Stored-credential encryption key |
 | `YABANIN_CONFIG_STRICT` | Fail config loading on malformed supported numeric environment values |
+| `YABANIN_PACK_SERVICES_FILE` | Startup bindings for [vertical service checks](vertical-profiles.md#gateway-service-checks); unset installs none |
+| `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` | One bearer token file per binding `credential_ref` |
 
 For settings resolved through the configuration helper, the corresponding
 `_FILE` variable reads a secret file, for example `YABANIN_PG_URI_FILE`.
