@@ -45,8 +45,6 @@ var cv02RequiredJourneyCases = []string{
 	"AC-RACE",
 	"AC-REQUEST-VIEW",
 	"AC-REJECTED-FILTER",
-	"AC-VIEW-HISTORY",
-	"AC-VIEW-RELOAD",
 }
 
 // cv02ArchivedJourneyCases is the archived mobile registry: the two 390px

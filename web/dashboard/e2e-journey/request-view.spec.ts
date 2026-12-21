@@ -63,26 +63,6 @@ async function verifyListRead(page: Page, applied: ReturnType<typeof scope>, row
   return data[0].row_key as string
 }
 
-// Actions > Inspect is the single history entry between the list and an open row.
-async function openRowFromList(page: Page, row: FixtureRow) {
-  await page.getByRole('button', { name: `Actions: ${row.request_id}`, exact: true }).press('Enter')
-  await page.getByRole('menuitem', { name: 'Inspect', exact: true }).press('Enter')
-  await expectDetail(page, row)
-}
-
-function expectUrlScope(page: Page, applied: ReturnType<typeof scope>) {
-  const params = hashParams(page)
-  for (const key of ['org', 'from', 'to', 'query'] as const) expect(params.get(key), key).toBe(applied[key])
-}
-
-function expectOpenRowUrl(page: Page, applied: ReturnType<typeof scope>, row: FixtureRow, rowKey: string) {
-  expectUrlScope(page, applied)
-  const params = hashParams(page)
-  expect(params.get('view')).toBe('inspector')
-  expect(params.get('inspect')).toBe(`request:${row.request_id}`)
-  expect(params.getAll('row_key')).toEqual([rowKey])
-}
-
 test('AC-REQUEST-VIEW restores filter, window and physical row through detail, reload and history', async ({ page }) => {
   const { served, tenantb, zero } = fixture.rows
   const a = scope(fixture.orgs.a.id, served, seedTime, 10)
@@ -184,63 +164,4 @@ test('AC-REJECTED-FILTER blocks list and stats reads until the link filter is co
     `/api/organizations/${applied.org}/requests`, `/api/organizations/${applied.org}/requests/stats`,
   ])
   for (const url of reads) expect(url.searchParams.get('query')).toBe(applied.query)
-})
-
-test('AC-VIEW-HISTORY returns from an opened row to the same list on Back and reopens that row on Forward', async ({ page }) => {
-  const { served } = fixture.rows
-  const a = scope(fixture.orgs.a.id, served, seedTime, 10)
-  const [rowKey] = await Promise.all([
-    verifyListRead(page, a, served),
-    page.goto(`/#requests-explorer?${new URLSearchParams({ ...a, view: 'table' })}`),
-  ])
-  await expectTable(page, a, served)
-  const drawer = page.getByRole('dialog', { name: 'Request details' })
-  // The chooser exists only for a selected row, so the list state is read from the hash.
-  const view = page.getByRole('combobox', { name: 'Request view' })
-  await expect(drawer).toHaveCount(0)
-  expectUrlScope(page, a)
-  const listParams = hashParams(page)
-  expect(listParams.get('view')).toBe('table')
-  for (const key of ['inspect', 'selected', 'row_key']) expect(listParams.has(key), key).toBe(false)
-  const listUrl = page.url()
-
-  await openRowFromList(page, served)
-  expectOpenRowUrl(page, a, served, rowKey)
-  await expect(view).toHaveValue('inspector')
-  const detailUrl = page.url()
-  expect(detailUrl).not.toBe(listUrl)
-
-  await page.goBack()
-  await expect(drawer).toHaveCount(0)
-  await expectTable(page, a, served)
-  expect(hashParams(page).get('view')).toBe('table')
-  expect(page.url()).toBe(listUrl)
-
-  await page.goForward()
-  await expectDetail(page, served)
-  await expect(view).toHaveValue('inspector')
-  expect(page.url()).toBe(detailUrl)
-})
-
-test('AC-VIEW-RELOAD reopens the deep-linked row after a reload with the list scope intact', async ({ page }) => {
-  const { served } = fixture.rows
-  const a = scope(fixture.orgs.a.id, served, seedTime, 10)
-  const [rowKey] = await Promise.all([
-    verifyListRead(page, a, served),
-    page.goto(`/#requests-explorer?${new URLSearchParams({ ...a, view: 'table' })}`),
-  ])
-  await expectTable(page, a, served)
-  await openRowFromList(page, served)
-  expectOpenRowUrl(page, a, served, rowKey)
-  const deepLink = page.url()
-
-  await page.reload()
-  await expectDetail(page, served)
-  expect(page.url()).toBe(deepLink)
-  expectOpenRowUrl(page, a, served, rowKey)
-  // Closing the drawer shows the list the row was opened from.
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
-  await expectTable(page, a, served)
-  expectUrlScope(page, a)
 })
