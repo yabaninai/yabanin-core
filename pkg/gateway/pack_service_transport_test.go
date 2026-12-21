@@ -228,6 +228,10 @@ func TestPackServiceListedOriginSnapshot(t *testing.T) {
 	require.EqualValues(t, 2, f.count.Load())
 }
 
+func TestPackServiceListedNameKeepsGuard(t *testing.T) {
+	packServiceSeedListedNameKeepsGuard(t, "")
+}
+
 func TestPackServiceNoEnvironmentProxy(t *testing.T) {
 	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
 	t.Setenv("HTTPS_PROXY", f.server.URL)

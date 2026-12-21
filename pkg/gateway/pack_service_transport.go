@@ -85,16 +85,17 @@ type packServiceTransport struct {
 type packServiceBindingKey struct{ org, id string }
 
 // Share one transport across the startup binding snapshot so admissions contend by binding, not request.
-// The allow-list snapshot is checked again at every dial: only an exact listed origin waives
+// The allow-list snapshot is checked again at every dial: only an exact listed IP literal waives
 // the reserved-range verdict, so a request never reaches a private address on the loader's word alone.
+// A listed DNS name keeps the guarded dialer, whose rebinding protection decides like any other name.
 func newPackServiceTransport(allowed config.PackServiceAllowedOrigins) *packServiceTransport {
 	tr := ssrf.NewTransport(ssrf.TransportOptions{GuardDialedIP: true})
 	guarded := tr.DialContext
-	// The pinned dialer trusts every address it is given: the wrapper below hands it
-	// only a host:port the allow-list has already matched exactly.
-	pinned := ssrf.NewGuardedDialer(ssrf.DialerOptions{TrustedExactHosts: func(string) bool { return true }})
+	// The pinned dialer waives the reserved-range verdict for an IP literal only; the wrapper below
+	// hands it a listed one and nothing else.
+	pinned := ssrf.NewGuardedDialer(ssrf.DialerOptions{TrustedExactHosts: func(host string) bool { return net.ParseIP(host) != nil }})
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if allowed.AdmitsDial(addr) {
+		if allowed.AdmitsLiteralDial(addr) {
 			return pinned(ctx, network, addr)
 		}
 		return guarded(ctx, network, addr)

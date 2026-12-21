@@ -18,7 +18,8 @@ const (
 // PackServiceAllowedOrigins is the startup snapshot of
 // YABANIN_PACK_SERVICE_ALLOWED_ORIGINS: the exact https origins a binding may pin
 // although the generic SSRF guard refuses their address, such as a loopback
-// fixture or an internal service. An entry admits one host and one port only.
+// fixture or an internal service. An entry admits one host and one port only,
+// and only an IP-literal entry ever waives the reserved-range verdict.
 type PackServiceAllowedOrigins struct {
 	dials map[string]struct{}
 }
@@ -69,13 +70,22 @@ func (o PackServiceAllowedOrigins) AdmitsDial(addr string) bool {
 	return o.has(net.JoinHostPort(serviceHostKey(host), port))
 }
 
+// AdmitsLiteralDial reports whether addr is a listed origin whose host is an IP
+// literal: the one dial a transport may hand to a dialer that waives the
+// reserved-range verdict. A listed DNS name never qualifies, because its answer
+// can rebind; it keeps the guarded dialer like any other name.
+func (o PackServiceAllowedOrigins) AdmitsLiteralDial(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && net.ParseIP(host) != nil && o.AdmitsDial(addr)
+}
+
 func (o PackServiceAllowedOrigins) has(dial string) bool {
 	_, ok := o.dials[dial]
 	return ok
 }
 
-// literalOriginDial is the dial address of an origin whose host is an IP literal,
-// which every such origin is refused unless it is listed for.
+// literalOriginDial is the dial address of an origin whose host is an IP literal;
+// every such origin is refused unless it is listed.
 func literalOriginDial(origin string) (string, bool) {
 	u, err := url.Parse(origin)
 	if err != nil {

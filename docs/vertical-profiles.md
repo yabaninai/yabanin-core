@@ -224,8 +224,9 @@ or internal address — is refused unless its exact origin is listed in
 `https://host[:port]` origins, checked again by the transport before every
 dial. One entry admits one host and port only: never a wildcard, a path, a
 redirect or another port of the same host. A DNS-name origin needs no entry,
-but one that resolves to a private address is dialed only when its exact
-origin is listed. Changing the list requires a restart.
+and listing one changes nothing at the dial: a name's answer can rebind, so a
+name that resolves to a private address is refused like any other name.
+Changing the list requires a restart.
 
 The gateway installs the whole snapshot at startup or refuses to start. A
 binding without a matching verified declaration, one above the declaration's
@@ -238,8 +239,11 @@ A hop is paid from the operator unit price table that
 provider and model and must carry the table's SHA-256 digest, and the table's
 `date` must be a calendar day (`YYYY-MM-DD`) so the receipt can record it. The
 gateway loads the table once at startup, logs its digest and as-of date, and
-refuses to start on a missing, malformed or ambiguous file. Without a table,
-or with a pin that names another one, the hop stays unpriced and a mandatory
+refuses to start on a missing, malformed or ambiguous file. A `date` in
+another form is warned about instead: the gateway starts and audio and image
+metering still price from the table, while a paid hop fails closed as
+unpriced. Without a table, with a pin that names another one, or with such a
+date, the hop stays unpriced and a mandatory
 check answers `pack_service_unavailable` before anything is dispatched.
 
 A check sends only the declared prompt text under the configured wire field.

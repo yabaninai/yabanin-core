@@ -240,7 +240,7 @@ than deriving environment names from arbitrary YAML field names.
 | `YABANIN_PACK_SERVICES_FILE` | Startup bindings for [vertical service checks](vertical-profiles.md#gateway-service-checks); unset installs none |
 | `YABANIN_PACK_SERVICE_PROGRAMS_FILE` | Startup [service program pins](vertical-profiles.md#operator-pinned-service-programs) per organization; unset pins none |
 | `YABANIN_PACK_SERVICE_CREDENTIALS_DIR` | One bearer token file per binding `credential_ref` |
-| `YABANIN_PACK_SERVICE_ALLOWED_ORIGINS` | Comma-separated exact `https://host[:port]` origins a binding may pin when its host is an IP literal; checked again before every dial; a change requires a restart |
+| `YABANIN_PACK_SERVICE_ALLOWED_ORIGINS` | Comma-separated exact `https://host[:port]` origins; a binding whose origin host is an IP literal must list its exact origin, and only a listed IP literal waives the reserved-range check — a listed DNS name still resolves under the rebinding guard; checked again before every dial; a change requires a restart |
 | `YABANIN_UNIT_PRICING_FILE` | Absolute operator unit price table (USD per audio second, character and image) in the format `pkg/pricing` validates; a database-backed gateway refuses to start on an unusable file, and unset leaves every unit price unpriced |
 
 For settings resolved through the configuration helper, the corresponding

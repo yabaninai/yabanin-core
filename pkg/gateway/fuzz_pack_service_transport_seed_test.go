@@ -36,6 +36,7 @@ func fuzzSeedPackServiceTransport(f *fuzzSeedRegistrar) {
 		packServiceSeedSaturatedSlot,
 		packServiceSeedForbiddenListener,
 		packServiceSeedListedOriginReachedOnlyWhenListed,
+		packServiceSeedListedNameKeepsGuard,
 		packServiceSeedAllowListSnapshot,
 		packServiceSeedDialFailure,
 		packServiceSeedRedirectNotFollowed,
@@ -191,6 +192,37 @@ func packServiceSeedListedOriginReachedOnlyWhenListed(t *testing.T, _ string) {
 	out = sendPackServiceTransportFixture(t.Context(), f.transportWith(other), req, packServiceTestCredential, packServiceTestValidate)
 	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
 	require.EqualValues(t, 1, f.conns.Load())
+	require.EqualValues(t, 1, f.count.Load())
+}
+
+// A listed DNS name keeps the guarded dialer: a name answering in a reserved range is
+// refused, where the same service spelled as its IP literal is the listed pin and is dialed.
+func packServiceSeedListedNameKeepsGuard(t *testing.T, _ string) {
+	t.Helper()
+	f := newPackServiceFixture(t, packServiceTestReply(`{"ok":1}`))
+	literal, err := config.ParsePackServiceAllowedOrigins(f.server.URL)
+	require.NoError(t, err)
+	out := sendPackServiceTransportFixture(t.Context(), f.transportWith(literal), packServiceTestPrepare(t, f.binding()), packServiceTestCredential, packServiceTestValidate)
+	require.Equal(t, packServiceSucceeded, out.state, "a listed IP literal is admitted")
+	// Like pkg/ssrf's own default-lookup test, the name must answer from the hosts file, not the network.
+	ips, err := net.DefaultResolver.LookupIPAddr(t.Context(), "localhost")
+	if err != nil {
+		t.Skipf("localhost not resolvable on this host: %v", err)
+	}
+	require.NotEmpty(t, ips)
+	for _, ip := range ips {
+		require.True(t, ssrf.IsReserved(ip.IP), "%s must answer in a reserved range for this posture to prove the guard", ip.IP)
+	}
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(f.server.URL, "https://"))
+	require.NoError(t, err)
+	b := f.binding()
+	b.Origin = "https://localhost:" + port
+	listed, err := config.ParsePackServiceAllowedOrigins(b.Origin)
+	require.NoError(t, err)
+	require.True(t, listed.AdmitsDial("localhost:"+port), "the name is listed")
+	out = sendPackServiceTransportFixture(t.Context(), f.transportWith(listed), packServiceTestPrepare(t, b), packServiceTestCredential, packServiceTestValidate)
+	requirePackServiceFailure(t, out, packServiceRefused, ssrf.ErrReservedTarget)
+	require.EqualValues(t, 1, f.conns.Load(), "only the literal's connection reached the service")
 	require.EqualValues(t, 1, f.count.Load())
 }
 

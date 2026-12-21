@@ -38,6 +38,27 @@ func TestPackServiceAllowedOriginsAdmitExactDial(t *testing.T) {
 	require.False(t, none.AdmitsDial("127.0.0.1:8443"))
 }
 
+// A listed name is matched by AdmitsDial and still never handed to a dialer that waives the guard.
+func TestPackServiceAllowedOriginsPinLiteralDialsOnly(t *testing.T) {
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "https://127.0.0.1:8443, https://[::1]:8443 ,https://Service.Example.test")
+	allowed, err := (Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	for _, addr := range []string{"127.0.0.1:8443", "[::1]:8443"} {
+		require.True(t, allowed.AdmitsLiteralDial(addr), addr)
+	}
+	for _, addr := range []string{"service.example.test:443", "SERVICE.EXAMPLE.TEST:443"} {
+		require.True(t, allowed.AdmitsDial(addr), "listed: "+addr)
+		require.False(t, allowed.AdmitsLiteralDial(addr), "a listed name is not a pin: "+addr)
+	}
+	for _, addr := range []string{"127.0.0.1:443", "127.0.0.2:8443", "[::1]:8444", "10.0.0.1:8443", "127.0.0.1", ""} {
+		require.False(t, allowed.AdmitsLiteralDial(addr), addr)
+	}
+	t.Setenv("YABANIN_PACK_SERVICE_ALLOWED_ORIGINS", "")
+	none, err := (Gateway{}).PackServiceAllowedOrigins()
+	require.NoError(t, err)
+	require.False(t, none.AdmitsLiteralDial("127.0.0.1:8443"))
+}
+
 func TestPackServicesLiteralOriginAdmittedOnlyWhenListed(t *testing.T) {
 	const literal = "https://127.0.0.1:8443"
 	const refusal = `binding 0: origin "` + literal + `" is an IP literal; list the exact origin in YABANIN_PACK_SERVICE_ALLOWED_ORIGINS`
