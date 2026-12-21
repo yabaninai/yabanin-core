@@ -82,8 +82,8 @@ func FuzzGatewayLifecycleSeedPostures(f *testing.F) {
 // admission, the auth mode contract and the residual gateway behaviors; the
 // policy wire, snapshot, startup and cache contracts; the policy registry
 // wiring; the guard packs, shadow dispatch and dependency seams; the
-// upstream, credential-pool and reservation seams; and the pack service
-// budget.
+// upstream, credential-pool and reservation seams; the pack service budget;
+// and the operator unit price snapshot.
 func FuzzGatewayPolicySeedPostures(f *testing.F) {
 	fuzzSeedTarget(f,
 		fuzzSeedAdmissionHelpers,
@@ -96,6 +96,7 @@ func FuzzGatewayPolicySeedPostures(f *testing.F) {
 		fuzzSeedScopeWiring,
 		fuzzSeedSmallResiduals,
 		fuzzSeedPackServiceBudget,
+		fuzzSeedUnitPricing,
 
 		fuzzSeedPolicyCompressBlockRejectsInvalidHint,
 		fuzzSeedPolicyDisabledPassThrough,
