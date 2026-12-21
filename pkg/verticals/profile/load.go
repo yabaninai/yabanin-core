@@ -68,19 +68,24 @@ type reportLabels struct {
 // Load verifies the raw SHA-256 and selected identity of dir/<id>.json.
 // The directory must be absolute. Loading does not register or enable a pack.
 func Load(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	return load(dir, id, region, digest, false, defaultCapabilities())
+	return LoadForHost(dir, id, region, digest, DefaultCapabilities())
 }
 
 // LoadLegacy verifies the same pinned bytes but admits only marker-based profiles.
 func LoadLegacy(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	return load(dir, id, region, digest, true, defaultCapabilities())
+	return load(dir, id, region, digest, true, DefaultCapabilities())
 }
 
 // LoadServiceProgram verifies like Load and admits a program that declares
 // services: the caller executes their checks itself (remote_evaluate major 1).
 func LoadServiceProgram(dir, id string, region policy.Region, digest string) (*Pack, error) {
-	host := defaultCapabilities()
-	host.remoteEvaluate = 1
+	return LoadForHost(dir, id, region, digest, DefaultCapabilities().WithRemoteEvaluate(1))
+}
+
+// LoadForHost verifies like Load against the capabilities of the host that will
+// run the program. Only a host that discharges a capability's checks itself
+// may grant that capability.
+func LoadForHost(dir, id string, region policy.Region, digest string, host CapabilitySet) (*Pack, error) {
 	return load(dir, id, region, digest, false, host)
 }
 

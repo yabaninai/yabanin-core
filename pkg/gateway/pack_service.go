@@ -84,10 +84,15 @@ var packServiceAdmissionFor = func(gw *gateway) packServiceAdmission {
 // indirection lets a test point the dialer at a local service sink.
 var packServiceTransportFor = newPackServiceTransport
 
-// loadPackServiceAssignments installs every binding of the startup file together
-// with its credential and verified profile assignment, or nothing at all. An unset
-// file installs nothing and changes no behavior.
+// loadPackServiceAssignments installs the operator-pinned service programs and
+// then the bindings snapshot: every binding together with its credential and
+// verified assignment, or no runtime. Unset files install nothing.
 func loadPackServiceAssignments(w *gatewayWiring, gw *gateway) error {
+	pinned, err := loadPackServicePrograms(w.cfg, w.l)
+	if err != nil {
+		return err
+	}
+	gw.packPrograms = pinned
 	rows, err := w.cfg.PackServices()
 	if err != nil {
 		return fmt.Errorf("pack services: %w", err)
@@ -105,7 +110,7 @@ func loadPackServiceAssignments(w *gatewayWiring, gw *gateway) error {
 }
 
 func buildPackServiceRuntime(w *gatewayWiring, gw *gateway, rows []config.PackService) (*packServiceRuntime, error) {
-	assignments, err := packServiceAssignments(gw.verticalReg, rows)
+	assignments, err := packServiceAssignments(gw.verticalReg, gw.packPrograms, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -129,14 +134,15 @@ func packServicePrices(pricer pricing.UnitPricer) *pricing.UnitFilePricer {
 }
 
 // packServiceAssignments resolves each bound organization's selected check from its
-// enabled profiles. Several selected checks for one organization refuse the snapshot.
-func packServiceAssignments(reg *verticals.Registry, rows []config.PackService) (map[string]packServiceAssignment, error) {
+// enabled profiles and pinned programs. Several selected checks for one organization
+// refuse the snapshot.
+func packServiceAssignments(reg *verticals.Registry, pinned packServicePrograms, rows []config.PackService) (map[string]packServiceAssignment, error) {
 	out := make(map[string]packServiceAssignment, len(rows))
 	for _, b := range rows {
 		if _, done := out[b.OrgID]; done {
 			continue
 		}
-		a, err := packServiceSelection(reg, b.OrgID)
+		a, err := packServiceSelection(reg, pinned, b.OrgID)
 		if err != nil {
 			return nil, fmt.Errorf("pack services: organization %s: %w", b.OrgID, err)
 		}
@@ -149,7 +155,29 @@ func packServiceAssignments(reg *verticals.Registry, rows []config.PackService) 
 
 var errPackServiceAmbiguous = errors.New("several service checks are assigned")
 
-func packServiceSelection(reg *verticals.Registry, org string) (packServiceAssignment, error) {
+// packServiceSelection resolves the organization's selected check from its enabled
+// profiles and then its pinned programs. A pinned program is never a vertical: it
+// only declares the check a binding may be granted for.
+func packServiceSelection(reg *verticals.Registry, pinned packServicePrograms, org string) (packServiceAssignment, error) {
+	out, err := packServiceEnabledCheck(reg, org)
+	if err != nil {
+		return packServiceAssignment{}, err
+	}
+	for _, p := range pinned[org] {
+		if p.ServiceCheck() == "" {
+			continue
+		}
+		if out.decl.ID != "" {
+			return packServiceAssignment{}, errPackServiceAmbiguous
+		}
+		out = packServiceAssignment{decl: packServiceDeclaration(p, p.ServiceCheck()), types: p.FindingTypes()}
+	}
+	return out, nil
+}
+
+// packServiceEnabledCheck returns the check the organization's enabled profiles
+// select, skipping packs without a program and programs without a check.
+func packServiceEnabledCheck(reg *verticals.Registry, org string) (packServiceAssignment, error) {
 	var out packServiceAssignment
 	if reg == nil {
 		return out, nil
