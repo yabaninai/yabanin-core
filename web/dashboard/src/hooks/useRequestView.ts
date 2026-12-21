@@ -14,12 +14,16 @@ function currentHash(): string {
   return typeof window === 'undefined' ? '' : window.location.hash
 }
 
+// History traversal (Back/Forward) announces itself with popstate before
+// hashchange; the location already carries the arrived URL by then.
 export function subscribeRequestView(adopt: () => void): () => void {
   const target = window
   const stopScope = subscribeGlobalScope(adopt)
+  target.addEventListener('popstate', adopt)
   target.addEventListener('hashchange', adopt)
   target.addEventListener(VIEW_WRITE, adopt)
   return () => {
+    target.removeEventListener('popstate', adopt)
     target.removeEventListener('hashchange', adopt)
     target.removeEventListener(VIEW_WRITE, adopt)
     stopScope()

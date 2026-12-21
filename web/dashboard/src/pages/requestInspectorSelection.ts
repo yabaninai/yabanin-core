@@ -1,6 +1,7 @@
 import { ApiError } from '../api/transport.ts'
 import { getRequestDetail, type RequestDetail } from '../api/requests.ts'
 import type { RequestFlight } from '../lib/requestFlight.ts'
+import type { RequestSelection, RequestViewState } from '../lib/viewState.ts'
 
 export type DetailFailure = 'not-found' | 'failed'
 
@@ -14,6 +15,13 @@ export interface SelectionCheck {
   filtersKey: string
   target: string
   status: 'deep-link' | 'pending' | 'matched'
+}
+
+// The drawer follows the URL: a carried selection waits for results, and only
+// a confirmed absence closes it. A URL without a selected row derives ''.
+export function inspectorTargetId(view: RequestViewState['view'], selected: RequestSelection | undefined,
+  missing: boolean): string {
+  return view === 'inspector' && selected && !missing ? selected.id : ''
 }
 
 export function checkRequestSelection(previous: SelectionCheck | null, filtersKey: string, target: string,

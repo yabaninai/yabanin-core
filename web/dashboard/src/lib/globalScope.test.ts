@@ -574,6 +574,35 @@ describe('request view hook URL binding', () => {
     assert.deepEqual(writes, [observed.at(-1)])
   })
 
+  it('a history traversal to a selection-less URL derives no drawer target and Forward restores the row', async t => {
+    const detail = '#requests-explorer?org=org-a&period=30d&view=inspector&inspect=request%3Areq-1&row_key=17'
+    const list = '#requests-explorer?org=org-a&period=30d&view=table'
+    const { location, events } = stubRequestLocation(t, detail)
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { useRequestView, subscribeRequestView } = await import('../hooks/useRequestView.ts')
+    const { inspectorTargetId } = await import('../pages/requestInspectorSelection.ts')
+    const observed: string[] = []
+    t.after(subscribeRequestView(() => observed.push(location.hash)))
+    function Probe() {
+      const { view, selected } = useRequestView()
+      return inspectorTargetId(view, selected, false)
+    }
+    const render = () => renderToStaticMarkup(createElement(Probe))
+    assert.equal(render(), 'req-1', 'the inspector URL keeps the drawer on its row')
+
+    // Back and Forward deliver popstate first; the location already holds the arrived URL.
+    location.hash = list
+    events.dispatchEvent(new Event('popstate'))
+    assert.equal(observed.at(-1), list, 'the traversal itself re-adopts the view')
+    assert.equal(render(), '', 'a selection-less URL derives no drawer target')
+
+    location.hash = detail
+    events.dispatchEvent(new Event('popstate'))
+    assert.equal(observed.at(-1), detail)
+    assert.equal(render(), 'req-1', 'Forward reopens the same row')
+  })
+
   it('a manual org change retains the filter and window but cannot transfer a selected row', t => {
     const { location, writes } = stubRequestLocation(t,
       '#requests-explorer?org=org-a&period=30d&query=status+%3D+503&view=table&selected=request%3Ar1&row_key=17')
