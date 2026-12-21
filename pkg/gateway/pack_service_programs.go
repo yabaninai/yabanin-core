@@ -28,7 +28,7 @@ func loadPackServicePrograms(cfg config.Gateway, log *slog.Logger) (packServiceP
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil, nil
+		return packServicePrograms{}, nil
 	}
 	out := make(packServicePrograms)
 	for _, row := range rows {
