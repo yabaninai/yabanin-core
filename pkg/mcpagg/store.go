@@ -509,46 +509,64 @@ func (a ChainAllowance) Allows(server, tool string) bool {
 // reaches a root is a broken chain and denies everything below).
 const delegationChainDepth = 16
 
-// delegationChainSQL walks the agent's delegation chain upward through
+const delegationGrantsSQL = `
+jsonb_build_object('server', g.server_name, 'tools', g.allowed_tools,
+                   'id', g.id::text, 'agent', c.id, 'depth', c.depth,
+                   'actions', g.allowed_actions, 'updated_at', g.updated_at)`
+
+// chainQuery walks the active agent chain upward through
 // agent_keys.parent_id — org-scoped and ACTIVE keys only — and aggregates
 // every chain member's enabled grant in one round trip:
 //
 //	chain_n — number of chain members (0 = unknown/revoked agent key);
 //	rooted  — whether the walk reached a root key (parent_id IS NULL);
-//	grants  — [{server, tools}] of all ENABLED grants held by any member.
+//	grants  — projected fields of all enabled grants held by any member.
 //
 // root→child delegation means the live chain always ends at a root key.
 // A walk that terminates elsewhere — missing, foreign-org or revoked
 // ancestor, a corrupt parent cycle (bounded by depth), or a revoked
 // starting key — reports rooted=false or chain_n=0 so callers fail closed:
 // revoking any ancestor retracts everything below it.
-var delegationChainSQL = `
+func chainQuery(grantProjection, leafExpiry, parentExpiry string) string {
+	return `
 WITH RECURSIVE chain(id, parent, depth) AS (
     SELECT id::text, parent_id::text, 0
       FROM agent_keys
-     WHERE id = $2::uuid AND org_id = $1::uuid AND active
+     WHERE id = $2::uuid AND org_id = $1::uuid AND active ` + leafExpiry + `
   UNION ALL
     SELECT k.id::text, k.parent_id::text, c.depth + 1
       FROM agent_keys k
       JOIN chain c ON k.id::text = c.parent
      WHERE c.depth < ` + fmt.Sprint(delegationChainDepth) + `
        AND k.active
-       AND k.org_id = $1::uuid
+       AND k.org_id = $1::uuid ` + parentExpiry + `
 )
 SELECT (SELECT count(*) FROM chain)::int AS chain_n,
        EXISTS (SELECT 1 FROM chain WHERE parent IS NULL) AS rooted,
-       COALESCE((SELECT jsonb_agg(jsonb_build_object('server', g.server_name,
-                                                     'tools', g.allowed_tools))
+       COALESCE((SELECT jsonb_agg(` + grantProjection + `)
                    FROM chain c
                    JOIN mcp_server_grants g ON g.agent_id::text = c.id
                   WHERE g.org_id = $1::uuid
                     AND g.enabled),
                 '[]'::jsonb) AS grants`
+}
+
+var (
+	delegationChainSQL = chainQuery(`jsonb_build_object('server', g.server_name, 'tools', g.allowed_tools)`, "", "")
+	approvalChainSQL   = chainQuery(delegationGrantsSQL,
+		`AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
+		`AND (k.expires_at IS NULL OR k.expires_at > statement_timestamp())`)
+)
 
 // chainGrantJSON decodes one element of the aggregated grants column.
 type chainGrantJSON struct {
-	Server string   `json:"server"`
-	Tools  []string `json:"tools"`
+	Server    string    `json:"server"`
+	Tools     []string  `json:"tools"`
+	ID        string    `json:"id"`
+	Agent     string    `json:"agent"`
+	Depth     int       `json:"depth"`
+	Actions   []string  `json:"actions"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // DelegationChainAllowance computes the tool ceiling of the agent's whole
@@ -560,40 +578,45 @@ type chainGrantJSON struct {
 // foreign-org or revoked ancestor, or a corrupt parent cycle — yields an
 // empty allowance: revoking any ancestor retracts everything below it.
 func (s *Store) DelegationChainAllowance(ctx context.Context, orgID, agentID string) (ChainAllowance, error) {
-	if s.db == nil {
-		return nil, errors.New("mcpagg: database not available")
-	}
-	var (
-		chainN     int
-		rooted     bool
-		grantsJSON []byte
-	)
-	err := s.db.QueryRow(ctx, delegationChainSQL, orgID, agentID).
-		Scan(&chainN, &rooted, &grantsJSON)
+	raw, chainN, err := s.delegationGrants(ctx, delegationChainSQL, orgID, agentID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Defensive: the aggregate always yields one row.
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("mcpagg: delegation chain lookup: %w", err)
-	}
-	if chainN == 0 {
-		return nil, ErrNotFound // agent key does not exist in this org
-	}
-	if !rooted {
-		return ChainAllowance{}, nil
-	}
-	var raw []chainGrantJSON
-	if len(grantsJSON) > 0 {
-		if err := json.Unmarshal(grantsJSON, &raw); err != nil {
-			return nil, fmt.Errorf("mcpagg: decode delegation chain grants: %w", err)
-		}
+		return nil, err
 	}
 	grants := make([]*Grant, 0, len(raw))
 	for _, r := range raw {
 		grants = append(grants, &Grant{ServerName: r.Server, AllowedTools: r.Tools})
 	}
 	return chainAllowanceFor(grants, chainN), nil
+}
+
+func (s *Store) delegationGrants(ctx context.Context, query, orgID, agentID string) ([]chainGrantJSON, int, error) {
+	if s.db == nil {
+		return nil, 0, errors.New("mcpagg: database not available")
+	}
+	var (
+		chainN     int
+		rooted     bool
+		grantsJSON []byte
+	)
+	err := s.db.QueryRow(ctx, query, orgID, agentID).
+		Scan(&chainN, &rooted, &grantsJSON)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, ErrNotFound
+		}
+		return nil, 0, fmt.Errorf("mcpagg: delegation chain lookup: %w", err)
+	}
+	if chainN == 0 {
+		return nil, 0, ErrNotFound
+	}
+	if !rooted {
+		return nil, 0, nil
+	}
+	var raw []chainGrantJSON
+	if err := json.Unmarshal(grantsJSON, &raw); err != nil && len(grantsJSON) > 0 {
+		return nil, 0, fmt.Errorf("mcpagg: decode delegation chain grants: %w", err)
+	}
+	return raw, chainN, nil
 }
 
 // chainAllowanceFor intersects the chain's enabled grants per server. A

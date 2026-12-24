@@ -109,16 +109,14 @@ func (e *Engine) GuardResult(ctx context.Context, orgID, subject, server, tool s
 		}
 		return ResultReport{Degraded: true}
 	}
+	return guardResult(cached, subject, server, tool, result)
+}
+
+func guardResult(cached *cachedPolicies, subject, server, tool string, result json.RawMessage) ResultReport {
 	composed := ResultReport{}
 	for i := range cached.policies {
 		p := &cached.policies[i]
-		if !p.Enabled || len(p.Rules) == 0 {
-			continue
-		}
-		if p.Subject != "*" && p.Subject != subject {
-			continue
-		}
-		if !matches(p.Server, server) || !matches(p.Tool, tool) {
+		if len(p.Rules) == 0 || !matchesCall(*p, subject, server, tool) {
 			continue
 		}
 		cr := cached.compiled[i]
@@ -134,27 +132,31 @@ func (e *Engine) GuardResult(ctx context.Context, orgID, subject, server, tool s
 		}
 		// Sequential fold: a masking rule rewrites the text the next rule
 		// observes (spans of later rules refer to the latest text).
-		input := result
-		if composed.Action == ResultMask && composed.Masked != nil {
-			input = composed.Masked
-		}
-		rep := cr.rules.CheckResult(input)
-		if rep.Action == "" {
-			continue
-		}
-		if rep.Action.Rank() >= composed.Action.Rank() {
-			composed.Action = rep.Action
-			composed.Reason = fmt.Sprintf("policy %q: %s", p.Name, rep.Reason)
-			if rep.Masked != nil {
-				composed.Masked = rep.Masked
-			}
-		}
-		composed.Findings = append(composed.Findings, rep.Findings...)
+		composeResult(&composed, cr.rules, p.Name, result)
 		if composed.Action == ResultDeny {
 			return composed
 		}
 	}
 	return composed
+}
+
+func composeResult(composed *ResultReport, rules *Rules, policy string, result json.RawMessage) {
+	input := result
+	if composed.Action == ResultMask && composed.Masked != nil {
+		input = composed.Masked
+	}
+	rep := rules.CheckResult(input)
+	if rep.Action == "" {
+		return
+	}
+	if rep.Action.Rank() >= composed.Action.Rank() {
+		composed.Action = rep.Action
+		composed.Reason = fmt.Sprintf("policy %q: %s", policy, rep.Reason)
+		if rep.Masked != nil {
+			composed.Masked = rep.Masked
+		}
+	}
+	composed.Findings = append(composed.Findings, rep.Findings...)
 }
 
 // decideWinner resolves the deny/allow winner over already-loaded rows

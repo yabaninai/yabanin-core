@@ -362,6 +362,63 @@ request/response from the agent's perspective (no partial streaming).
 | `timeout` | 504 | the upstream exceeded the read/connect timeout |
 | `upstream` | 502 | the upstream returned non-2xx or a malformed body |
 
+### Approved dispatch (Go API only)
+
+Trusted loop adapters can call `mcpagg.Proxy.AuthorizeForApproval` with the
+verified agent identity and concrete `InvokeRequest`. It returns an explicit
+`Allowed` verdict and, when evaluatable, an opaque `ApprovalBinding` from
+fresh store reads. An absent matching policy or grant, invalid rules, or
+an authorization error never permits dispatch. The binding contains:
+
+| Field | Binds |
+|---|---|
+| `PolicyRevision` | A fingerprint of matching enabled policy rows (including non-winning rules) and the registered MCP connection. Semantically equivalent row edits can still stale approval. |
+| `GrantRef` | The exact enabled grants on this server from the agent through its ancestors, including row IDs, revisions, actions and tool scope. Every member must permit invoke. |
+| `CallRef` | Organization, verified agent ID/name and team, server, tool, and both submitted and wire-encoded arguments (`{}` when omitted). Reserialization can require new approval. |
+
+Store the complete original binding with the approval. After validating and
+consuming that approval, pass the same call and binding to `Proxy.InvokeApproved`.
+The registry, active and unexpired grant chain, and tool-policy rows are read
+in one read-only PostgreSQL repeatable-read snapshot per authorization. After
+credential preparation, dispatch takes a fresh snapshot and verifies that the
+binding and already encoded request still match. Both submitted and encoded
+arguments must pass policy. `*mcpagg.InvokeError` code `mcp_approval_stale`
+means the binding no longer matches, including revocation, disappearance, or rewritten arguments;
+`mcp_approval_denied` means the binding is incomplete or authorization could
+not be established. Neither sends the tool call. Other proxy errors still apply.
+
+Protected arguments use RFC 8259 JSON with valid UTF-8, Unicode scalar values,
+and unique decoded object names at every depth. Invalid escapes, lone
+surrogates and duplicate names are rejected. Schema checks compare numbers by
+exact mathematical value, not binary floating-point rounding. A number token
+may contain at most 1,024 bytes and its exponent must be within ±1,024 to bound
+exact evaluation. Equivalent number spellings can pass the same schema but
+require a new binding. The recipient must honor those JSON semantics; Core
+cannot make a recipient with lossy numeric parsing interpret values exactly.
+
+The primitive Core adapter requires the built-in `*toolpolicy.Engine` guard.
+It uses the approved policy snapshot to guard the result. If credentials are
+wired, the effective mode must pin an explicit layer and the resolver must
+verify that layer; a separate credential-mode selector must use the same
+engine. Protected dispatch ignores injected `Config.HTTP` clients and proxy
+environment settings. It uses direct, guarded HTTP/1.1 with a fresh connection,
+refuses redirects, rejects credential-supplied replay and framing headers,
+and sends a non-rewindable body. TLS verifies the host against system roots by
+default. Non-positive protected timeouts use 10 seconds for dial and TLS and
+60 seconds for response headers and the overall HTTP exchange; the overall
+timeout and any earlier caller deadline also bound reading the response body.
+There is no automatic credential fallback or
+tool POST retry. A lost response does not prove the tool had no effect.
+
+The binding compares state; it does not authenticate the caller, approver,
+credential material, or proof of approval. It is neither a single-use token
+nor a transaction spanning the remote effect. A change after the final
+snapshot may not be seen, and the snapshot cannot recall an in-flight POST.
+The loop adapter must authenticate identity, enforce project/model and
+approver scope, validate/consume approvals exactly once, and handle uncertain
+effects and built-in dispatch. The HTTP API and `Proxy.Invoke` do not accept
+a binding and retain their existing behavior.
+
 ## 6. Upstream credentials (MC-1..3)
 
 An upstream MCP server may require auth. The aggregator resolves outbound
