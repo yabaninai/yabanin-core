@@ -1,6 +1,7 @@
 {
   "dimensionalreport": {
     "title": "Dimensional report",
+    "correlation": "Model and provider labels are matched by request ID in visible history. They are not verified invocation identities.",
     "loading": "Loading dimensional report…",
     "tenant": "Tenant (optional)",
     "meter": "Meter",

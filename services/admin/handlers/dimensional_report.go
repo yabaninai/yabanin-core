@@ -16,6 +16,7 @@ type dimensionalReportStore interface {
 }
 
 func (h *AdminHandlers) dimensionalReport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !h.requireStore(w, r) {
 		return
 	}

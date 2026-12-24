@@ -78,6 +78,7 @@ function DimensionalReportResult({ report, move }: { report: DimensionalReport; 
   return (
     <div className="space-y-3">
       <p>{t('dimensionalreport.scope', { ...report, group_key: report.group_key ?? '—' })}</p>
+      {report.attribution_basis && <p>{t('dimensionalreport.correlation')}</p>}
       <ReportTable caption={t('dimensionalreport.totals')} rows={report.groups} />
       {!report.groups.length && <p>{t('dimensionalreport.empty')}</p>}
       <div className="flex gap-3">

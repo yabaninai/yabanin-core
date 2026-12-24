@@ -92,14 +92,14 @@ func addDimensionalReportGroup(groups map[string]dimensionalReportSum, key strin
 func (a *dimensionalReportAccumulator) finish(result *DimensionalReport) error {
 	a.addEmptyCells()
 	keys := dimensionalReportKeys(a.groups)
-	result.TotalGroups = len(keys)
-	offset := min(NewPageFilter(a.q.Page, a.q.PageSize).Offset(), len(keys))
-	end := min(offset+a.q.PageSize, len(keys))
-	groups, err := dimensionalReportGroups(a.groups, keys[offset:end], a.q.Unit)
+	groups, err := dimensionalReportGroups(a.groups, keys, a.q.Unit)
 	if err != nil {
 		return err
 	}
-	result.Groups = groups
+	result.TotalGroups = len(groups)
+	offset := min(NewPageFilter(a.q.Page, a.q.PageSize).Offset(), len(groups))
+	end := min(offset+a.q.PageSize, len(groups))
+	result.Groups = groups[offset:end]
 	if a.q.Pool == "" {
 		return nil
 	}

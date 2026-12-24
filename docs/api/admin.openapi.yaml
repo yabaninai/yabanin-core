@@ -4483,7 +4483,7 @@ paths:
       x-permission: session
       parameters:
         - { name: org_id, in: query, required: true, schema: { type: string }, description: "Organization UUID; requires analytics.read or root" }
-        - { name: tenant_id, in: query, schema: { type: string }, description: "Defaults to the organization UUID" }
+        - { name: tenant_id, in: query, schema: { type: string }, description: "Defaults to the organization UUID. Authorized organization readers can name any tenant label in the organization; labels are logical subnamespaces, not permission boundaries" }
         - { name: meter, in: query, required: true, schema: { type: string } }
         - { name: unit, in: query, required: true, schema: { type: string }, description: "Exactly one native unit; no conversion or unit list" }
         - { name: slice, in: query, required: true, schema: { type: string, enum: [request, model, provider, day, meter] } }
@@ -4514,6 +4514,10 @@ paths:
                   page: { type: integer }
                   page_size: { type: integer }
                   total_groups: { type: integer }
+                  attribution_basis:
+                    type: string
+                    enum: [visible_history_correlation]
+                    description: "Present on model/provider slices; visible regional history is matched by client correlation ID, not by invocation identity"
                   groups:
                     type: array
                     items: &dimensionalReportGroup

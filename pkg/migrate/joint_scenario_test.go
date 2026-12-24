@@ -36,7 +36,7 @@ type jointScenarioWalk struct {
 }
 
 var jointScenario = jointScenarioWalk{
-	headVersion:      43,
+	headVersion:      45,
 	cohortStamp:      1,
 	downTarget:       12,
 	belowTargetVer:   12,

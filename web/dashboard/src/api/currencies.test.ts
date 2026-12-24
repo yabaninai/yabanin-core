@@ -84,9 +84,25 @@ test('dimensional report preserves canonical decimal strings, unknown and scope'
   const fixture = dimensionalReportFixture()
   installFetch(call => {
     assert.equal(call.url, `/api/admin/dimensions/report?${params}`)
+    assert.equal(call.init.cache, 'no-store')
     return { status: 200, body: fixture }
   })
   assert.deepEqual(await fetchDimensionalReport(params, new AbortController().signal), fixture)
+})
+
+test('dimensional report preserves an unknown remainder and reports history correlation', async () => {
+  const params = dimensionalReportParams()
+  params.set('slice', 'provider')
+  const fixture = dimensionalReportFixture()
+  const body = { ...fixture, slice: 'provider', attribution_basis: 'visible_history_correlation', allocation: {
+    ...fixture.allocation,
+    shares: [fixture.allocation.shares[0], { key: 'req-b', quantity: null, coverage: 'unknown', unit: 'Wh' }],
+    unallocated: { quantity: null, coverage: 'unknown', unit: 'Wh' },
+  } }
+  installFetch(() => ({ status: 200, body }))
+  assert.deepEqual(await fetchDimensionalReport(params, new AbortController().signal), body)
+  installFetch(() => ({ status: 200, body: { ...body, attribution_basis: undefined } }))
+  await assert.rejects(fetchDimensionalReport(params, new AbortController().signal), /Invalid dimensional report attribution basis/)
 })
 
 test('dimensional report refuses stale scope and mixed-unit shares', async () => {

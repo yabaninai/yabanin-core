@@ -46,7 +46,7 @@ func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 43, up1.Version, "the fresh install must land at the current head")
+	require.EqualValues(t, 45, up1.Version, "the fresh install must land at the current head")
 	for _, table := range []string{"eco_units", "carbon_credit_certificates"} {
 		requireTableExists(t, connStr, table)
 		requireLedgerTableScoped(t, ctx, p, table)
@@ -86,7 +86,7 @@ func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
 
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 43, up2.Version)
+	require.EqualValues(t, 45, up2.Version)
 	for table, count := range map[string]string{
 		"eco_units":                  `SELECT count(*) FROM eco_units`,
 		"carbon_credit_certificates": `SELECT count(*) FROM carbon_credit_certificates`,

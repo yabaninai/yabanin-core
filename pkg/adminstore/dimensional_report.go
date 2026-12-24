@@ -123,10 +123,17 @@ type DimensionalReportPool struct {
 type DimensionalReport struct {
 	OrgID string `json:"org_id"`
 	DimensionalReportQuery
-	TotalGroups int                      `json:"total_groups"`
-	Groups      []DimensionalReportGroup `json:"groups"`
-	Allocation  *DimensionalReportPool   `json:"allocation,omitempty"`
+	TotalGroups      int                         `json:"total_groups"`
+	Groups           []DimensionalReportGroup    `json:"groups"`
+	Allocation       *DimensionalReportPool      `json:"allocation,omitempty"`
+	AttributionBasis DimensionalAttributionBasis `json:"attribution_basis,omitempty"`
 }
+
+// DimensionalAttributionBasis describes how history was matched, not whether it resolved.
+type DimensionalAttributionBasis string
+
+// DimensionalVisibleHistoryCorrelation does not prove invocation identity.
+const DimensionalVisibleHistoryCorrelation DimensionalAttributionBasis = "visible_history_correlation"
 
 // ErrDimensionalReportConflict indicates that the selected observations
 // cannot produce a bounded, single-unit reconciled report.

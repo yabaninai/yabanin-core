@@ -23,6 +23,7 @@ export interface DimensionalReport {
   page: number
   page_size: number
   total_groups: number
+  attribution_basis?: 'visible_history_correlation'
   groups: ReportGroup[]
   allocation?: { total: ReportAmount; shares: ReportGroup[]; unallocated: ReportAmount }
 }
@@ -82,12 +83,20 @@ function validWindow(body: Record<string, unknown>, params: URLSearchParams): bo
 }
 
 export async function fetchDimensionalReport(params: URLSearchParams, signal: AbortSignal): Promise<DimensionalReport> {
-  const body = await fetchJSON<unknown>(`/admin/dimensions/report?${params}`, { signal })
+  const body = await fetchJSON<unknown>(`/admin/dimensions/report?${params}`, { signal, cache: 'no-store' })
   if (!object(body) || !sameScope(body, params) || !validWindow(body, params) || !validCounts(body)) {
     throw new Error('Invalid dimensional report scope')
   }
   if (typeof body.unit !== 'string' || !groups(body.groups, body.unit) || !validAllocation(body, body.unit)) {
     throw new Error('Invalid dimensional report quantities')
   }
+  if (!validAttribution(body)) throw new Error('Invalid dimensional report attribution basis')
   return body as unknown as DimensionalReport
+}
+
+function validAttribution(body: Record<string, unknown>): boolean {
+  if (body.slice === 'model' || body.slice === 'provider') {
+    return body.attribution_basis === 'visible_history_correlation'
+  }
+  return body.attribution_basis === undefined
 }

@@ -119,6 +119,34 @@ func TestDimensionalReportDecimalLimitIsAppliedAfterSum(t *testing.T) {
 	require.Equal(t, "99999999999999999999999999999999999999", got.Quantity.String())
 }
 
+func TestDimensionalReportOverflowRefusesEveryPage(t *testing.T) {
+	for _, page := range []int{1, 2} {
+		q := reportFixtureQuery(DimensionalByRequest)
+		q.Page, q.PageSize = page, 1
+		a := newDimensionalReportAccumulator(q)
+		require.NoError(t, a.add(reportObservation("a-valid", "1", dimensions.BoundaryMeasurement)))
+		require.NoError(t, a.add(reportObservation("b-overflow", "99999999999999999999999999999999999999", dimensions.BoundaryMeasurement)))
+		require.NoError(t, a.add(reportObservation("b-overflow", "1", dimensions.BoundaryMeasurement)))
+		var result DimensionalReport
+		err := a.finish(&result)
+		require.EqualError(t, err, "dimensional report cannot reconcile selected observations: report amount exceeds the decimal precision limit", "page %d", page)
+		require.ErrorIs(t, err, ErrDimensionalReportConflict)
+		require.Empty(t, result.Groups)
+	}
+}
+
+func TestDimensionalReportConservesAt18Places(t *testing.T) {
+	q := reportFixtureQuery(DimensionalByMeter)
+	q.Pool = "node-pool"
+	a := newDimensionalReportAccumulator(q)
+	require.NoError(t, a.add(reportObservation("meter", "0.300000000000000001", dimensions.BoundaryMeasurement)))
+	require.NoError(t, a.add(reportObservation("req-a", "0.1", dimensions.BoundaryAllocation)))
+	require.NoError(t, a.add(reportObservation("req-b", "0.2", dimensions.BoundaryAllocation)))
+	var result DimensionalReport
+	require.NoError(t, a.finish(&result))
+	require.Equal(t, "0.000000000000000001", result.Allocation.Unallocated.Quantity.String())
+}
+
 func TestDimensionalReportMissingCells(t *testing.T) {
 	q := reportFixtureQuery(DimensionalByDay)
 	var report DimensionalReport

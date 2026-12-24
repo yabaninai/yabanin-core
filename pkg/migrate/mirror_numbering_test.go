@@ -130,6 +130,7 @@ func scanEmbeddedNumbering(t *testing.T) numberingScan {
 // check — the exception is fixed in code, never assumed silently.
 var reservedGaps = map[string]string{
 	"0023": "permanently reserved unused (ebetaplan3b review2 convergence rule); no delivery may claim 0023",
+	"0044": "reserved for dimensional report presets; integrate 0044 before 0045",
 }
 
 // TestMigrationNumberingContiguousFrom0001 — the numbering discipline the

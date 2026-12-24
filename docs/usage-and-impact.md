@@ -413,6 +413,8 @@ one tenant (defaults to the organization UUID), one `meter`, one `unit`,
 on event time at nanosecond precision as `[from, to)` and echoed in UTC.
 Query parameters are single-valued; a repeated or comma-separated unit is
 refused. Other units of a historical meter are not converted or summed.
+An authorized organization reader can name any tenant label within that
+organization. These labels are logical subnamespaces, not permission boundaries.
 
 | Slice | Cell key |
 | --- | --- |
@@ -422,11 +424,16 @@ refused. Other units of a historical meter are not converted or summed.
 | `day` | UTC calendar day (`YYYY-MM-DD`), including empty days and partial days at either edge. |
 | `meter` | The selected meter, including when empty. |
 
-The request history has no tenant label: model and provider attribution are
-available only for the default tenant, where the gateway request identifier is
-meaningful. Missing or ambiguous attribution uses a null key. It does not
-change the coverage of a known quantity. No provider is inferred from a URL
-or the current registry. `group_key` optionally selects a single request,
+Model and provider slices return `attribution_basis: visible_history_correlation`,
+not an invocation binding: observations have no invocation ID. The join is
+available only for the default tenant because request history has no tenant
+label. A unique match on client-supplied `X-Request-ID` can be wrong when the ID
+was reused, especially if another row is outside the service region and hidden
+by `request_logs` row-level security. Missing or ambiguous visible attribution
+uses a null key; it does not change the coverage of a known quantity. For
+provider attribution, `executed` means the provider answered, not that the
+attempt succeeded, and does not prove the attempt consumed the measured quantity.
+No provider is inferred from a URL or the current registry. `group_key` optionally selects a single request,
 model or provider cell, even when no row matches. With no key or data, these
 slices return one unknown cell with a null key; they do not invent a population
 of missing requests. Keys sort ascending (null first). `page` and `page_size`
@@ -448,7 +455,8 @@ replaces its predecessor across all windows; unresolved or competing
 corrections, or a lineage deeper than 64 corrections, cause a refusal for
 selected rows. This is a current corrected
 read, not a published snapshot or a historical restatement API. At most
-10,000 candidate observations may enter one report; narrow the window if
+10,000 raw observations may match the organization, tenant, meter and time
+window, before filtering units or applying corrections; narrow the window if
 it exceeds that bound. The report does not infer missing observations,
 produce physical confidence intervals, or net across meters.
 
