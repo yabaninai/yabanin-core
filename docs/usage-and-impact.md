@@ -211,10 +211,12 @@ refuses its exact replay fail-closed instead of guessing lineage.
 
 On **Cost**, save or reopen one private report per administrator and organization.
 The version-1 definition pins a request ID and a half-open event-time window
-`[from, to)` of at most 31 days in the organization's default tenant. It stores
+`[from, to)` of at most 31 days in the default tenant, whose ID is the canonical
+organization UUID. It stores
 the definition, not a snapshot of the observations. Reopening reads current
 records and keeps their meter, unit, precision, method and factor version; it
-does not compute totals, convert units or export CSV.
+does not compute totals, convert units or export CSV. The `total` field
+counts matching observation rows across pages; it does not sum quantities.
 
 Machine clients use the same admin session API: `PUT
 /api/admin/dimensions/report-presets?org_id=<uuid>` with CSRF and a JSON body containing

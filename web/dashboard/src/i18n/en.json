@@ -35,6 +35,7 @@
     "presetSave": "Save and open report",
     "presetOpen": "Open saved report",
     "presetUnavailable": "No saved report is available in this organization, or you no longer have access.",
+    "presetInvalid": "Check the request ID and enter a valid RFC3339 event-time window of at most 31 days.",
     "presetSaveFailed": "Could not confirm the report was saved. Reopen it to check.",
     "presetWindow": "Definition v{{version}} · From {{from}} (inclusive) to {{to}} (exclusive) · {{total}} observations",
     "presetProvenance": "Method · Factor version"

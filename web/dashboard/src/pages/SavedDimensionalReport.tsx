@@ -40,7 +40,7 @@ export function SavedDimensionalReport({ orgId }: { orgId: string }) {
       await saveDimensionalReport(orgId, { request_id: request, from, to })
       reopen()
     } catch (error) {
-      setSaveError(error instanceof ApiError && error.status === 400 ? error.message : t('dimensional.presetSaveFailed'))
+      setSaveError(error instanceof ApiError && error.status === 400 ? t('dimensional.presetInvalid') : t('dimensional.presetSaveFailed'))
     } finally {
       setSaving(false)
     }

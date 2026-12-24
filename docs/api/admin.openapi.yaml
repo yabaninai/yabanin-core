@@ -4500,7 +4500,7 @@ paths:
                   request_id: { type: string }
                   from: { type: string, format: date-time, description: Inclusive event time in UTC }
                   to: { type: string, format: date-time, description: Exclusive event time in UTC }
-                  total: { type: integer, format: int64 }
+                  total: { type: integer, format: int64, description: Number of matching observations across pages; not a quantity total }
                   components: { type: array, items: { $ref: '#/components/schemas/DimensionalComponent' } }
         "400": { description: Invalid scope or pagination; filter overrides and duplicate parameters are not accepted }
         "401": { description: Admin session is missing or invalid }
@@ -4521,8 +4521,8 @@ paths:
               required: [request_id, from, to]
               properties:
                 request_id: { type: string, minLength: 1, maxLength: 128, description: One request identifier of at most 128 UTF-8 bytes }
-                from: { type: string, format: date-time, description: Inclusive event time }
-                to: { type: string, format: date-time, description: Exclusive event time; after from and at most 31 days later }
+                from: { type: string, format: date-time, description: "Inclusive RFC3339 event time with uppercase T, at most nine fractional digits, and Z or ±HH:MM (hours 00–23, minutes 00–59). The UTC year must be 0000–9999 and the zero instant 0001-01-01T00:00:00Z is not allowed." }
+                to: { type: string, format: date-time, description: "Exclusive event time with the same timestamp profile as from; after from and at most 31 days later." }
       responses:
         "204": { description: Scope saved without changing observations }
         "400": { description: "Invalid organization, query parameters, or report definition" }
