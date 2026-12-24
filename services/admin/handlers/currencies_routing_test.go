@@ -25,6 +25,7 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/services/admin/handlers"
+	"github.com/stretchr/testify/require"
 )
 
 const currenciesRoutingOwnOrg = "org-cur"
@@ -34,7 +35,8 @@ const currenciesRoutingOwnOrg = "org-cur"
 // GetUserOrgRoles' org→role contract).
 type currenciesRoutingStore struct {
 	stubStore
-	roles map[string]adminstore.OrgRole
+	roles  map[string]adminstore.OrgRole
+	rollup *adminstore.UnitSpendRollup
 }
 
 func (s *currenciesRoutingStore) GetUserOrgRoles(_ context.Context, _ string) (map[string]adminstore.OrgRole, error) {
@@ -42,6 +44,9 @@ func (s *currenciesRoutingStore) GetUserOrgRoles(_ context.Context, _ string) (m
 }
 
 func (s *currenciesRoutingStore) GetUnitSpendRollup(_ context.Context, orgID string, _, _ time.Time) (*adminstore.UnitSpendRollup, error) {
+	if s.rollup != nil {
+		return s.rollup, nil
+	}
 	return &adminstore.UnitSpendRollup{OrgID: orgID, CreditsScale: adminstore.WalletUnitScale}, nil
 }
 
@@ -88,7 +93,65 @@ func currenciesRoutingRequest(t *testing.T, router http.Handler, method, path, c
 
 func currenciesRoutingRouter(t *testing.T, store handlers.StoreInterface) http.Handler {
 	t.Helper()
-	return handlers.New(store, orgRoutingSecret, "localhost", nil).SetupRouter()
+	h := handlers.New(store, orgRoutingSecret, "localhost", nil)
+	t.Cleanup(h.Stop)
+	return h.SetupRouter()
+}
+
+func TestCurrenciesRouting_SpendEfficiencyResponse(t *testing.T) {
+	store := &currenciesRoutingStore{
+		roles:  map[string]adminstore.OrgRole{currenciesRoutingOwnOrg: adminstore.RoleReader},
+		rollup: currenciesRoutingSpendFixture(),
+	}
+	reader := makeSessionCookie(t, "admin@x.test", false, orgRoutingSecret)
+	path := "/api/units/spend?org_id=org-cur&from=2026-06-01T00:00:00Z&to=2026-06-02T00:00:00Z"
+	w := currenciesRoutingRequest(t, currenciesRoutingRouter(t, store), http.MethodGet, path, reader, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, `{
+	  "org_id":"org-cur","window":{"from":"2026-06-01T00:00:00Z","to":"2026-06-02T00:00:00Z"},
+	  "requests":3,"credits_scale":"1 credit = 0.01 USD (wallet cents)",
+	  "unknown_usage_rows":0,"unmodeled_carbon_rows":3,"legacy_cost_rows":0,
+	  "pricing":{"pricing_as_of":"fixture","coverage_status":"complete","unpriced_share":0},
+	  "lines":[
+	    {"amount":0.75,"unit":"USD","family":"money","fidelity":"exact","provenance":"internal:request_logs"},
+	    {"amount":1.5,"unit":"USD","family":"money","fidelity":"simulated","provenance":"internal:request_logs"},
+	    {"amount":75,"unit":"credits","family":"money","fidelity":"exact","provenance":"internal:credit-ledger"},
+	    {"amount":1500,"unit":"tokens","family":"resource","fidelity":"estimated","provenance":"internal:request_logs"},
+	    {"amount":null,"unit":"gCO2e","family":"impact","fidelity":"unknown","provenance":"db:carbon_factors","note":"3 rows without a carbon factor excluded from the sum"}
+	  ],
+	  "efficiency":{
+	    "numerator_unit":"USD","numerator_covered_request_rows":3,"failed_request_rows":2,"retried_request_rows":1,
+	    "per_request":{"amount":0.25,"fidelity":"estimated","denominator_definition":"request_log_rows","denominator_count":3,"scale":1,"denominator_covered_request_rows":3},
+	    "per_1000_tokens":{"amount":0.5,"fidelity":"estimated","denominator_definition":"input_plus_output_tokens","denominator_count":1500,"scale":1000,"denominator_covered_request_rows":3},
+	    "per_successful_task":{"amount":null,"fidelity":"unknown","denominator_definition":"successful_tasks","denominator_count":null,"scale":1,"denominator_covered_request_rows":0}
+	  }
+	}`, w.Body.String())
+}
+
+func currenciesRoutingSpendFixture() *adminstore.UnitSpendRollup {
+	actual, counterfactual, credits, tokens := 0.75, 1.5, 75.0, 1500.0
+	perRequest, perTokens, unpricedShare := 0.25, 0.5, 0.0
+	requests, tokenCount := int64(3), int64(1500)
+	return &adminstore.UnitSpendRollup{
+		OrgID: currenciesRoutingOwnOrg, Window: adminstore.SpendWindow{From: "2026-06-01T00:00:00Z", To: "2026-06-02T00:00:00Z"},
+		Requests: requests, CreditsScale: adminstore.WalletUnitScale, UnmodeledCarbonRows: 3,
+		Pricing: adminstore.PricingMetadata{PricingAsOf: "fixture", CoverageStatus: adminstore.CoverageComplete, UnpricedShare: &unpricedShare},
+		Lines: []adminstore.UnitSpendLine{
+			{Measure: adminstore.Measure{Amount: &actual, Unit: "USD", Family: "money", Fidelity: "exact", Provenance: "internal:request_logs"}},
+			{Measure: adminstore.Measure{Amount: &counterfactual, Unit: "USD", Family: "money", Fidelity: "simulated", Provenance: "internal:request_logs"}},
+			{Measure: adminstore.Measure{Amount: &credits, Unit: "credits", Family: "money", Fidelity: "exact", Provenance: adminstore.ProvenanceCreditsLedger}},
+			{Measure: adminstore.Measure{Amount: &tokens, Unit: "tokens", Family: "resource", Fidelity: "estimated", Provenance: "internal:request_logs"}},
+			{Measure: adminstore.UnknownMeasure(adminstore.UnitGCO2e, adminstore.ProvenanceCarbonFactors), Note: "3 rows without a carbon factor excluded from the sum"},
+		},
+		Efficiency: adminstore.SpendEfficiency{
+			NumeratorUnit: "USD", NumeratorCoveredRequestRows: 3, FailedRequestRows: 2, RetriedRequestRows: 1,
+			PerRequest: adminstore.SpendRate{Amount: &perRequest, Fidelity: "estimated", DenominatorDefinition: "request_log_rows",
+				DenominatorCount: &requests, Scale: 1, DenominatorCoveredRequestRows: 3},
+			PerThousandTokens: adminstore.SpendRate{Amount: &perTokens, Fidelity: "estimated", DenominatorDefinition: "input_plus_output_tokens",
+				DenominatorCount: &tokenCount, Scale: 1000, DenominatorCoveredRequestRows: 3},
+			PerSuccessfulTask: adminstore.SpendRate{Fidelity: "unknown", DenominatorDefinition: "successful_tasks", Scale: 1},
+		},
+	}
 }
 
 func TestCurrenciesRouting_SessionAndCSRFContract(t *testing.T) {
