@@ -4206,8 +4206,8 @@ paths:
                     properties:
                       numerator_unit: { type: string, enum: [USD] }
                       numerator_covered_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with usable recorded actual USD. }
-                      failed_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with status_code at least 400. }
-                      retried_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with positive retry_count. }
+                      failed_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with HTTP status at least 400 or a non-null stored error (including failures after HTTP 200). }
+                      retried_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with positive recorded retry_count. A lower bound when retry attribution is missing. }
                       per_request:
                         description: One request-log row is one unit; includes failed and retried rows without counting each attempt as a request.
                         allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]

@@ -2150,7 +2150,7 @@
       "summary": "Cost, credits, tokens and environmental estimates",
       "efficiency": {
         "title": "Recorded cost efficiency",
-        "population": "Cost recorded for {{covered}} of {{total}} non-shadow request rows. Of all rows, {{failed}} failed (HTTP 400+) and {{retried}} had recorded retries.",
+        "population": "Cost recorded for {{covered}} of {{total}} non-shadow request rows. Of all rows, {{failed}} had a recorded failure and {{retried}} had recorded retries. The retry count is a lower bound when retry attribution is missing.",
         "rate": "{{amount}} {{unit}} per {{denominator}} ({{fidelity}}). Denominator count: {{count}}; coverage: {{covered}} of {{total}} request rows.",
         "request_log_rows": "request-log row",
         "input_plus_output_tokens": "1,000 input plus output tokens",

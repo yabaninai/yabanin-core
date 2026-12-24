@@ -2140,7 +2140,7 @@
     "unitsSpend": {
       "efficiency": {
         "title": "Tasas de coste registrado",
-        "population": "Se registró el coste en {{covered}} de {{total}} filas de solicitudes que no eran en sombra. De todas las filas, {{failed}} registraron un fallo (HTTP 400 o superior) y {{retried}} registraron reintentos.",
+        "population": "Se registró el coste en {{covered}} de {{total}} filas de solicitudes que no eran en sombra. De todas las filas, {{failed}} registraron un fallo y {{retried}} registraron reintentos. El recuento de filas con reintentos es un mínimo si faltan datos de atribución.",
         "rate": "{{amount}} {{unit}} por {{denominator}} ({{fidelity}}). Valor del denominador: {{count}}; cobertura: {{covered}} de {{total}} filas de solicitudes.",
         "request_log_rows": "fila del registro de solicitudes",
         "input_plus_output_tokens": "1.000 tokens de entrada y salida en conjunto",

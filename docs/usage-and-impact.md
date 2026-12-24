@@ -42,10 +42,14 @@ units, not exchangeable currencies or a universal resource meter.
 The Units & spend view and its endpoint's `efficiency` object report recorded
 USD per request-log row and per 1,000 input plus output tokens. These rates use
 the same organization and effective window as the recorded USD and token
-totals. A request row counts once, including failed rows (HTTP 400+) and rows
-with positive recorded retry counts. Those two counts can overlap. Retries do
-not add denominator rows or imply a separate charge; the numerator is the
-stored actual-cost sum, not a reconstruction of upstream attempt costs.
+totals. A request row counts once, including failures and retries.
+`failed_request_rows` counts rows with HTTP status 400 or higher or a non-null
+stored error, such as a stream that failed after sending HTTP 200.
+`retried_request_rows` counts rows with a positive recorded retry count. It is
+a lower bound where retry attribution is missing, and can overlap with the
+failure count. Retries do not add denominator rows or imply a separate charge;
+the numerator is the stored actual-cost sum, not a reconstruction of upstream
+attempt costs.
 
 Each rate gives its denominator definition, unscaled count, scale and coverage
 out of the report's non-shadow request rows. A rate is unknown when any actual

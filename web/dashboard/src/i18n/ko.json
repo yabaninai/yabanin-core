@@ -2117,7 +2117,7 @@
     "unitsSpend": {
       "efficiency": {
         "title": "기록된 비용의 단위당 지표",
-        "population": "섀도 요청을 제외한 요청 로그 {{total}}개 중 {{covered}}개에 비용이 기록되었습니다. 전체 중 {{failed}}개는 실패(HTTP 400 이상)했고 {{retried}}개에는 재시도가 기록되었습니다.",
+        "population": "섀도 요청을 제외한 요청 로그 {{total}}개 중 {{covered}}개에 비용이 기록되었습니다. 전체 중 {{failed}}개에 실패가, {{retried}}개에 재시도가 기록되었습니다. 재시도를 요청에 연결할 정보가 없으면 재시도가 기록된 행 수는 하한입니다.",
         "rate": "{{denominator}}당 {{amount}} {{unit}} ({{fidelity}}). 분모 값: {{count}}. 포함 범위: 요청 로그 {{total}}개 중 {{covered}}개.",
         "request_log_rows": "요청 로그 한 행",
         "input_plus_output_tokens": "입력과 출력을 합한 토큰 1,000개",

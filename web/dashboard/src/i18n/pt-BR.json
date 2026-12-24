@@ -2140,7 +2140,7 @@
     "unitsSpend": {
       "efficiency": {
         "title": "Taxas de custo registrado",
-        "population": "O custo foi registrado em {{covered}} de {{total}} linhas de solicitações que não eram de sombra. Do total, {{failed}} registraram falha (HTTP 400 ou superior) e {{retried}} registraram novas tentativas.",
+        "population": "O custo foi registrado em {{covered}} de {{total}} linhas de solicitações que não eram de sombra. Do total, {{failed}} registraram falha e {{retried}} registraram novas tentativas. A contagem de linhas com novas tentativas é um limite inferior quando faltam dados de atribuição.",
         "rate": "{{amount}} {{unit}} por {{denominator}} ({{fidelity}}). Valor do denominador: {{count}}; cobertura: {{covered}} de {{total}} linhas de solicitações.",
         "request_log_rows": "linha do log de solicitações",
         "input_plus_output_tokens": "1.000 tokens de entrada e saída somados",

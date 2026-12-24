@@ -174,7 +174,7 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 			COALESCE(SUM(l.cost_in_usd) FILTER (WHERE l.cost_status NOT IN ('unknown_price', 'no_usage') AND l.cost_in_usd IS NOT NULL AND l.cost_in_usd::text NOT IN ('NaN', 'Infinity', '-Infinity')), 0),
 			COUNT(*) FILTER (WHERE l.counterfactual_cost_usd IS NULL OR l.counterfactual_cost_usd::text IN ('NaN', 'Infinity', '-Infinity') OR ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)),
 			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0),
-			COUNT(*) FILTER (WHERE l.status_code >= 400),
+			COUNT(*) FILTER (WHERE l.status_code >= 400 OR l.error IS NOT NULL),
 			COUNT(*) FILTER (WHERE l.retry_count > 0),
 			COUNT(*) FILTER (WHERE l.cost_status = 'priced' AND l.usage_source = 'estimated'),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')
