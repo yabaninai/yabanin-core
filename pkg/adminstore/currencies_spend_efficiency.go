@@ -1,7 +1,5 @@
 package adminstore
 
-import "math"
-
 // SpendEfficiency uses the parent rollup's organization, window and request population.
 type SpendEfficiency struct {
 	NumeratorUnit               string    `json:"numerator_unit"`
@@ -35,9 +33,11 @@ func spendEfficiency(usage spendUsage, actual, tokens UnitSpendLine) SpendEffici
 		// A task tag or a successful HTTP response is not a task outcome.
 		PerSuccessfulTask: SpendRate{DenominatorDefinition: "successful_tasks", Scale: 1, Fidelity: FidelityUnknown},
 	}
-	if tokenCoverage == usage.requests && usage.exactTokens <= math.MaxInt64-usage.estimatedTokens {
-		count := usage.exactTokens + usage.estimatedTokens
-		result.PerThousandTokens.DenominatorCount = &count
+	if tokenCoverage == usage.requests && tokens.Amount != nil {
+		count, err := usage.tokens.Int64Value()
+		if err == nil && count.Valid && count.Int64 >= 0 {
+			result.PerThousandTokens.DenominatorCount = &count.Int64
+		}
 	}
 	if usage.unknownCostRows > 0 {
 		actual.Amount = nil

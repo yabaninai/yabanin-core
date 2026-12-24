@@ -126,6 +126,8 @@ func spendRowFor() func(string) pgx.Row {
 			return &mockPGXRow{data: [][]interface{}{{12.5, 18.0, 10}}}
 		case strings.Contains(sql, "models_pricing"):
 			return &mockPGXRow{data: [][]interface{}{{10, 0}}}
+		case strings.Contains(sql, "SELECT COUNT(*) FROM request_logs"):
+			return &mockPGXRow{data: [][]interface{}{{10}}}
 		default:
 			return &mockPGXRow{err: errors.New("window capture: unexpected QueryRow: " + sql)}
 		}
@@ -152,7 +154,12 @@ var costReportReads = []struct{ name, marker string }{
 // once under the half-open window.
 func requireOneReadEach(t *testing.T, reads []capturedQuery, predicate string, wantArgs []interface{}) {
 	t.Helper()
-	for _, named := range costReportReads {
+	requireNamedReads(t, reads, costReportReads, predicate, wantArgs)
+}
+
+func requireNamedReads(t *testing.T, reads []capturedQuery, names []struct{ name, marker string }, predicate string, wantArgs []interface{}) {
+	t.Helper()
+	for _, named := range names {
 		found := 0
 		for _, q := range reads {
 			if strings.Contains(q.sql, named.marker) {
@@ -187,7 +194,15 @@ func TestUnitSpendRollup_HalfOpenWindow(t *testing.T) {
 		require.True(t, ok, "the %s window query must ship", boundary.name)
 		requireHalfOpen(t, boundary.name, q, "created_at >= $2 AND created_at < $3", wantArgs)
 	}
-	requireOneReadEach(t, w.requestLogReads(), "created_at >= $2 AND created_at < $3", wantArgs)
+	reads := w.requestLogReads()
+	requireNamedReads(t, reads, costReportReads[3:], "created_at >= $2 AND created_at < $3", wantArgs)
+	q, ok := findRow(reads, "SELECT COUNT(*) FROM request_logs")
+	require.True(t, ok, "the pricing population read must ship")
+	requireHalfOpen(t, "pricing population", q, "created_at >= $2 AND created_at < $3", wantArgs)
+	for _, q := range reads {
+		require.NotContains(t, q.sql, "GROUP BY DATE(created_at)")
+		require.NotContains(t, q.sql, "COALESCE(SUM(tokens_out), 0)")
+	}
 }
 
 // TestGetCostAnalytics_HalfOpenWindow pins the per-org cost report: the

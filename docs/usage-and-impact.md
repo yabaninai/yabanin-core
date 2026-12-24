@@ -192,8 +192,10 @@ state:
 
 Actual USD, counterfactual USD, tokens, requests, `unknown_usage_rows`, and
 `legacy_cost_rows` come from the same single request-log aggregate read.
+If the combined token total cannot fit in a signed 64-bit integer, the token
+line and token rate are both unknown; the other quantities are unaffected.
 `unmodeled_carbon_rows` comes from the separate carbon aggregate. Pricing metadata
-comes from an independent cost-report read, and credits come from the wallet
+uses an independent request count, and credits come from the wallet
 ledger. They use the same effective time bounds but are not a shared database
 snapshot, so concurrent changes can make their populations differ. Pricing
 coverage governs the what-if line, not recorded actual cost or tokens; empty

@@ -210,6 +210,8 @@ func (r *mockPGXRow) Scan(dest ...interface{}) error {
 			}
 		case *bool:
 			*d = row[i].(bool)
+		case *pgtype.Numeric:
+			*d = row[i].(pgtype.Numeric)
 		case **string:
 			if s, ok := row[i].(string); ok {
 				*d = &s

@@ -3,6 +3,7 @@ package adminstore
 import (
 	"encoding/json"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/reireirei/yabanin/pkg/provider"
@@ -90,16 +91,35 @@ func TestSpendEfficiencyRejectsIncompletePopulation(t *testing.T) {
 		require.Nil(t, r.Efficiency.PerThousandTokens.DenominatorCount)
 		require.Nil(t, r.Efficiency.PerThousandTokens.Amount)
 	})
-	t.Run("combined count outside int64 cannot be represented", func(t *testing.T) {
-		e := runSpendRollup(t, spendFixtures{requests: 2, totalUSD: 0.5, exactTok: math.MaxInt64, estTok: 1}).Efficiency
-		require.EqualValues(t, 2, e.PerThousandTokens.DenominatorCoveredRequestRows)
-		require.Nil(t, e.PerThousandTokens.DenominatorCount)
-		require.Nil(t, e.PerThousandTokens.Amount)
-	})
 	t.Run("recorded zero cost stays zero only with a denominator", func(t *testing.T) {
 		e := runSpendRollup(t, spendFixtures{requests: 1, legacy: 1}).Efficiency
 		require.Zero(t, *e.PerRequest.Amount)
 		require.Equal(t, FidelityEstimated, e.PerRequest.Fidelity)
 		require.Nil(t, e.PerThousandTokens.Amount)
 	})
+}
+
+func TestSpendEfficiencyTokenTotalOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fixture spendFixtures
+	}{
+		{"combined provider and estimated total", spendFixtures{requests: 2, totalUSD: 0.5, exactTok: math.MaxInt64, estTok: 1}},
+		{"one source alone outside int64", spendFixtures{requests: 2, totalUSD: 0.5,
+			tokenSum: new(big.Int).SetUint64(uint64(math.MaxInt64) + 1)}},
+		{"negative total outside int64", spendFixtures{requests: 2, totalUSD: 0.5, exactTok: math.MinInt64, estTok: -1, invalidTok: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runSpendRollup(t, tc.fixture)
+			require.Nil(t, r.Lines[3].Amount)
+			require.Equal(t, FidelityUnknown, r.Lines[3].Fidelity)
+			require.Equal(t, "token total does not fit in int64", r.Lines[3].Note)
+			require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+			assertUncoveredTokenRate(t, r.Efficiency.PerThousandTokens, 2-tc.fixture.invalidTok)
+		})
+	}
+
+	r := runSpendRollup(t, spendFixtures{requests: 1, totalUSD: 0.25, exactTok: math.MaxInt64})
+	require.NotNil(t, r.Lines[3].Amount)
+	require.EqualValues(t, math.MaxInt64, *r.Efficiency.PerThousandTokens.DenominatorCount)
 }

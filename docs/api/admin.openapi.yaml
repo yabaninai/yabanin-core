@@ -4119,7 +4119,8 @@ paths:
             actual USD, counterfactual USD, credits, tokens, and gCO2e in that
             order; amount is null when unknown. Actual USD, counterfactual USD,
             tokens, and their row counters come from the same single request-log
-            aggregate read. Actual USD sums stored cost scalars with provenance
+            aggregate read. The token line reports an unknown amount if the
+            combined token total cannot fit in int64. Actual USD sums stored cost scalars with provenance
             internal:request_logs; pricing coverage does not govern its amount or
             fidelity. Rows with unknown_price/no_usage cost status, null cost, or
             non-finite cost are excluded. If every request row lacks a usable
