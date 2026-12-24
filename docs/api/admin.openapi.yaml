@@ -4198,8 +4198,9 @@ paths:
                       non-shadow population as requests; failed and retried counts may overlap.
                       Amount is null with unknown fidelity for incomplete numerator coverage,
                       or a zero or unknown denominator. A known zero cost remains zero with
-                      complete coverage and a positive denominator. Otherwise legacy cost or
-                      estimated usage (for the token rate only) gives estimated fidelity.
+                      complete coverage and a positive denominator. Legacy costs and priced
+                      rows with estimated usage give both rates estimated fidelity. Estimated
+                      usage with independently known cost only affects the token rate.
                       Older deployments may omit efficiency.
                     required: [numerator_unit, numerator_covered_request_rows, failed_request_rows, retried_request_rows, per_request, per_1000_tokens, per_successful_task]
                     properties:

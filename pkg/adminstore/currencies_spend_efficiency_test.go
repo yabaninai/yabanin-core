@@ -21,6 +21,26 @@ func TestSpendEfficiencyRates(t *testing.T) {
 	}`, string(wire))
 }
 
+func TestSpendEfficiencySeparatesCostAndTokenProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		estimatedCostRows int64
+		requestFidelity   string
+	}{
+		{"cost based on the estimate", 1, FidelityEstimated},
+		{"cost known independently of usage", 0, FidelityExact},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runSpendRollup(t, spendFixtures{requests: 1, totalUSD: 0.25, estTok: 500, estCostRows: tc.estimatedCostRows})
+			require.Equal(t, FidelityExact, r.Lines[0].Fidelity, "legacy totals retain their existing fidelity")
+			require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+			require.Equal(t, tc.requestFidelity, r.Efficiency.PerRequest.Fidelity)
+			require.Equal(t, 0.5, *r.Efficiency.PerThousandTokens.Amount)
+			require.Equal(t, FidelityEstimated, r.Efficiency.PerThousandTokens.Fidelity)
+		})
+	}
+}
+
 func TestSpendEfficiencyRejectsIncompletePopulation(t *testing.T) {
 	t.Run("empty window is not zero efficiency", func(t *testing.T) {
 		e := runSpendRollup(t, spendFixtures{}).Efficiency

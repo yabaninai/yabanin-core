@@ -155,6 +155,7 @@ type spendUsage struct {
 	exactTokens, estimatedTokens, unknownRows, legacyRows, requests int64
 	estimatedRows, unknownCostRows, unknownCounterfactualRows       int64
 	failedRequests, retriedRequests                                 int64
+	estimatedCostRows                                               int64
 	knownCost, knownCounterfactual                                  float64
 }
 
@@ -174,11 +175,12 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 			COUNT(*) FILTER (WHERE l.counterfactual_cost_usd IS NULL OR l.counterfactual_cost_usd::text IN ('NaN', 'Infinity', '-Infinity') OR ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)),
 			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0),
 			COUNT(*) FILTER (WHERE l.status_code >= 400),
-			COUNT(*) FILTER (WHERE l.retry_count > 0)
+			COUNT(*) FILTER (WHERE l.retry_count > 0),
+			COUNT(*) FILTER (WHERE l.cost_status = 'priced' AND l.usage_source = 'estimated')
 		FROM request_logs l
 		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
 		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
-		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests)
+		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests, &usage.estimatedCostRows)
 	if err != nil {
 		return usage, fmt.Errorf("unit spend: tokens: %w", err)
 	}

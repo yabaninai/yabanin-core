@@ -121,7 +121,7 @@ func spendRowFor() func(string) pgx.Row {
 		case strings.Contains(sql, "carbon_factors"):
 			return &mockPGXRow{data: [][]interface{}{{4.2, 0.0, int64(0), int64(0), int64(0), int64(10), int64(0)}}}
 		case strings.Contains(sql, "usage_source"):
-			return &mockPGXRow{data: [][]interface{}{{int64(5000), int64(0), int64(0), int64(0), int64(10), int64(0), int64(0), 12.5, int64(0), 18.0}}}
+			return (spendFixtures{exactTok: 5000, requests: 10, totalUSD: 12.5, totalCF: 18}).usageRow()
 		case strings.Contains(sql, "counterfactual_cost_usd"):
 			return &mockPGXRow{data: [][]interface{}{{12.5, 18.0, 10}}}
 		case strings.Contains(sql, "models_pricing"):

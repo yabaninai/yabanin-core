@@ -41,6 +41,9 @@ func spendEfficiency(usage spendUsage, actual, tokens UnitSpendLine) SpendEffici
 	if usage.unknownCostRows > 0 {
 		actual.Amount = nil
 	}
+	if usage.estimatedCostRows > 0 {
+		actual.Fidelity = WorstFidelity(actual.Fidelity, FidelityEstimated)
+	}
 	result.PerRequest.setAmount(actual, FidelityExact)
 	result.PerThousandTokens.setAmount(actual, tokens.Fidelity)
 	return result
