@@ -106,7 +106,10 @@ func (h *bedrockStreamHandler) HandleStream(ctx context.Context, w http.Response
 	if derr := writeDone(w, flusher); derr != nil {
 		return tr.usage, derr
 	}
-	return tr.finishUsage(), fmt.Errorf("bedrock stream ended without metadata event: %w", ErrStreamIncomplete)
+	if tr.sawMetadata {
+		return tr.usage, nil
+	}
+	return Usage{Source: UsageSourceNone}, fmt.Errorf("bedrock stream ended without metadata event: %w", ErrStreamIncomplete)
 }
 
 // bedrockStreamTranslator converts one decoded eventstream message into
@@ -120,11 +123,12 @@ func (h *bedrockStreamHandler) HandleStream(ctx context.Context, w http.Response
 //	metadata          → usage parsed; usage-only chunk when enabled; done
 //	exception frame   → error carrying the provider's message verbatim
 type bedrockStreamTranslator struct {
-	model     string
-	msgID     string
-	emitUsage bool
-	usage     Usage
-	stopped   bool
+	model       string
+	msgID       string
+	emitUsage   bool
+	usage       Usage
+	sample      tokenSample
+	sawMetadata bool
 }
 
 func newBedrockStreamTranslator(model string, emitUsage bool) *bedrockStreamTranslator {
@@ -194,22 +198,22 @@ func (t *bedrockStreamTranslator) onMessageStop(payload []byte) (string, bool, e
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return "", false, fmt.Errorf("bedrock stream: decode messageStop: %w", err)
 	}
-	t.stopped = true
 	reason := mapBedrockStop(ev.StopReason)
 	return t.deltaChunk(map[string]any{}, &reason), false, nil
 }
 
 func (t *bedrockStreamTranslator) onMetadata(payload []byte) (string, bool, error) {
-	var ev struct {
-		Usage *bedrockTokens `json:"usage"`
-	}
+	var ev usageEnvelope
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return "", false, fmt.Errorf("bedrock stream: decode metadata: %w", err)
 	}
-	if ev.Usage != nil {
-		t.usage = ev.Usage.toUsage()
-	} else {
-		t.usage = Usage{Source: UsageSourceNone}
+	t.sawMetadata = true
+	sample, err := decodeBedrockUsage(ev.Usage)
+	t.sample.merge(sample, err)
+	t.usage = withComputedTotal(t.sample.foldedUsage())
+	// Only a well-formed partial count update can await another metadata frame.
+	if !t.sample.empty() && (!t.sample.input.seen || !t.sample.output.seen) {
+		return "", false, nil
 	}
 	if t.emitUsage {
 		return t.usageChunk(), true, nil
@@ -235,31 +239,18 @@ func (t *bedrockStreamTranslator) onException(msg eventstream.Message) error {
 	return fmt.Errorf("bedrock stream exception %s: %s", excType, text)
 }
 
-// finishUsage classifies a stream that ended without a metadata event.
-func (t *bedrockStreamTranslator) finishUsage() Usage {
-	if t.usage.Source == "" {
-		t.usage.Source = UsageSourceNone
-	}
-	return t.usage
-}
-
 func (t *bedrockStreamTranslator) usageChunk() string {
-	u := t.finishUsage()
-	usage := map[string]any{
-		"prompt_tokens":     u.PromptTokens,
-		"completion_tokens": u.CompletionTokens,
-		"total_tokens":      u.TotalTokens,
-	}
-	if u.CacheReadTokens > 0 {
-		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
-	}
+	u := t.usage
+	// Streaming has historically exposed cache reads only.
+	u.CacheCreationTokens = 0
 	chunk := map[string]any{
 		"id":      t.msgID,
 		"object":  "chat.completion.chunk",
 		"model":   t.model,
 		"choices": []any{},
-		"usage":   usage,
+		"usage":   nil,
 	}
+	addChatTokenUsage(chunk, u)
 	b, _ := json.Marshal(chunk)
 	return string(b)
 }

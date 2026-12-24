@@ -45,7 +45,7 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 	for scanner.Scan() {
 		// Surface client-disconnect / ctx cancellation promptly.
 		if err := ctx.Err(); err != nil {
-			return tr.usage, err
+			return tr.usage.usageOnError(), err
 		}
 		line := scanner.Bytes()
 		if !startsWith(line, "data: ") {
@@ -57,29 +57,29 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 		}
 		chunks, done, terr := tr.translate(payload)
 		if terr != nil {
-			return tr.usage, terr
+			return tr.usage.usageOnError(), terr
 		}
 		for _, chunk := range chunks {
 			if _, werr := fmt.Fprintf(w, "data: %s\n\n", chunk); werr != nil {
-				return tr.usage, fmt.Errorf("stream write failed: %w", werr)
+				return tr.usage.usageOnError(), fmt.Errorf("stream write failed: %w", werr)
 			}
 			flusher.Flush()
 		}
 		if done {
 			if derr := writeDone(w, flusher); derr != nil {
-				return tr.usage, derr
+				return tr.usage.usageOnError(), derr
 			}
 			return tr.finishUsage(), nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return tr.usage, fmt.Errorf("stream read failed: %w", err)
+		return tr.usage.usageOnError(), fmt.Errorf("stream read failed: %w", err)
 	}
 
 	// Upstream closed without a finishReason event (abrupt disconnect).
 	// Emit [DONE] so OpenAI clients terminate cleanly.
 	if derr := writeDone(w, flusher); derr != nil {
-		return tr.usage, derr
+		return tr.usage.usageOnError(), derr
 	}
 	return tr.finishUsage(), nil
 }
@@ -87,9 +87,9 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 // vertexStreamEvent is one SSE event's generateContentResponse shape (same
 // candidate schema as the non-streaming response).
 type vertexStreamEvent struct {
-	Candidates     []vertexCandidate    `json:"candidates"`
-	UsageMetadata  *vertexUsageMetadata `json:"usageMetadata"`
-	ModelVersion   string               `json:"modelVersion"`
+	Candidates     []vertexCandidate `json:"candidates"`
+	UsageMetadata  json.RawMessage   `json:"usageMetadata"`
+	ModelVersion   string            `json:"modelVersion"`
 	PromptFeedback *struct {
 		BlockReason string `json:"blockReason"`
 	} `json:"promptFeedback"`
@@ -113,7 +113,7 @@ type vertexStreamEvent struct {
 type vertexStreamTranslator struct {
 	msgID     string
 	model     string
-	usage     Usage
+	usage     tokenSample
 	toolIndex int
 	sawTool   bool
 	started   bool
@@ -140,40 +140,15 @@ func (t *vertexStreamTranslator) translate(payload []byte) (chunks []string, don
 	if ev.ModelVersion != "" {
 		t.model = ev.ModelVersion
 	}
-	if ev.UsageMetadata != nil {
-		t.usage = ev.UsageMetadata.toUsage()
+	if len(ev.UsageMetadata) != 0 {
+		t.usage.mergeSnapshot(decodeVertexUsage(ev.UsageMetadata))
 	}
 
 	finish := ""
 	for _, cand := range ev.Candidates {
-		if cand.Content != nil {
-			for _, part := range cand.Content.Parts {
-				switch part.kind() {
-				case "text":
-					if *part.Text == "" {
-						continue
-					}
-					if !t.started {
-						chunks = append(chunks, t.roleChunk())
-						t.started = true
-					}
-					delta := map[string]any{"content": *part.Text}
-					if part.Thought {
-						delta = map[string]any{"reasoning_content": *part.Text}
-					}
-					chunks = append(chunks, t.deltaChunk(delta, nil))
-				case "functionCall":
-					if !t.started {
-						chunks = append(chunks, t.roleChunk())
-						t.started = true
-					}
-					chunks = append(chunks, t.toolCallChunk(part.FunctionCall))
-				case "":
-					// Empty part object: nothing to map.
-				default:
-					return nil, false, fmt.Errorf("vertex stream: unsupported response part kind %q; refusing to map it to an OpenAI chunk", part.kind())
-				}
-			}
+		chunks, err = t.appendContent(chunks, cand)
+		if err != nil {
+			return nil, false, err
 		}
 		if cand.FinishReason != "" {
 			finish = cand.FinishReason
@@ -190,6 +165,40 @@ func (t *vertexStreamTranslator) translate(payload []byte) (chunks []string, don
 		done = true
 	}
 	return chunks, done, nil
+}
+
+func (t *vertexStreamTranslator) appendContent(chunks []string, cand vertexCandidate) ([]string, error) {
+	if cand.Content == nil {
+		return chunks, nil
+	}
+	for _, part := range cand.Content.Parts {
+		switch part.kind() {
+		case "text":
+			if *part.Text == "" {
+				continue
+			}
+			if !t.started {
+				chunks = append(chunks, t.roleChunk())
+				t.started = true
+			}
+			delta := map[string]any{"content": *part.Text}
+			if part.Thought {
+				delta = map[string]any{"reasoning_content": *part.Text}
+			}
+			chunks = append(chunks, t.deltaChunk(delta, nil))
+		case "functionCall":
+			if !t.started {
+				chunks = append(chunks, t.roleChunk())
+				t.started = true
+			}
+			chunks = append(chunks, t.toolCallChunk(part.FunctionCall))
+		case "":
+			// Empty part object: nothing to map.
+		default:
+			return nil, fmt.Errorf("vertex stream: unsupported response part kind %q; refusing to map it to an OpenAI chunk", part.kind())
+		}
+	}
+	return chunks, nil
 }
 
 func (t *vertexStreamTranslator) toolCallChunk(fc *vertexFunctionCall) string {
@@ -215,10 +224,7 @@ func (t *vertexStreamTranslator) toolCallChunk(fc *vertexFunctionCall) string {
 
 // finishUsage classifies a stream that ended without usageMetadata.
 func (t *vertexStreamTranslator) finishUsage() Usage {
-	if t.usage.Source == "" {
-		t.usage.Source = UsageSourceNone
-	}
-	return t.usage
+	return withComputedTotal(t.usage.usage())
 }
 
 func (t *vertexStreamTranslator) roleChunk() string {
@@ -227,21 +233,14 @@ func (t *vertexStreamTranslator) roleChunk() string {
 
 func (t *vertexStreamTranslator) usageChunk() string {
 	u := t.finishUsage()
-	usage := map[string]any{
-		"prompt_tokens":     u.PromptTokens,
-		"completion_tokens": u.CompletionTokens,
-		"total_tokens":      u.TotalTokens,
-	}
-	if u.CacheReadTokens > 0 {
-		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
-	}
 	chunk := map[string]any{
 		"id":      t.msgID,
 		"object":  "chat.completion.chunk",
 		"model":   t.model,
 		"choices": []any{},
-		"usage":   usage,
+		"usage":   nil,
 	}
+	addChatTokenUsage(chunk, u)
 	b, _ := json.Marshal(chunk)
 	return string(b)
 }

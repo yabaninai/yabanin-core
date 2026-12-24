@@ -17,6 +17,26 @@ Streaming uses the separate `StreamHandler` interface in
 `pkg/provider/stream.go`; its factory selects translation or passthrough.
 It is not a seventh method on `Provider`.
 
+### Chat usage provenance
+
+`provider` means both input and output counts were explicitly reported as
+non-negative JSON integers (zero is valid) and fit the request-log signed
+32-bit columns. Cache counts and the input total after any cache fold must
+also fit those columns; the separate wire total may exceed that range.
+Decimal and exponent spellings such as `1.0` and `1e3` are not integer counts.
+
+Streaming updates can report the two counts separately. An omitted usage
+member does not clear previous counts; a null or invalid usage update does.
+Unavailable usage is not a measured zero: the existing OpenAI-compatible
+stream estimate is marked `estimated`, and paths without an estimate use
+`none`. Translated responses keep delivering content when usage is invalid;
+any emitted usage-only chunk carries `usage: null` rather than fabricated
+counts. Native and OpenAI-compatible passthrough do not rewrite the upstream
+body. For compatibility, non-streaming OpenAI-compatible responses with
+wrong-typed cache details can retain validated input/output counts without
+granting cache credit. Null counts and invalid numeric cache counts still
+make the sample unavailable.
+
 The adapter factory (`pkg/provider/factory.go`) resolves provider names at runtime via `New(name)`. The upstream pool (`pkg/upstream/pool.go`) creates one `*Client` per `(provider, URL)` pair, each carrying its own adapter.
 
 ### Z.AI GLM Coding Plan (`zai-coding`)

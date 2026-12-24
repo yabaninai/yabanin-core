@@ -17,38 +17,52 @@ var anthropicNow = time.Now
 
 const defaultAnthropicMaxTokens = 4096
 
+type anthropicResponseBlock struct {
+	Type  string          `json:"type"`
+	Text  string          `json:"text"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
 // anthropicToChatResponse converts a non-streaming Anthropic Messages response
 // into an OpenAI chat completion (A1 §10).
 func anthropicToChatResponse(body []byte) ([]byte, error) {
 	var resp struct {
-		ID         string `json:"id"`
-		Model      string `json:"model"`
-		StopReason string `json:"stop_reason"`
-		Content    []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
-		} `json:"content"`
-		Usage struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		} `json:"usage"`
+		ID         string                   `json:"id"`
+		Model      string                   `json:"model"`
+		StopReason string                   `json:"stop_reason"`
+		Content    []anthropicResponseBlock `json:"content"`
+		Usage      json.RawMessage          `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode anthropic response: %w", err)
 	}
+	out := map[string]any{
+		"id":      resp.ID,
+		"object":  "chat.completion",
+		"created": anthropicNow().Unix(),
+		"model":   resp.Model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       anthropicChatMessage(resp.Content, resp.StopReason),
+			"finish_reason": mapAnthropicStop(resp.StopReason),
+		}},
+	}
+	if s, err := decodeAnthropicUsage(resp.Usage); err == nil {
+		addChatTokenUsage(out, withComputedTotal(s.foldedUsage()))
+	}
+	return json.Marshal(out)
+}
 
+func anthropicChatMessage(blocks []anthropicResponseBlock, stopReason string) map[string]any {
 	var text strings.Builder
 	var refusal strings.Builder
 	var calls []any
-	for _, block := range resp.Content {
+	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			if resp.StopReason == "refusal" {
+			if stopReason == "refusal" {
 				// OpenAI refusal shape: the refusal wording lives in
 				// message.refusal, not content (go-openai Message.Refusal);
 				// pinned SDK clients branch on it to detect refusals.
@@ -90,39 +104,7 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 	if refusal.Len() > 0 {
 		message["refusal"] = refusal.String()
 	}
-	prompt := resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens
-	usage := map[string]any{
-		"prompt_tokens":     prompt,
-		"completion_tokens": resp.Usage.OutputTokens,
-		"total_tokens":      prompt + resp.Usage.OutputTokens,
-	}
-	if resp.Usage.CacheReadInputTokens > 0 || resp.Usage.CacheCreationInputTokens > 0 {
-		// round-trip — they bill at their own rates (CacheReadPerM /
-		// CacheWritePerM) and feed the x-yabanin-prompt-cache header. The
-		// detail fields are additive: OpenAI clients ignore unknown
-		// prompt_tokens_details members.
-		details := map[string]any{}
-		if resp.Usage.CacheReadInputTokens > 0 {
-			details["cached_tokens"] = resp.Usage.CacheReadInputTokens
-		}
-		if resp.Usage.CacheCreationInputTokens > 0 {
-			details["cache_creation_input_tokens"] = resp.Usage.CacheCreationInputTokens
-		}
-		usage["prompt_tokens_details"] = details
-	}
-	out := map[string]any{
-		"id":      resp.ID,
-		"object":  "chat.completion",
-		"created": anthropicNow().Unix(),
-		"model":   resp.Model,
-		"choices": []any{map[string]any{
-			"index":         0,
-			"message":       message,
-			"finish_reason": mapAnthropicStop(resp.StopReason),
-		}},
-		"usage": usage,
-	}
-	return json.Marshal(out)
+	return message
 }
 
 func toolArguments(input json.RawMessage) string {

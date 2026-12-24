@@ -1,0 +1,168 @@
+package provider
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestProviderUsageValidationJSON(t *testing.T) {
+	for _, wire := range []struct {
+		name, envelope, member, input, output, optional string
+		adapter                                         Provider
+	}{
+		{"openai", `"choices":[{"message":{"content":"usage canary"}}]`, "usage", "prompt_tokens", "completion_tokens", "total_tokens", OpenAI{}},
+		{"anthropic", `"content":[{"type":"text","text":"usage canary"}]`, "usage", "input_tokens", "output_tokens", "cache_read_input_tokens", Anthropic{}},
+		{"bedrock", `"output":{"message":{"role":"assistant","content":[{"text":"usage canary"}]}}`, "usage", "inputTokens", "outputTokens", "cacheReadInputTokens", &Bedrock{}},
+		{"vertex", `"candidates":[{"content":{"role":"model","parts":[{"text":"usage canary"}]},"finishReason":"STOP"}]`, "usageMetadata", "promptTokenCount", "candidatesTokenCount", "cachedContentTokenCount", &Vertex{}},
+	} {
+		t.Run(wire.name, func(t *testing.T) {
+			check := func(t *testing.T, usageMember string, want Usage) {
+				t.Helper()
+				body := []byte("{" + wire.envelope + usageMember + "}")
+				translated, err := wire.adapter.TranslateResponse(body)
+				require.NoError(t, err)
+				require.Contains(t, string(translated), `"content":"usage canary"`)
+				for _, payload := range [][]byte{body, translated} {
+					got := wire.adapter.ParseUsage(payload)
+					require.Equal(t, want, got, "%s", payload)
+				}
+			}
+			none := Usage{Source: UsageSourceNone}
+			t.Run("absent", func(t *testing.T) { check(t, "", none) })
+			for _, row := range []struct{ name, value string }{
+				{"null object", `null`},
+				{"wrong object type", `[]`},
+				{"missing output", fmt.Sprintf(`{%q:2}`, wire.input)},
+				{"missing input", fmt.Sprintf(`{%q:2}`, wire.output)},
+				{"null count", fmt.Sprintf(`{%q:null,%q:2}`, wire.input, wire.output)},
+				{"fractional", fmt.Sprintf(`{%q:0.5,%q:2}`, wire.input, wire.output)},
+				{"decimal integer", fmt.Sprintf(`{%q:1.0,%q:2}`, wire.input, wire.output)},
+				{"exponent integer", fmt.Sprintf(`{%q:1e3,%q:2}`, wire.input, wire.output)},
+				{"negative", fmt.Sprintf(`{%q:3,%q:-1}`, wire.input, wire.output)},
+				{"oversize", fmt.Sprintf(`{%q:2147483648,%q:2}`, wire.input, wire.output)},
+				{"beyond int64", fmt.Sprintf(`{%q:9223372036854775808,%q:2}`, wire.input, wire.output)},
+				{"wrong count type", fmt.Sprintf(`{%q:"1",%q:2}`, wire.input, wire.output)},
+				{"oversize optional", fmt.Sprintf(`{%q:3,%q:2,%q:9223372036854775808}`, wire.input, wire.output, wire.optional)},
+			} {
+				t.Run(row.name, func(t *testing.T) { check(t, fmt.Sprintf(`,%q:%s`, wire.member, row.value), none) })
+			}
+			t.Run("explicit zero", func(t *testing.T) {
+				check(t, fmt.Sprintf(`,%q:{%q:0,%q:0}`, wire.member, wire.input, wire.output), Usage{Source: UsageSourceProvider})
+			})
+		})
+	}
+}
+
+func TestProviderUsageValidationStream(t *testing.T) {
+	for _, wire := range []struct {
+		name, input, output, cache string
+		frames                     func(*testing.T, string, string) []byte
+	}{
+		{"openai", "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", openAIUsageFrames},
+		{"anthropic", "input_tokens", "output_tokens", "cache_read_input_tokens", anthropicUsageFrames},
+		{"bedrock", "inputTokens", "outputTokens", "cacheReadInputTokens", bedrockUsageFrames},
+		{"vertex", "promptTokenCount", "candidatesTokenCount", "cachedContentTokenCount", vertexUsageFrames},
+	} {
+		t.Run(wire.name, func(t *testing.T) {
+			full := fmt.Sprintf(`{%q:5,%q:2}`, wire.input, wire.output)
+			input := fmt.Sprintf(`{%q:5}`, wire.input)
+			output := fmt.Sprintf(`{%q:2}`, wire.output)
+			for _, row := range []struct {
+				name, first, last string
+				wantIn, wantOut   int64
+				measured          bool
+			}{
+				{"missing", "", "", 0, 0, false},
+				{"missing output", "", input, 0, 0, false},
+				{"split", input, output, 5, 2, true},
+				{"explicit zero", "", fmt.Sprintf(`{%q:0,%q:0}`, wire.input, wire.output), 0, 0, true},
+				{"ordinary frame preserves", full, "", 5, 2, true},
+				{"null clears", full, `null`, 0, 0, false},
+				{"wrong object clears", full, `[]`, 0, 0, false},
+				{"null count clears", full, fmt.Sprintf(`{%q:null}`, wire.output), 0, 0, false},
+				{"fraction clears", full, fmt.Sprintf(`{%q:0.5}`, wire.output), 0, 0, false},
+				{"negative", "", fmt.Sprintf(`{%q:5,%q:-1}`, wire.input, wire.output), 0, 0, false},
+				{"oversize", "", fmt.Sprintf(`{%q:2147483648,%q:2}`, wire.input, wire.output), 0, 0, false},
+				{"wrong type", "", fmt.Sprintf(`{%q:5,%q:"2"}`, wire.input, wire.output), 0, 0, false},
+				{"oversize cache", "", fmt.Sprintf(`{%q:5,%q:2,%q:2147483648}`, wire.input, wire.output, wire.cache), 0, 0, false},
+			} {
+				if wire.name == "bedrock" && row.first == full {
+					continue // Converse ends at the first complete metadata event.
+				}
+				t.Run(row.name, func(t *testing.T) {
+					frames := wire.frames(t, row.first, row.last)
+					h := NewStreamHandlerWithOptions(wire.name, "test", StreamOptions{RequestBytes: 16})
+					got, out, err := h3HandleStream(t, h, frames)
+					require.NoError(t, err)
+					require.Contains(t, out.String(), `"content":"canary"`)
+					require.Contains(t, out.String(), "data: [DONE]\n\n")
+					checkStreamTokenSource(t, wire.name, got, row.measured, row.wantIn, row.wantOut)
+					if !row.measured && wire.name != "openai" {
+						require.NotContains(t, out.String(), `"prompt_tokens"`)
+					}
+				})
+			}
+		})
+	}
+}
+
+func checkStreamTokenSource(t *testing.T, name string, got Usage, measured bool, input, output int64) {
+	t.Helper()
+	if measured {
+		require.Equal(t, UsageSourceProvider, got.Source)
+		require.Equal(t, input, got.PromptTokens)
+		require.Equal(t, output, got.CompletionTokens)
+	} else if name == "openai" {
+		require.Equal(t, Usage{PromptTokens: 4, CompletionTokens: 2, TotalTokens: 6, Source: UsageSourceEstimated}, got)
+	} else {
+		require.Equal(t, Usage{Source: UsageSourceNone}, got)
+	}
+}
+
+func usageMember(key, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return fmt.Sprintf(`,%q:%s`, key, raw)
+}
+
+func openAIUsageFrames(_ *testing.T, first, last string) []byte {
+	return []byte(`data: {"choices":[{"delta":{"content":"canary"}}]` + usageMember("usage", first) + "}\n\n" +
+		`data: {"choices":[]` + usageMember("usage", last) + "}\n\ndata: [DONE]\n\n")
+}
+
+func anthropicUsageFrames(_ *testing.T, first, last string) []byte {
+	return []byte("event: message_start\ndata: " + `{"message":{"id":"x"` + usageMember("usage", first) + "}}\n\n" +
+		"event: content_block_delta\ndata: " + `{"index":0,"delta":{"type":"text_delta","text":"canary"}}` + "\n\n" +
+		"event: message_delta\ndata: " + `{"delta":{"stop_reason":"end_turn"}` + usageMember("usage", last) + "}\n\n" +
+		"event: message_stop\ndata: {}\n\n")
+}
+
+func bedrockUsageFrames(t *testing.T, first, last string) []byte {
+	t.Helper()
+	events := []h3BedrockEvent{
+		{eventType: "contentBlockDelta", payload: `{"contentBlockIndex":0,"delta":{"text":"canary"}}`},
+		{eventType: "messageStop", payload: `{"stopReason":"end_turn"}`},
+	}
+	if first != "" {
+		events = append(events, h3BedrockEvent{eventType: "metadata", payload: `{"usage":` + first + `}`})
+	}
+	return h3BedrockFrames(t, append(events, h3BedrockEvent{eventType: "metadata", payload: `{"metrics":{}` + usageMember("usage", last) + `}`}))
+}
+
+func vertexUsageFrames(_ *testing.T, first, last string) []byte {
+	return []byte(`data: {"candidates":[{"content":{"parts":[{"text":"canary"}]}}]` + usageMember("usageMetadata", first) + "}\n\n" +
+		`data: {"candidates":[{"finishReason":"STOP"}]` + usageMember("usageMetadata", last) + "}\n\n")
+}
+
+func TestOpenAIUsageValidationCompactMalformedFinal(t *testing.T) {
+	const frames = `data: {"choices":[{"delta":{"content":"canary"}}],"usage":{"prompt_tokens":8,"completion_tokens":6}}` + "\n\n" +
+		`data:{"choices":[],"usage":{"prompt_tokens":0.5,"completion_tokens":2}}` + "\n\ndata: [DONE]\n\n"
+	h := NewStreamHandlerWithOptions("openai", "test", StreamOptions{RequestBytes: 16, SuppressUsageOnlyChunk: true})
+	usage, out, err := h3HandleStream(t, h, []byte(frames))
+	require.NoError(t, err)
+	require.Equal(t, frames, out.String())
+	checkStreamTokenSource(t, "openai", usage, false, 0, 0)
+}
