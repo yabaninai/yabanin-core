@@ -301,7 +301,8 @@ scenarios, plus gate-wiring repos embedding an analyzer copy) and asserts
   per-kind counts; C16 — a function declaration renamed into a const
   function expression and a default export renamed into a re-exported
   arrow both stay moves; C17 — an unreadable changed file exits 2 naming
-  the file (requires a non-root user, since root ignores file modes);
+  the file (the analyzer child drops root privileges when needed). Run just
+  this control with `node scripts/quality/tests/complexity/ts_fixture_runner.mjs --c17`;
 - mutation guards: every guarded control has a mutant (M1a–M6,
   M-switch/M-catch/M-class/M-async, plus M-receipt bound to R1 and M-dup
   bound to C14) that disables exactly one counting, extraction, receipt or

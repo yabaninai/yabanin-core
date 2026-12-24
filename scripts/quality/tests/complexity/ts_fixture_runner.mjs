@@ -34,7 +34,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -450,18 +450,56 @@ function emit(rows, failures) {
 // C17: an unreadable changed file is a tool error, not a silent skip. The
 // fixture repo is disposable; permissions are always restored.
 let MAIN_SCENARIO = null;
+const isRoot = () => process.getuid?.() === 0;
+
+function runUnprivilegedAnalyzer(scenario) {
+  const work = dirname(scenario.repo);
+  const analyzer = join(work, "c17-analyzer");
+  const dashboard = "web/dashboard";
+  const parser = `${dashboard}/node_modules/typescript`;
+  // Stage only the analyzer and the pinned parser inputs outside the private checkout.
+  for (const file of ["analyze.mjs", "collect.mjs", "metric.mjs", "typescript.mjs"]) {
+    stageC17File(join(ANALYZER_DIR, file), join(analyzer, file), work);
+  }
+  for (const file of [`${dashboard}/package-lock.json`, `${parser}/package.json`, `${parser}/lib/typescript.js`]) {
+    stageC17File(join(PRODUCT_ROOT, file), join(work, file), work);
+  }
+  chmodSync(work, 0o711);
+  const result = spawnSync(process.execPath,
+    ["c17-analyzer/analyze.mjs", "--repo", basename(scenario.repo), "--base", scenario.base], {
+      cwd: work, uid: 65534, gid: 65534, encoding: "utf8", timeout: 30_000,
+      env: {
+        ...process.env, TS_COMPLEXITY_REPO_ROOT: work,
+        GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: scenario.repo,
+      },
+  });
+  if (result.error) throw result.error;
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function stageC17File(source, destination, work) {
+  mkdirSync(dirname(destination), { recursive: true });
+  cpSync(source, destination);
+  chmodSync(destination, 0o644);
+  for (let dir = dirname(destination); dir !== work; dir = dirname(dir)) {
+    chmodSync(dir, 0o755);
+  }
+}
+
 function eaccessSurfaces() {
   const target = join(MAIN_SCENARIO.repo, "web/dashboard/src/pages/MegaList.tsx");
   chmodSync(target, 0o000);
   let run;
   try {
-    run = runAnalyzer(ANALYZER_DIR, MAIN_SCENARIO);
+    run = isRoot() ? runUnprivilegedAnalyzer(MAIN_SCENARIO) : runAnalyzer(ANALYZER_DIR, MAIN_SCENARIO);
   } finally {
     chmodSync(target, 0o644);
   }
   return Boolean(run.code === 2
     && run.stderr.includes("cannot read web/dashboard/src/pages/MegaList.tsx")
-    && run.stderr.includes("EACCES"));
+    && run.stderr.includes("EACCES")
+    && (!isRoot() || (run.stdout === "" && run.stderr.trim() ===
+      `ts-complexity-diff error: cannot read web/dashboard/src/pages/MegaList.tsx: EACCES: permission denied, open '${target}'`)));
 }
 
 function writeReceipt(receiptDir, name, scenario, overrides = {}) {
@@ -647,7 +685,7 @@ function runRoutingScenario(rows) {
 }
 
 function main() {
-  const work = mkdtempSync(join(tmpdir(), "ts-complexity-fixtures-"));
+  const work = mkdtempSync(join(isRoot() ? "/tmp" : tmpdir(), "ts-complexity-fixtures-"));
   let failures = 0;
   const rows = [];
   let fatal = null;
@@ -756,4 +794,16 @@ for (const control of [...CONTROLS, ...receiptControls(null), ...renameControls(
   ALL_CONTROLS.set(control.id, control);
 }
 
-main();
+if (process.argv[2] === "--c17") {
+  const work = mkdtempSync(join(isRoot() ? "/tmp" : tmpdir(), "ts-complexity-c17-"));
+  try {
+    MAIN_SCENARIO = buildFixtureRepo(join(work, "main-repo"), "");
+    const ok = eaccessSurfaces();
+    emit([["C17", "unreadable changed file exits 2 naming the file", ok ? "PASS" : "FAIL"]], Number(!ok));
+    process.exitCode = Number(!ok);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+} else {
+  main();
+}
