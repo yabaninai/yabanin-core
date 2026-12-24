@@ -57,6 +57,9 @@ func expectOperationTextIntact(t *testing.T, key string, opNode *yaml.Node) {
 				// TestDimensionalCSVOpenAPIContract checks these JSON bodies against the wire schema.
 				allowed["content"] = status == "200" || status == "400" || status == "409"
 			}
+			if key == "GET /api/admin/dimensions/report-presets" && status == "200" {
+				allowed["content"] = true
+			}
 			expectSpecObject(t, key+" "+status, responses.Content[i+1], allowed)
 		}
 	}

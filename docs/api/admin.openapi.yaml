@@ -4476,6 +4476,61 @@ paths:
         "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); or page is above 1000000" }
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
+  /api/admin/dimensions/report-presets:
+    parameters:
+      - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
+    get:
+      summary: Reauthorize and run the caller's saved dimensional report
+      operationId: runDimensionalReport
+      x-permission: session
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }, description: Page of up to 50 observations }
+      responses:
+        "200":
+          description: Current observations for the fixed saved scope; never cached
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [definition_version, org_id, tenant_id, request_id, from, to, total, components]
+                properties:
+                  definition_version: { type: integer, enum: [1] }
+                  org_id: { type: string, format: uuid }
+                  tenant_id: { type: string, description: Always the canonical organization ID }
+                  request_id: { type: string }
+                  from: { type: string, format: date-time, description: Inclusive event time in UTC }
+                  to: { type: string, format: date-time, description: Exclusive event time in UTC }
+                  total: { type: integer, format: int64, description: Number of matching observations across pages; not a quantity total }
+                  components: { type: array, items: { $ref: '#/components/schemas/DimensionalComponent' } }
+        "400": { description: Invalid scope or pagination; filter overrides and duplicate parameters are not accepted }
+        "401": { description: Admin session is missing or invalid }
+        "404": { description: No report in the caller's slot or no current analytics.read grant on the organization }
+        "409": { description: Invalid persisted definition; save a valid replacement before running it }
+        "500": { description: Unexpected storage failure }
+    put:
+      summary: Save or replace the caller's private dimensional report definition
+      operationId: saveDimensionalReport
+      x-permission: session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, from, to]
+              properties:
+                request_id: { type: string, minLength: 1, maxLength: 128, description: One request identifier of at most 128 UTF-8 bytes }
+                from: { type: string, format: date-time, description: "Inclusive RFC3339 event time with uppercase T, at most nine fractional digits, and Z or ±HH:MM (hours 00–23, minutes 00–59). The UTC year must be 0000–9999 and the zero instant 0001-01-01T00:00:00Z is not allowed." }
+                to: { type: string, format: date-time, description: "Exclusive event time with the same timestamp profile as from; after from and at most 31 days later." }
+      responses:
+        "204": { description: Scope saved without changing observations }
+        "400": { description: "Invalid organization, query parameters, or report definition" }
+        "401": { description: Admin session is missing or invalid }
+        "403": { description: CSRF token missing or wrong for the session }
+        "404": { description: No current analytics.read grant on the organization }
+        "413": { description: Report body exceeds 2048 bytes }
+        "500": { description: "Storage failure; if delivery failed after commit, reopen to determine the stored scope" }
   /api/rates/catalog:
     get:
       summary: Committed reference rates catalog citation (version, generated time, digest) with the inline catalog

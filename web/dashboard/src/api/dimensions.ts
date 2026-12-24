@@ -1,4 +1,4 @@
-import { fetchJSON } from './http.ts'
+import { fetchJSON, postJSON } from './http.ts'
 import type { RequestOptions } from './transport.ts'
 
 export interface DimensionalComponent {
@@ -10,6 +10,8 @@ export interface DimensionalComponent {
   unit: string
   quantity?: string | null
   precision: string
+  method?: string
+  factor_version?: string
 }
 
 export interface DimensionalPage {
@@ -67,4 +69,33 @@ export async function fetchDimensionalComponents(org: string, request: string, p
   if (request) params.set('request_id', request)
   const result = await fetchJSON<DimensionalPage>(`/admin/dimensions/components?${params}`, opts)
   return decodePage(result, org, request)
+}
+
+export interface DimensionalReportDefinition {
+  request_id: string
+  from: string
+  to: string
+}
+
+export type DimensionalReportPage = DimensionalPage & DimensionalReportDefinition & { definition_version: 1 }
+
+export async function saveDimensionalReport(org: string, definition: DimensionalReportDefinition): Promise<void> {
+  const params = new URLSearchParams({ org_id: org })
+  await postJSON(`/admin/dimensions/report-presets?${params}`, definition, 'PUT')
+}
+
+export async function fetchDimensionalReport(org: string, page: number, opts?: RequestOptions): Promise<DimensionalReportPage> {
+  const params = new URLSearchParams({ org_id: org, page: String(page) })
+  const result = await fetchJSON<DimensionalReportPage>(`/admin/dimensions/report-presets?${params}`, { ...opts, cache: 'no-store' })
+  if (result?.definition_version !== 1 || !result.request_id || typeof result.request_id !== 'string' ||
+      typeof result.from !== 'string' || typeof result.to !== 'string' ||
+      !Array.isArray(result.components) || !result.components.every(validReportProvenance)) {
+    throw new Error('Invalid saved dimensional report response')
+  }
+  decodePage(result, org, result.request_id)
+  return result
+}
+
+function validReportProvenance(row: DimensionalComponent): boolean {
+  return !!row && typeof row.method === 'string' && (row.factor_version === undefined || typeof row.factor_version === 'string')
 }
