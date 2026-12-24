@@ -11,4 +11,5 @@ func (h *AdminHandlers) mountDimensions(protected chi.Router) {
 	protected.Post("/api/admin/dimensions/observations", h.DimensionalObservationsIngest())
 	protected.Post("/api/admin/dimensions/import/csv", h.DimensionalCSVImport())
 	protected.Get("/api/admin/dimensions/components", h.DimensionalComponentsQuery())
+	protected.Get("/api/admin/dimensions/report", h.dimensionalReport)
 }

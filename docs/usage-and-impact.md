@@ -398,10 +398,72 @@ be microsecond-aligned; the store refuses a finer instant rather than let
 the storage carrier truncate it. A downgrade from 0043 drops both ledgers
 with their rows.
 
-Limitation: persistence semantics only. Only the admin API's observation
-ingest and the store operations write these components — there is no gateway
-ingestion, no correction lineage application in reads (stored correction
-references are data, not applied analytics), no Units & spend surface
-change, and no analytics or budget use. The cards and tables above therefore
-do not include these components, and monetary request-log reads and writes
-are unchanged.
+Only the admin API's observation ingest and the store operations write these
+components; there is no gateway ingestion or dimensional budget enforcement
+here. The **Units & spend** cards do not include these components and monetary
+request-log reads and writes are unchanged.
+
+## Dimensional totals and allocation
+
+Open **Budgets → Dimensional report**, or call the same read with an admin
+session: `GET /api/admin/dimensions/report`. The caller must be root or have
+`analytics.read` in `org_id`; unauthorized organizations return 404. Select
+one tenant (defaults to the organization UUID), one `meter`, one `unit`,
+`from` and `to` (RFC3339, at most 31 days), and a `slice`. Bounds are compared
+on event time at nanosecond precision as `[from, to)` and echoed in UTC.
+Query parameters are single-valued; a repeated or comma-separated unit is
+refused. Other units of a historical meter are not converted or summed.
+
+| Slice | Cell key |
+| --- | --- |
+| `request` | Stored request ID. |
+| `model` | Recorded model used on one unambiguous non-shadow request log in the same organization. |
+| `provider` | Recorded provider when the request has complete sealed attempt evidence, at least one executed attempt, and all possibly executed attempts are known to have executed at the same provider. |
+| `day` | UTC calendar day (`YYYY-MM-DD`), including empty days and partial days at either edge. |
+| `meter` | The selected meter, including when empty. |
+
+The request history has no tenant label: model and provider attribution are
+available only for the default tenant, where the gateway request identifier is
+meaningful. Missing or ambiguous attribution uses a null key. It does not
+change the coverage of a known quantity. No provider is inferred from a URL
+or the current registry. `group_key` optionally selects a single request,
+model or provider cell, even when no row matches. With no key or data, these
+slices return one unknown cell with a null key; they do not invent a population
+of missing requests. Keys sort ascending (null first). `page` and `page_size`
+default to 1 and 50 (maxima 1,000,000 and 100); `total_groups` is independent
+of the page. Separate page requests may see newly recorded data.
+
+Each cell returns `key`, `unit`, `quantity` (canonical decimal string or
+null), and `coverage`:
+
+- `exact`: at least one scalar and every selected observation has an exact
+  scalar. Exact concerns the recorded quantities, not physical verification.
+- `estimated`: at least one scalar and at least one estimate or missing
+  scalar. The amount is the known subtotal, not a complete measurement.
+- `unknown`: no scalar (including no rows or bounds-only evidence). The
+  quantity is null; only a recorded scalar can yield a known zero.
+
+Totals sum only rows with `boundary: measurement`. A bound correction
+replaces its predecessor across all windows; unresolved or competing
+corrections, or a lineage deeper than 64 corrections, cause a refusal for
+selected rows. This is a current corrected
+read, not a published snapshot or a historical restatement API. At most
+10,000 candidate observations may enter one report; narrow the window if
+it exceeds that bound. The report does not infer missing observations,
+produce physical confidence intervals, or net across meters.
+
+Optionally set `pool` to one shared-resource `source_ref` declared consistently
+on the pool measurement and its allocation rows in the same tenant, meter,
+unit and window. The stored `allocation` boundary identifies shares; the
+report does not compute weights or assign new shares. A pool admits one
+measurement and at most 100 request share groups; duplicate measurements,
+mixed units, arithmetic overflow or known shares over the pool total are
+refused with 422. A pool missing its measurement or any share scalar has
+unknown `unallocated`. Otherwise `allocation.total` equals the sum of
+`allocation.shares` plus `allocation.unallocated` exactly, with no rounding.
+For example, 10.25 Wh with shares of 3.10 Wh and 4.15 Wh leaves 3.00 Wh
+(canonical wire quantities `"10.25"`, `"3.1"`, `"4.15"`, `"3"`). Shares
+and remainder are separate from measured totals, not additional energy.
+Allocation covers the whole requested window regardless of group key or
+page. An absent pool returns unknown total and remainder with no shares;
+other organizations' observations are never consulted for the result.

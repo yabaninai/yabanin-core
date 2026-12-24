@@ -27,6 +27,7 @@ import { BudgetSettingsSection } from './budgets/BudgetSettingsSection'
 import { OrgCapsSection } from './budgets/OrgCapsSection'
 import { CapsStatusSection } from './budgets/CapsStatusSection'
 import { UnitsSpendSection } from './budgets/UnitsSpendSection'
+import { DimensionalReportSection } from './budgets/DimensionalReportSection'
 import {
   analyticsDailyByDim, analyticsDisplayNames, dayKey, forecastAlert, forecastDaily,
   forecastMonthly, type BudgetForecast, type DimDailySeries,
@@ -990,6 +991,9 @@ export function BudgetsPage() {
               verdict). ===== */}
       {org && !perms.loading && (isRoot || canAnalytics) && (
         <UnitsSpendSection org={org} />
+      )}
+      {org && !perms.loading && (isRoot || canAnalytics) && (
+        <DimensionalReportSection key={org} org={org} />
       )}
 
       {editTeamAction.ui}
