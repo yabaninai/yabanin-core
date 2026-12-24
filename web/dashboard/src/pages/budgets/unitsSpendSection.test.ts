@@ -292,7 +292,7 @@ test('wire-validated pricing status renders exclusive notices and independent su
     per_successful_task: { amount: null, fidelity: 'unknown', denominator_definition: 'successful_tasks',
       denominator_count: null, scale: 1, denominator_covered_request_rows: 0 },
   } })
-  assert.match(efficiencyHTML, /9 of 9 non-shadow request rows\. Of all rows, 1 failed \(HTTP 400\+\) and 2 had recorded retries/)
+  assert.match(efficiencyHTML, /9 of 9 non-shadow request rows\. Of all rows, 1 had a recorded failure and 2 had recorded retries\. The retry count is a lower bound when retry attribution is missing\./)
   assert.match(efficiencyHTML, /0\.25 USD per request-log row \(Exact\)\. Denominator count: 9; coverage: 9 of 9 request rows/)
   assert.match(efficiencyHTML, /unknown USD per 1,000 input plus output tokens \(Unknown\)\. Denominator count: 0/)
   assert.match(efficiencyHTML, /unknown USD per successful task \(Unknown\)\. Denominator count: unknown/)
