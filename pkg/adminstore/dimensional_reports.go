@@ -15,14 +15,14 @@ const DimensionalReportVersion = 1
 // ErrInvalidDimensionalReport indicates an invalid client-supplied definition.
 var ErrInvalidDimensionalReport = errors.New("invalid dimensional report")
 
-// DimensionalReport is one private, fixed-window report definition per org and caller.
-type DimensionalReport struct {
+// DimensionalReportPreset is one private, fixed-window report definition per org and caller.
+type DimensionalReportPreset struct {
 	RequestID string `json:"request_id"`
 	From      string `json:"from"`
 	To        string `json:"to"`
 }
 
-func (r DimensionalReport) componentQuery(org string, page int) (DimensionalComponentQuery, error) {
+func (r DimensionalReportPreset) componentQuery(org string, page int) (DimensionalComponentQuery, error) {
 	if dimensions.ValidateIdentifier("request_id", r.RequestID) != nil {
 		return DimensionalComponentQuery{}, fmt.Errorf("invalid report request_id")
 	}
@@ -54,16 +54,16 @@ func reportBound(name, value string) (time.Time, error) {
 }
 
 // CanonicalDimensionalReport validates a definition and preserves its exact instants in UTC.
-func CanonicalDimensionalReport(report DimensionalReport) (DimensionalReport, error) {
+func CanonicalDimensionalReport(report DimensionalReportPreset) (DimensionalReportPreset, error) {
 	query, err := report.componentQuery("", 1)
 	if err != nil {
-		return DimensionalReport{}, err
+		return DimensionalReportPreset{}, err
 	}
-	return DimensionalReport{RequestID: query.RequestID, From: query.From.Format(time.RFC3339Nano), To: query.To.Format(time.RFC3339Nano)}, nil
+	return DimensionalReportPreset{RequestID: query.RequestID, From: query.From.Format(time.RFC3339Nano), To: query.To.Format(time.RFC3339Nano)}, nil
 }
 
 // SaveDimensionalReport replaces the caller's definition without changing any observations.
-func (s *Store) SaveDimensionalReport(ctx context.Context, org, owner string, root bool, report DimensionalReport) error {
+func (s *Store) SaveDimensionalReport(ctx context.Context, org, owner string, root bool, report DimensionalReportPreset) error {
 	report, err := CanonicalDimensionalReport(report)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidDimensionalReport, err)
@@ -123,7 +123,7 @@ func authorizeDimensionalReport(ctx context.Context, tx auditTx, org, owner stri
 }
 
 func loadDimensionalReportQuery(ctx context.Context, tx auditTx, org, owner string, page int) (DimensionalComponentQuery, error) {
-	var report DimensionalReport
+	var report DimensionalReportPreset
 	var version int
 	err := tx.QueryRow(ctx, `SELECT definition_version, request_id, window_from, window_to FROM dimensional_reports
 			WHERE org_id = $1::uuid AND owner_id = $2::uuid`, org, owner).

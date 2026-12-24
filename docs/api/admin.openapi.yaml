@@ -4476,7 +4476,7 @@ paths:
         "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); or page is above 1000000" }
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
-  /api/admin/dimensions/report:
+  /api/admin/dimensions/report-presets:
     parameters:
       - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
     get:

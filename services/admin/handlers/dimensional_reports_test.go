@@ -25,7 +25,7 @@ func TestSavedDimensionalReportRejectsQueryOverrides(t *testing.T) {
 		t.Run(tc.method+tc.query, func(t *testing.T) {
 			values, err := url.ParseQuery("org_id=" + org + tc.query)
 			require.NoError(t, err)
-			_, _, err = parseDimensionalReportTarget(values, tc.method)
+			_, _, err = parseDimensionalReportPresetTarget(values, tc.method)
 			require.Error(t, err)
 		})
 	}
@@ -40,7 +40,7 @@ func TestSavedDimensionalReportStrictWriteBody(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/", strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
-			new(AdminHandlers).saveDimensionalReport(w, r, nil, "")
+			new(AdminHandlers).saveDimensionalReportPreset(w, r, nil, "")
 			require.Equal(t, http.StatusBadRequest, w.Code)
 		})
 	}

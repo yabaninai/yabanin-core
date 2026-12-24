@@ -55,7 +55,7 @@ await renderI18n.use(initReactI18next).init({
       emptyPage: 'This page has no observations, but {{total}} exist in this scope.',
       page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
       previous: 'Previous page', next: 'Next page',
-      reportProvenance: 'Method and factor version',
+      presetProvenance: 'Method and factor version',
     },
     states: { noData: 'No data' },
   } } },
@@ -121,7 +121,7 @@ test('saved report PUT sends the exact request and time filters with CSRF', asyn
   globalThis.fetch = async (input, init) => {
     if (input === '/auth/csrf') return Response.json({ csrf_token: 'fixture-csrf' })
     writes++
-    assert.equal(String(input), `/api/admin/dimensions/report?org_id=${dimensionalOrg}`)
+    assert.equal(String(input), `/api/admin/dimensions/report-presets?org_id=${dimensionalOrg}`)
     assert.equal(init?.method, 'PUT')
     assert.equal(new Headers(init?.headers).get('X-CSRF-Token'), 'fixture-csrf')
     assert.deepEqual(JSON.parse(String(init?.body)), definition)
@@ -134,7 +134,7 @@ test('saved report PUT sends the exact request and time filters with CSRF', asyn
 
 test('saved report reopens by organization and page without overriding its persisted scope', async () => {
   globalThis.fetch = async (input, init) => {
-    assert.equal(String(input), `/api/admin/dimensions/report?org_id=${dimensionalOrg}&page=1`)
+    assert.equal(String(input), `/api/admin/dimensions/report-presets?org_id=${dimensionalOrg}&page=1`)
     assert.equal(init?.cache, 'no-store')
     return Response.json(savedReport)
   }

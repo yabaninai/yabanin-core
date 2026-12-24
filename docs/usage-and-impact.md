@@ -217,9 +217,9 @@ records and keeps their meter, unit, precision, method and factor version; it
 does not compute totals, convert units or export CSV.
 
 Machine clients use the same admin session API: `PUT
-/api/admin/dimensions/report?org_id=<uuid>` with CSRF and a JSON body containing
+/api/admin/dimensions/report-presets?org_id=<uuid>` with CSRF and a JSON body containing
 `request_id`, `from`, and `to` (RFC3339 with at most nine fractional digits), then
-`GET /api/admin/dimensions/report?org_id=<uuid>&page=1`. Each GET checks the
+`GET /api/admin/dimensions/report-presets?org_id=<uuid>&page=1`. Each GET checks the
 current `analytics.read` grant (or platform-root status) for the addressed
 organization and only reads the authenticated caller's slot there. The grant,
 definition and results are read from one database snapshot. A revocation

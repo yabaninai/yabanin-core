@@ -17,7 +17,7 @@ import { useOrgPresentation } from '../i18n/useOrgPresentation'
 import type { MetricState } from '../components/astra/MetricStrip'
 import { useCostReport, type CostReport } from './hooks/useCostReport'
 import { DimensionalComponents } from './DimensionalComponents'
-import { DimensionalReport } from './DimensionalReport'
+import { SavedDimensionalReport } from './SavedDimensionalReport'
 import { costScopeChange } from './costScopeChange'
 
 // Pricing-coverage handling on the Cost screen: the shared derivation
@@ -57,7 +57,7 @@ export default function CostDashboard() {
     onChange={costScopeChange(revision, orgId, globalScope.setOrg, setProvider)}
     title={t('cost.title')} purpose={t('cost.purpose')} />
     {orgId && <DimensionalComponents key={orgId} orgId={orgId} />}
-    {orgId && <DimensionalReport key={`report:${revision}:${orgId}`} orgId={orgId} />}
+    {orgId && <SavedDimensionalReport key={`report-preset:${revision}:${orgId}`} orgId={orgId} />}
   </>
 }
 

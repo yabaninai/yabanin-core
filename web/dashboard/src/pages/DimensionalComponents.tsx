@@ -53,7 +53,7 @@ export function DimensionalComponentsResult({ data, page, onPageChange, showProv
       <p>{t('dimensional.page', { page })}</p>
       <div className="overflow-x-auto"><table className="w-full text-sm">
         <caption className="sr-only">{t('dimensional.title')}</caption>
-        <thead><tr><th scope="col">{t('dimensional.request')}</th><th scope="col">{t('dimensional.meter')}</th><th scope="col">{t('dimensional.value')}</th><th scope="col">{t('dimensional.unit')}</th><th scope="col">{t('dimensional.precision')}</th>{showProvenance && <th scope="col">{t('dimensional.reportProvenance')}</th>}</tr></thead>
+        <thead><tr><th scope="col">{t('dimensional.request')}</th><th scope="col">{t('dimensional.meter')}</th><th scope="col">{t('dimensional.value')}</th><th scope="col">{t('dimensional.unit')}</th><th scope="col">{t('dimensional.precision')}</th>{showProvenance && <th scope="col">{t('dimensional.presetProvenance')}</th>}</tr></thead>
         <tbody>{data.components.map(row => <tr key={JSON.stringify([row.event_id, row.component_id])}>
           <td>{row.request_id}</td><td>{row.meter}</td><td>{row.quantity ?? t('common.unknown')}</td><td>{row.unit}</td><td>{row.precision}</td>
           {showProvenance && <td>{row.method} · {row.factor_version ?? t('common.notRecorded')}</td>}

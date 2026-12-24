@@ -81,12 +81,12 @@ export type DimensionalReportPage = DimensionalPage & DimensionalReportDefinitio
 
 export async function saveDimensionalReport(org: string, definition: DimensionalReportDefinition): Promise<void> {
   const params = new URLSearchParams({ org_id: org })
-  await postJSON(`/admin/dimensions/report?${params}`, definition, 'PUT')
+  await postJSON(`/admin/dimensions/report-presets?${params}`, definition, 'PUT')
 }
 
 export async function fetchDimensionalReport(org: string, page: number, opts?: RequestOptions): Promise<DimensionalReportPage> {
   const params = new URLSearchParams({ org_id: org, page: String(page) })
-  const result = await fetchJSON<DimensionalReportPage>(`/admin/dimensions/report?${params}`, { ...opts, cache: 'no-store' })
+  const result = await fetchJSON<DimensionalReportPage>(`/admin/dimensions/report-presets?${params}`, { ...opts, cache: 'no-store' })
   if (result?.definition_version !== 1 || !result.request_id || typeof result.request_id !== 'string' ||
       typeof result.from !== 'string' || typeof result.to !== 'string' ||
       !Array.isArray(result.components) || !result.components.every(validReportProvenance)) {

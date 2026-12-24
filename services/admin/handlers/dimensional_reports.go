@@ -14,14 +14,14 @@ import (
 	"github.com/reireirei/yabanin/pkg/dimensions"
 )
 
-type dimensionalReportStore interface {
-	SaveDimensionalReport(context.Context, string, string, bool, adminstore.DimensionalReport) error
+type dimensionalReportPresetStore interface {
+	SaveDimensionalReport(context.Context, string, string, bool, adminstore.DimensionalReportPreset) error
 	RunDimensionalReport(context.Context, string, string, bool, int) ([]dimensions.Component, int64, adminstore.DimensionalComponentQuery, error)
 }
 
-var dimensionalReportSchema = jsonSchemaOf(adminstore.DimensionalReport{})
+var dimensionalReportPresetSchema = jsonSchemaOf(adminstore.DimensionalReportPreset{})
 
-func parseDimensionalReportTarget(values url.Values, method string) (string, int, error) {
+func parseDimensionalReportPresetTarget(values url.Values, method string) (string, int, error) {
 	allowed := map[string]bool{"org_id": true, "page": method == http.MethodGet}
 	for name, entries := range values {
 		if len(entries) != 1 || !allowed[name] {
@@ -42,45 +42,45 @@ func parseDimensionalReportTarget(values url.Values, method string) (string, int
 	return org, page, nil
 }
 
-func (h *AdminHandlers) dimensionalReport(w http.ResponseWriter, r *http.Request) {
+func (h *AdminHandlers) dimensionalReportPreset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "malformed report query"})
 		return
 	}
-	org, page, err := parseDimensionalReportTarget(values, r.Method)
+	org, page, err := parseDimensionalReportPresetTarget(values, r.Method)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
 		return
 	}
-	store, ok := h.store.(dimensionalReportStore)
+	store, ok := h.store.(dimensionalReportPresetStore)
 	if !ok {
 		h.respondError(w, r, fmt.Errorf("dimensional report store unavailable"), http.StatusNotImplemented)
 		return
 	}
 	if r.Method == http.MethodPut {
-		h.saveDimensionalReport(w, r, store, org)
+		h.saveDimensionalReportPreset(w, r, store, org)
 		return
 	}
-	h.runDimensionalReport(w, r, store, org, page)
+	h.runDimensionalReportPreset(w, r, store, org, page)
 }
 
-func (h *AdminHandlers) saveDimensionalReport(w http.ResponseWriter, r *http.Request, store dimensionalReportStore, org string) {
+func (h *AdminHandlers) saveDimensionalReportPreset(w http.ResponseWriter, r *http.Request, store dimensionalReportPresetStore, org string) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2048)
-	var body adminstore.DimensionalReport
-	if !decodeDimensionalBody(w, r, &body, dimensionalReportSchema) {
+	var body adminstore.DimensionalReportPreset
+	if !decodeDimensionalBody(w, r, &body, dimensionalReportPresetSchema) {
 		return
 	}
 	if err := store.SaveDimensionalReport(r.Context(), org, adminIDFromContext(r), isRoot(r), body); err != nil {
-		h.writeDimensionalReportError(w, r, err)
+		h.writeDimensionalReportPresetError(w, r, err)
 		return
 	}
 	h.auditLogAction(r, "dimensional_report.save", "organization:"+org, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type dimensionalReportPage struct {
+type dimensionalReportPresetPage struct {
 	DefinitionVersion int                    `json:"definition_version"`
 	OrgID             string                 `json:"org_id"`
 	TenantID          string                 `json:"tenant_id"`
@@ -91,13 +91,13 @@ type dimensionalReportPage struct {
 	Components        []dimensions.Component `json:"components"`
 }
 
-func (h *AdminHandlers) runDimensionalReport(w http.ResponseWriter, r *http.Request, store dimensionalReportStore, org string, page int) {
+func (h *AdminHandlers) runDimensionalReportPreset(w http.ResponseWriter, r *http.Request, store dimensionalReportPresetStore, org string, page int) {
 	rows, total, query, err := store.RunDimensionalReport(r.Context(), org, adminIDFromContext(r), isRoot(r), page)
 	if err != nil {
-		h.writeDimensionalReportError(w, r, err)
+		h.writeDimensionalReportPresetError(w, r, err)
 		return
 	}
-	response := dimensionalReportPage{
+	response := dimensionalReportPresetPage{
 		DefinitionVersion: adminstore.DimensionalReportVersion,
 		OrgID:             org, TenantID: query.TenantID, RequestID: query.RequestID,
 		From: query.From, To: query.To, Total: total, Components: rows,
@@ -110,7 +110,7 @@ func (h *AdminHandlers) runDimensionalReport(w http.ResponseWriter, r *http.Requ
 	writeJSONPayload(w, http.StatusOK, payload)
 }
 
-func (h *AdminHandlers) writeDimensionalReportError(w http.ResponseWriter, r *http.Request, err error) {
+func (h *AdminHandlers) writeDimensionalReportPresetError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case adminstore.IsNotFound(err):
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})

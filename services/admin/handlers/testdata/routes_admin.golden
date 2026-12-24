@@ -11,8 +11,8 @@ PUT /api/admin-users/{id} session+csrf+root+orgscope
 GET /api/admin/dimensions/components session+csrf
 POST /api/admin/dimensions/import/csv session+csrf
 POST /api/admin/dimensions/observations session+csrf
-GET /api/admin/dimensions/report session+csrf
-PUT /api/admin/dimensions/report session+csrf
+GET /api/admin/dimensions/report-presets session+csrf
+PUT /api/admin/dimensions/report-presets session+csrf
 GET /api/admin/meters session+csrf
 POST /api/admin/meters session+csrf
 GET /api/agent-keys session+csrf+org

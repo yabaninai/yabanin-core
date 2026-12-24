@@ -6,7 +6,7 @@ import { StateNotice } from '../components/astra/StateNotice'
 import { useScopedQuery, type ScopedQueryApi } from '../hooks/useScopedQuery'
 import { DimensionalComponentsResult } from './DimensionalComponents'
 
-export function DimensionalReport({ orgId }: { orgId: string }) {
+export function SavedDimensionalReport({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const [request, setRequest] = useState('')
   const [from, setFrom] = useState('')
@@ -20,7 +20,7 @@ export function DimensionalReport({ orgId }: { orgId: string }) {
     try {
       return await fetchDimensionalReport(orgId, page, { signal })
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404) throw new Error(t('dimensional.reportUnavailable'))
+      if (error instanceof ApiError && error.status === 404) throw new Error(t('dimensional.presetUnavailable'))
       throw error
     }
   }, [orgId, page, t])
@@ -40,21 +40,21 @@ export function DimensionalReport({ orgId }: { orgId: string }) {
       await saveDimensionalReport(orgId, { request_id: request, from, to })
       reopen()
     } catch (error) {
-      setSaveError(error instanceof ApiError && error.status === 400 ? error.message : t('dimensional.reportSaveFailed'))
+      setSaveError(error instanceof ApiError && error.status === 400 ? error.message : t('dimensional.presetSaveFailed'))
     } finally {
       setSaving(false)
     }
   }
 
-  return <section className="card space-y-4" aria-labelledby="dimensional-report-heading">
-    <h2 id="dimensional-report-heading" className="text-lg font-semibold">{t('dimensional.reportTitle')}</h2>
-    <p>{t('dimensional.reportHelp')}</p>
+  return <section className="card space-y-4" aria-labelledby="saved-dimensional-report-heading">
+    <h2 id="saved-dimensional-report-heading" className="text-lg font-semibold">{t('dimensional.presetTitle')}</h2>
+    <p>{t('dimensional.presetHelp')}</p>
     <form onSubmit={save} className="flex flex-wrap items-end gap-3">
       <label>{t('dimensional.request')}<input className="control block" required maxLength={128} value={request} onChange={e => setRequest(e.target.value)} /></label>
-      <label>{t('dimensional.reportFrom')}<input className="control block" required placeholder="2026-12-01T00:00:00Z" value={from} onChange={e => setFrom(e.target.value)} /></label>
-      <label>{t('dimensional.reportTo')}<input className="control block" required placeholder="2026-12-02T00:00:00Z" value={to} onChange={e => setTo(e.target.value)} /></label>
-      <button type="submit" className="btn-secondary" disabled={saving}>{t('dimensional.reportSave')}</button>
-      <button type="button" className="btn-secondary" disabled={saving} onClick={reopen}>{t('dimensional.reportOpen')}</button>
+      <label>{t('dimensional.presetFrom')}<input className="control block" required placeholder="2026-12-01T00:00:00Z" value={from} onChange={e => setFrom(e.target.value)} /></label>
+      <label>{t('dimensional.presetTo')}<input className="control block" required placeholder="2026-12-02T00:00:00Z" value={to} onChange={e => setTo(e.target.value)} /></label>
+      <button type="submit" className="btn-secondary" disabled={saving}>{t('dimensional.presetSave')}</button>
+      <button type="button" className="btn-secondary" disabled={saving} onClick={reopen}>{t('dimensional.presetOpen')}</button>
     </form>
     <ReportResult query={q} scopeKey={key} saving={saving} saveError={saveError} page={page} onPageChange={setPage} />
   </section>
@@ -75,7 +75,7 @@ function ReportResult({ query, scopeKey, saving, saveError, page, onPageChange }
   const data = query.data
   if (!data || query.appliedKey !== scopeKey) return null
   return <>
-    <p>{t('dimensional.reportWindow', { version: data.definition_version, from: data.from, to: data.to, total: data.total })}</p>
+    <p>{t('dimensional.presetWindow', { version: data.definition_version, from: data.from, to: data.to, total: data.total })}</p>
     <DimensionalComponentsResult data={data} page={page} onPageChange={onPageChange} showProvenance />
   </>
 }

@@ -51,11 +51,11 @@ func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T)
 }
 
 func TestSavedDimensionalReportCanonicalScope(t *testing.T) {
-	report, err := CanonicalDimensionalReport(DimensionalReport{
+	report, err := CanonicalDimensionalReport(DimensionalReportPreset{
 		RequestID: "same-request", From: "2026-12-01T01:00:00.000000001+01:00", To: "2026-12-02T00:00:00Z",
 	})
 	require.NoError(t, err)
-	require.Equal(t, DimensionalReport{
+	require.Equal(t, DimensionalReportPreset{
 		RequestID: "same-request", From: "2026-12-01T00:00:00.000000001Z", To: "2026-12-02T00:00:00Z",
 	}, report)
 }
@@ -64,12 +64,12 @@ func TestSavedDimensionalReportUnboundedScopesRefused(t *testing.T) {
 	const start = "2026-12-01T00:00:00Z"
 	for _, tc := range []struct {
 		name string
-		body DimensionalReport
+		body DimensionalReportPreset
 	}{
-		{"missing request", DimensionalReport{From: start, To: "2026-12-02T00:00:00Z"}},
-		{"missing end", DimensionalReport{RequestID: "same-request", From: start}},
-		{"empty window", DimensionalReport{RequestID: "same-request", From: start, To: start}},
-		{"too long", DimensionalReport{RequestID: "same-request", From: start, To: "2027-01-01T00:00:00.000000001Z"}},
+		{"missing request", DimensionalReportPreset{From: start, To: "2026-12-02T00:00:00Z"}},
+		{"missing end", DimensionalReportPreset{RequestID: "same-request", From: start}},
+		{"empty window", DimensionalReportPreset{RequestID: "same-request", From: start, To: start}},
+		{"too long", DimensionalReportPreset{RequestID: "same-request", From: start, To: "2027-01-01T00:00:00.000000001Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CanonicalDimensionalReport(tc.body)

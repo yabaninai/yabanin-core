@@ -68,7 +68,7 @@ func savedReportOrg(t *testing.T, store *adminstore.Store, suffix string) (strin
 
 func reportHTTPClient(ctx context.Context, router http.Handler, cookie *http.Cookie) func(string, string, string, string) *httptest.ResponseRecorder {
 	return func(method, org, extra, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(ctx, method, "/api/admin/dimensions/report?org_id="+org+extra, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(ctx, method, "/api/admin/dimensions/report-presets?org_id="+org+extra, strings.NewReader(body))
 		req.Host = "dbint.test"
 		req.AddCookie(cookie)
 		if method == http.MethodPut {
