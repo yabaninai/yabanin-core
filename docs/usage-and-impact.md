@@ -176,12 +176,15 @@ simulations, separate from recorded usage and invoice charges.
 ## Multidimensional cost components (persistence + replay lineage)
 
 In **Cost → Dimensional observations**, enter both a meter and a unit to read
-one compatible pair, or leave both blank to read all pairs. The admin session
-API, `GET /api/admin/dimensions/components?org_id=…&meter=usage.cost&unit=USD`,
+one exact stored meter/unit pair, or leave both blank to read all pairs. The
+admin session API, `GET /api/admin/dimensions/components?org_id=…&meter=usage.cost&unit=USD`,
 applies the same case-sensitive pair to the page and its count. It echoes the
-pair even when no observations match. An unknown quantity stays in the result
-without a value. No conversion, summation or correction reconciliation occurs
-in this read, including when different methods share a meter and unit.
+pair even when no observations match. Each value must be 1–128 bytes of valid
+UTF-8 without ASCII control bytes. Lookup preserves whitespace, even at the
+edges, so it can select values already stored by direct component writers.
+An unknown quantity stays in the result without a value. No conversion,
+summation or correction reconciliation occurs in this read; rows with the same
+pair can still differ by method, factor version, or measurement boundary.
 
 The API also accepts a request ID and a half-open event-time window `[from,to)`;
 the dashboard's observation filter can be combined with its request ID input.

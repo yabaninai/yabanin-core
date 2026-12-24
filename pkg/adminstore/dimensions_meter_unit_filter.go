@@ -2,8 +2,8 @@ package adminstore
 
 import (
 	"fmt"
-
-	"github.com/reireirei/yabanin/pkg/dimensions"
+	"strings"
+	"unicode/utf8"
 )
 
 // DimensionalMeterUnitFilter selects one exact stored pair; the zero value selects every pair.
@@ -17,10 +17,21 @@ func (f DimensionalMeterUnitFilter) Validate() error {
 	if f == (DimensionalMeterUnitFilter{}) {
 		return nil
 	}
-	if err := dimensions.ValidateIdentifier("meter", f.Meter); err != nil {
+	if err := validateStoredMeterUnitValue("meter", f.Meter); err != nil {
 		return err
 	}
-	return dimensions.ValidateIdentifier("unit", f.Unit)
+	return validateStoredMeterUnitValue("unit", f.Unit)
+}
+
+// The lookup accepts component values even when the meter registry would reject them.
+func validateStoredMeterUnitValue(name, value string) error {
+	if len(value) == 0 || len(value) > 128 || !utf8.ValidString(value) {
+		return fmt.Errorf("%s must be 1 to 128 bytes of valid UTF-8", name)
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return fmt.Errorf("%s must not contain ASCII control bytes", name)
+	}
+	return nil
 }
 
 func appendDimensionalMeterUnitFilter(where string, args []any, f DimensionalMeterUnitFilter) (string, []any) {
