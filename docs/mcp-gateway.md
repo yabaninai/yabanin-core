@@ -362,6 +362,40 @@ request/response from the agent's perspective (no partial streaming).
 | `timeout` | 504 | the upstream exceeded the read/connect timeout |
 | `upstream` | 502 | the upstream returned non-2xx or a malformed body |
 
+### Approved dispatch (Go API only)
+
+Trusted loop adapters can call `mcpagg.Proxy.AuthorizeForApproval` with the
+verified agent identity and concrete `InvokeRequest`. It returns an explicit
+`Allowed` verdict and, when evaluatable, an opaque `ApprovalBinding` from
+fresh store reads. An absent matching policy or grant, invalid rules, or
+an authorization error never permits dispatch. The binding contains:
+
+| Field | Binds |
+|---|---|
+| `PolicyRevision` | Matching enabled tool-policy rows (including non-winning rules) and the registered MCP connection/config version. |
+| `GrantRef` | The exact enabled grants on this server from the agent through its ancestors, including row IDs, revisions, actions and tool scope. Every member must permit invoke. |
+| `CallRef` | Organization, agent, server, tool and the exact argument bytes (`{}` when omitted). Reserialization can require new approval. |
+
+Store the complete original binding with the approval. After validating and
+consuming that approval, pass the same call and binding to `Proxy.InvokeApproved`.
+It checks the binding again after credential preparation and immediately before
+dispatch. `*mcpagg.InvokeError` code `mcp_approval_stale` means the binding no
+longer matches, including revocation, disappearance, or rewritten arguments;
+`mcp_approval_denied` means the binding is incomplete or authorization could
+not be established. Neither sends the tool call. Other proxy errors still apply.
+
+The primitive Core adapter requires the built-in `*toolpolicy.Engine` guard.
+It uses the approved policy snapshot to guard the result. If credentials are
+wired, the effective mode must pin an explicit layer and the resolver must
+verify that layer; a separate credential-mode selector must use the same
+engine. There is no automatic fallback or tool POST retry. The
+binding is not a credential, proof of human approval, single-use token, or a
+transaction spanning the remote effect. A change after the final store reads
+cannot recall an in-flight request. Project/model checks, approval storage and
+replay protection, and built-in tool dispatch remain the loop adapter's
+responsibility. The HTTP API and `Proxy.Invoke` do not accept a binding and
+retain their existing behavior.
+
 ## 6. Upstream credentials (MC-1..3)
 
 An upstream MCP server may require auth. The aggregator resolves outbound
