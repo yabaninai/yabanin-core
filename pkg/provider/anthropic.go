@@ -89,30 +89,70 @@ func (Anthropic) TranslateResponse(body []byte) ([]byte, error) {
 // /v1/messages path keeps feeding provider-native bodies and is unchanged.
 func (Anthropic) ParseUsage(body []byte) Usage {
 	var resp struct {
-		Usage *anthropicMessageUsage `json:"usage"`
+		Usage *struct {
+			InputTokens              *int64 `json:"input_tokens"`
+			OutputTokens             *int64 `json:"output_tokens"`
+			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+			// OpenAI-contract fields, present only on translated bodies.
+			PromptTokens     *int64 `json:"prompt_tokens"`
+			CompletionTokens *int64 `json:"completion_tokens"`
+			Details          *struct {
+				CachedTokens             int64 `json:"cached_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
+	_ = json.Unmarshal(body, &resp)
+	if resp.Usage == nil {
 		return Usage{Source: UsageSourceNone}
 	}
-	if resp.Usage != nil && resp.Usage.InputTokens != nil {
-		return resp.Usage.toUsage()
+	u := resp.Usage
+	if u.InputTokens == nil && u.PromptTokens != nil {
+		// Translated (OpenAI-contract) shape: the canonical prompt_tokens
+		// already includes the cache read and write portions.
+		prompt := *u.PromptTokens
+		completion := int64(0)
+		if u.CompletionTokens != nil {
+			completion = *u.CompletionTokens
+		}
+		usage := Usage{
+			PromptTokens:     prompt,
+			CompletionTokens: completion,
+			TotalTokens:      prompt + completion,
+			Source:           UsageSourceProvider,
+		}
+		if u.Details != nil {
+			usage.CacheReadTokens = u.Details.CachedTokens
+			usage.CacheCreationTokens = u.Details.CacheCreationInputTokens
+		}
+		return usage
 	}
-	u := openAIParseUsage(body)
-	return withTokenTotal(u)
-}
-
-type anthropicMessageUsage struct {
-	InputTokens              *int32 `json:"input_tokens"`
-	OutputTokens             *int32 `json:"output_tokens"`
-	CacheCreationInputTokens int32  `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int32  `json:"cache_read_input_tokens"`
-}
-
-func (u *anthropicMessageUsage) toUsage() Usage {
-	if u == nil || !validTokenCount(u.InputTokens) || !validTokenCount(u.OutputTokens) {
+	if u.InputTokens == nil {
 		return Usage{Source: UsageSourceNone}
 	}
-	return foldedTokenUsage(*u.InputTokens, *u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, 0)
+	// Anthropic input_tokens excludes cache read and cache creation.
+	// Canonical PromptTokens includes both.
+	prompt := *u.InputTokens +
+		derefInt64(u.CacheReadInputTokens) +
+		derefInt64(u.CacheCreationInputTokens)
+	output := derefInt64(u.OutputTokens)
+	return Usage{
+		PromptTokens:        prompt,
+		CompletionTokens:    output,
+		TotalTokens:         prompt + output,
+		CacheReadTokens:     derefInt64(u.CacheReadInputTokens),
+		CacheCreationTokens: derefInt64(u.CacheCreationInputTokens),
+		Source:              UsageSourceProvider,
+	}
+}
+
+// derefInt64 returns *v, or 0 for nil (absent JSON fields carry no value).
+func derefInt64(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // mapAnthropicStop converts Anthropic stop_reason values to OpenAI

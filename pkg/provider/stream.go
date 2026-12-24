@@ -408,9 +408,37 @@ func parseOpenAIChunkUsage(line []byte, prev Usage) Usage {
 	if equal(payload, []byte("[DONE]")) {
 		return prev
 	}
-	out := openAIParseUsage(payload)
-	if out.Source == UsageSourceNone {
+	var chunk struct {
+		Usage *struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+			// OpenAI-compatible upstreams report cached prompt tokens
+			// in prompt_tokens_details.cached_tokens; DeepSeek instead uses
+			// the top-level-in-usage prompt_cache_hit_tokens. Both feed
+			// CacheReadTokens so streaming cache hits are priced correctly.
+			PromptTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(payload, &chunk); err != nil {
 		return prev
+	}
+	if chunk.Usage == nil {
+		return prev
+	}
+	out := Usage{
+		PromptTokens:     chunk.Usage.PromptTokens,
+		CompletionTokens: chunk.Usage.CompletionTokens,
+		TotalTokens:      chunk.Usage.TotalTokens,
+		Source:           UsageSourceProvider,
+	}
+	if chunk.Usage.PromptTokensDetails != nil {
+		out.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+	} else if chunk.Usage.PromptCacheHitTokens > 0 {
+		out.CacheReadTokens = chunk.Usage.PromptCacheHitTokens
 	}
 	return out
 }
@@ -478,12 +506,17 @@ type anthropicStreamHandler struct {
 }
 
 func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, resp *http.Response) (usage Usage, err error) {
+	// PromptTokens holds raw Anthropic input_tokens until return. Cache
+	// fields are merged in as they arrive; canonical prompt is applied once.
+	defer func() {
+		usage = canonicalAnthropicStreamUsage(usage)
+	}()
+
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLineBytes)
 
 	tr := NewAnthropicStreamTranslator(h.model)
 	tr.SetEmitUsage(h.emitUsage)
-	defer func() { usage = tr.usage.toUsage() }()
 	var pendingEventType string // Anthropic SSE: "event: X\n data: Y"
 
 	for scanner.Scan() {
@@ -491,10 +524,31 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 			return usage, err
 		}
 
-		payload, ok := anthropicEventPayload(scanner.Bytes(), &pendingEventType)
-		if !ok {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			// Blank line is the frame separator; the event/data pair for this
+			// frame is complete. Reset pending event type.
+			pendingEventType = ""
 			continue
 		}
+
+		// Anthropic SSE format: "event: message_start\ndata: {...}\n\n"
+		// Scanner reads one line at a time, so we accumulate the event type
+		// then translate when we hit the data: line.
+		if startsWith(line, "event: ") {
+			pendingEventType = string(line[len("event: "):])
+			continue
+		}
+		if startsWith(line, "id:") || startsWith(line, ":") {
+			// Ignore ids and comments — not used by Anthropic Messages API.
+			continue
+		}
+
+		if !startsWith(line, "data: ") {
+			// Unexpected line format — skip silently rather than fail the stream.
+			continue
+		}
+		payload := string(line[len("data: "):])
 		if payload == "[DONE]" {
 			// Anthropic doesn't send [DONE] but be defensive: terminate cleanly.
 			if err := writeDone(w, flusher); err != nil {
@@ -503,9 +557,34 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 			return usage, nil
 		}
 
-		done, eventErr := writeAnthropicEvent(tr, w, flusher, pendingEventType, payload)
-		if done || eventErr != nil {
-			return usage, eventErr
+		// message_start carries input and cache usage; message_delta carries
+		// the final output count (and cache fields when the upstream repeats
+		// them). The translator ignores both for token accounting.
+		switch pendingEventType {
+		case "message_start":
+			usage = mergeUsage(usage, parseAnthropicMessageStartUsage([]byte(payload)))
+		case "message_delta":
+			usage = mergeUsage(usage, parseAnthropicMessageDeltaUsage([]byte(payload)))
+		}
+
+		chunk, done, terr := tr.Translate(pendingEventType, payload)
+		if terr != nil {
+			// Don't abort the whole stream on one bad event — log via returned
+			// error only if no chunks were flushed yet. For now skip silently;
+			// callers can't easily distinguish recoverable vs fatal anyway.
+			return usage, fmt.Errorf("translate anthropic event %q: %w", pendingEventType, terr)
+		}
+		if chunk != "" {
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+				return usage, fmt.Errorf("stream write failed: %w", err)
+			}
+			flusher.Flush()
+		}
+		if done {
+			if err := writeDone(w, flusher); err != nil {
+				return usage, err
+			}
+			return usage, nil
 		}
 	}
 
@@ -525,33 +604,88 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 	return usage, fmt.Errorf("anthropic stream ended without message_stop: %w", ErrStreamIncomplete)
 }
 
-func anthropicEventPayload(line []byte, event *string) (string, bool) {
-	switch {
-	case len(line) == 0:
-		*event = ""
-	case startsWith(line, "event: "):
-		*event = string(line[len("event: "):])
-	case startsWith(line, "data: "):
-		return string(line[len("data: "):]), true
+// parseAnthropicMessageDeltaUsage extracts usage from a message_delta event.
+// Anthropic emits both cumulative input_tokens and the running output_tokens
+// count here. Returns zero Usage on malformed payload.
+func parseAnthropicMessageStartUsage(payload []byte) Usage {
+	var ms struct {
+		Message struct {
+			Usage anthropicRawUsage `json:"usage"`
+		} `json:"message"`
 	}
-	return "", false
+	if err := json.Unmarshal(payload, &ms); err != nil {
+		return Usage{}
+	}
+	return anthropicRawToUsage(ms.Message.Usage)
 }
 
-func writeAnthropicEvent(tr *AnthropicStreamTranslator, w http.ResponseWriter, flusher http.Flusher, event, payload string) (bool, error) {
-	chunk, done, err := tr.Translate(event, payload)
-	if err != nil {
-		return false, fmt.Errorf("translate anthropic event %q: %w", event, err)
+func parseAnthropicMessageDeltaUsage(payload []byte) Usage {
+	var md struct {
+		Usage anthropicRawUsage `json:"usage"`
 	}
-	if chunk != "" {
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
-			return false, fmt.Errorf("stream write failed: %w", err)
-		}
-		flusher.Flush()
+	if err := json.Unmarshal(payload, &md); err != nil {
+		return Usage{}
 	}
-	if done {
-		return true, writeDone(w, flusher)
+	return anthropicRawToUsage(md.Usage)
+}
+
+// anthropicRawUsage is the provider's native usage object. input_tokens does
+// not include cache read or cache creation.
+type anthropicRawUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+}
+
+// anthropicRawToUsage keeps PromptTokens as raw input_tokens. Call
+// canonicalAnthropicStreamUsage once, after the stream is fully merged.
+func anthropicRawToUsage(raw anthropicRawUsage) Usage {
+	return Usage{
+		PromptTokens:        raw.InputTokens,
+		CompletionTokens:    raw.OutputTokens,
+		TotalTokens:         raw.InputTokens + raw.OutputTokens,
+		CacheReadTokens:     raw.CacheReadInputTokens,
+		CacheCreationTokens: raw.CacheCreationInputTokens,
+		Source:              UsageSourceProvider,
 	}
-	return false, nil
+}
+
+// canonicalAnthropicStreamUsage folds cache tokens into PromptTokens.
+// PromptTokens must still be the raw input_tokens count.
+func canonicalAnthropicStreamUsage(u Usage) Usage {
+	u.PromptTokens += u.CacheReadTokens + u.CacheCreationTokens
+	u.TotalTokens = u.PromptTokens + u.CompletionTokens
+	if u.Source == "" {
+		u.Source = UsageSourceNone
+	}
+	return u
+}
+
+// mergeUsage prefers non-zero fields from incoming. Anthropic streams send
+// input usage on message_start and output usage on message_delta, so a
+// partial update must not wipe cache fields already recorded.
+func mergeUsage(prev, next Usage) Usage {
+	out := prev
+	if next.PromptTokens != 0 {
+		out.PromptTokens = next.PromptTokens
+	}
+	if next.CompletionTokens != 0 {
+		out.CompletionTokens = next.CompletionTokens
+	}
+	if next.TotalTokens != 0 {
+		out.TotalTokens = next.TotalTokens
+	}
+	if next.CacheReadTokens != 0 {
+		out.CacheReadTokens = next.CacheReadTokens
+	}
+	if next.CacheCreationTokens != 0 {
+		out.CacheCreationTokens = next.CacheCreationTokens
+	}
+	if next.Source != "" {
+		out.Source = next.Source
+	}
+	return out
 }
 
 // writeDone emits the OpenAI stream terminator. Returns the underlying write

@@ -73,18 +73,32 @@ type bedrockConverseInput struct {
 // totalTokens plus the prompt-cache fields Bedrock reports for models with
 // prompt caching enabled).
 type bedrockTokens struct {
-	InputTokens           *int32 `json:"inputTokens"`
-	OutputTokens          *int32 `json:"outputTokens"`
-	TotalTokens           int64  `json:"totalTokens"`
-	CacheReadInputTokens  int32  `json:"cacheReadInputTokens"`
-	CacheWriteInputTokens int32  `json:"cacheWriteInputTokens"`
+	InputTokens           int64 `json:"inputTokens"`
+	OutputTokens          int64 `json:"outputTokens"`
+	TotalTokens           int64 `json:"totalTokens"`
+	CacheReadInputTokens  int64 `json:"cacheReadInputTokens"`
+	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
 }
 
-func (t *bedrockTokens) toUsage() Usage {
-	if t == nil || !validTokenCount(t.InputTokens) || !validTokenCount(t.OutputTokens) || t.TotalTokens < 0 {
-		return Usage{Source: UsageSourceNone}
+// toUsage applies the canonical fold: PromptTokens counts every input token
+// including cache reads and writes (same convention as the anthropic
+// adapter, whose per-model semantics Bedrock passes through). If live smoke
+// shows Bedrock reporting inclusive counts for some model family, this is
+// the single function to adjust (record: honest gaps).
+func (t bedrockTokens) toUsage() Usage {
+	prompt := t.InputTokens + t.CacheReadInputTokens + t.CacheWriteInputTokens
+	total := t.TotalTokens
+	if total == 0 {
+		total = prompt + t.OutputTokens
 	}
-	return foldedTokenUsage(*t.InputTokens, *t.OutputTokens, t.CacheReadInputTokens, t.CacheWriteInputTokens, t.TotalTokens)
+	return Usage{
+		PromptTokens:        prompt,
+		CompletionTokens:    t.OutputTokens,
+		TotalTokens:         total,
+		CacheReadTokens:     t.CacheReadInputTokens,
+		CacheCreationTokens: t.CacheWriteInputTokens,
+		Source:              UsageSourceProvider,
+	}
 }
 
 // errBedrockUnsupportedTools is returned for any tool-bearing feature. Per
@@ -296,7 +310,25 @@ func bedrockToChatResponse(body []byte) ([]byte, error) {
 	}
 	content := any(text.String())
 
-	usage := out.Usage.toUsage()
+	usage := Usage{Source: UsageSourceNone}
+	if out.Usage != nil {
+		usage = out.Usage.toUsage()
+	}
+	usageOut := map[string]any{
+		"prompt_tokens":     usage.PromptTokens,
+		"completion_tokens": usage.CompletionTokens,
+		"total_tokens":      usage.TotalTokens,
+	}
+	if usage.CacheReadTokens > 0 || usage.CacheCreationTokens > 0 {
+		details := map[string]any{}
+		if usage.CacheReadTokens > 0 {
+			details["cached_tokens"] = usage.CacheReadTokens
+		}
+		if usage.CacheCreationTokens > 0 {
+			details["cache_creation_input_tokens"] = usage.CacheCreationTokens
+		}
+		usageOut["prompt_tokens_details"] = details
+	}
 
 	resp := map[string]any{
 		"id":      "chatcmpl-bedrock-" + bedrockRandomHex(16),
@@ -313,7 +345,7 @@ func bedrockToChatResponse(body []byte) ([]byte, error) {
 	// would masquerade as provider-reported metering downstream
 	// (ParseUsage shape-sniffs and would read prompt_tokens=0 as real).
 	if usage.Source == UsageSourceProvider {
-		resp["usage"] = translatedTokenUsage(usage)
+		resp["usage"] = usageOut
 	}
 	return json.Marshal(resp)
 }
@@ -347,15 +379,67 @@ func mapBedrockStop(reason string) string {
 // zeros.
 func bedrockParseUsage(body []byte) Usage {
 	var resp struct {
-		Usage *bedrockTokens `json:"usage"`
+		Usage *struct {
+			// Native Converse fields.
+			InputTokens           *int64 `json:"inputTokens"`
+			OutputTokens          *int64 `json:"outputTokens"`
+			TotalTokens           *int64 `json:"totalTokens"`
+			CacheReadInputTokens  *int64 `json:"cacheReadInputTokens"`
+			CacheWriteInputTokens *int64 `json:"cacheWriteInputTokens"`
+			// OpenAI-contract fields, present only on translated bodies.
+			PromptTokens     *int64 `json:"prompt_tokens"`
+			CompletionTokens *int64 `json:"completion_tokens"`
+			OpenAITotal      *int64 `json:"total_tokens"`
+			Details          *struct {
+				CachedTokens             int64 `json:"cached_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
+	if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
 		return Usage{Source: UsageSourceNone}
 	}
-	if resp.Usage != nil && resp.Usage.InputTokens != nil {
-		return resp.Usage.toUsage()
+	u := resp.Usage
+	if u.InputTokens != nil {
+		// Native ConverseOutput shape.
+		return bedrockTokens{
+			InputTokens:           *u.InputTokens,
+			OutputTokens:          bedrockDeref(u.OutputTokens),
+			TotalTokens:           bedrockDeref(u.TotalTokens),
+			CacheReadInputTokens:  bedrockDeref(u.CacheReadInputTokens),
+			CacheWriteInputTokens: bedrockDeref(u.CacheWriteInputTokens),
+		}.toUsage()
 	}
-	return withTokenTotal(openAIParseUsage(body))
+	if u.PromptTokens == nil {
+		return Usage{Source: UsageSourceNone}
+	}
+	// Translated (OpenAI-contract) shape: the canonical prompt_tokens
+	// already includes the cache read and write portions.
+	prompt := *u.PromptTokens
+	completion := bedrockDeref(u.CompletionTokens)
+	total := prompt + completion
+	if u.OpenAITotal != nil {
+		total = *u.OpenAITotal
+	}
+	usage := Usage{
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
+		TotalTokens:      total,
+		Source:           UsageSourceProvider,
+	}
+	if u.Details != nil {
+		usage.CacheReadTokens = u.Details.CachedTokens
+		usage.CacheCreationTokens = u.Details.CacheCreationInputTokens
+	}
+	return usage
+}
+
+// bedrockDeref tolerates Bedrock omitting optional usage members.
+func bedrockDeref(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 // bedrockRandomHex returns n crypto-random bytes hex-encoded. Used for

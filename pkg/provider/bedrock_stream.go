@@ -211,7 +211,7 @@ func (t *bedrockStreamTranslator) onMetadata(payload []byte) (string, bool, erro
 	} else {
 		t.usage = Usage{Source: UsageSourceNone}
 	}
-	if t.emitUsage && t.usage.Source == UsageSourceProvider {
+	if t.emitUsage {
 		return t.usageChunk(), true, nil
 	}
 	return "", true, nil

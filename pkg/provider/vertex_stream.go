@@ -240,9 +240,7 @@ func (t *vertexStreamTranslator) usageChunk() string {
 		"object":  "chat.completion.chunk",
 		"model":   t.model,
 		"choices": []any{},
-	}
-	if u.Source == UsageSourceProvider {
-		chunk["usage"] = usage
+		"usage":   usage,
 	}
 	b, _ := json.Marshal(chunk)
 	return string(b)

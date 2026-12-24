@@ -452,7 +452,7 @@ func TestOpenAIStreamHandler_SuppressUsageOnlyChunk(t *testing.T) {
 func TestOpenAIStreamHandler_SuppressKeepsContentChunksWithUsage(t *testing.T) {
 	// A chunk with NON-empty choices is never a usage-only chunk — even when
 	// it carries usage (some upstreams do) it must pass through byte-for-byte.
-	const sse = "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n" +
+	const sse = "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":3,\"total_tokens\":4}}\n\n" +
 		"data: [DONE]\n\n"
 
 	resp := newSSEResponse(sse)
@@ -489,7 +489,7 @@ func TestParseOpenAIChunkUsage_DeepSeekHitTokens(t *testing.T) {
 
 func TestParseOpenAIChunkUsage_DetailsWinOverDeepSeek(t *testing.T) {
 	// When both shapes are present, the OpenAI detail object wins.
-	line := []byte(`data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1,` +
+	line := []byte(`data: {"choices":[],"usage":{"prompt_tokens":1,"total_tokens":1,` +
 		`"prompt_tokens_details":{"cached_tokens":7},"prompt_cache_hit_tokens":9}}`)
 	u := parseOpenAIChunkUsage(line, Usage{})
 	assert.Equal(t, int64(7), u.CacheReadTokens)

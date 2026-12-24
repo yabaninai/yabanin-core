@@ -23,12 +23,15 @@ const (
 // chat.completion.chunk payloads. It keeps per-stream state: message id,
 // tool-call indexes, and usage for the optional trailing usage chunk.
 type AnthropicStreamTranslator struct {
-	model     string
-	msgID     string
-	toolIdx   int
-	blockTool map[int]int
-	usage     anthropicStreamUsage
-	emitUsage bool
+	model        string
+	msgID        string
+	toolIdx      int
+	blockTool    map[int]int
+	inputTokens  int64
+	outputTokens int64
+	cacheRead    int64
+	cacheCreate  int64
+	emitUsage    bool
 }
 
 // NewAnthropicStreamTranslator returns a translator bound to the given model
@@ -69,15 +72,23 @@ func (t *AnthropicStreamTranslator) Translate(eventType, data string) (chunk str
 func (t *AnthropicStreamTranslator) onMessageStart(data string) (string, bool, error) {
 	var ms struct {
 		Message struct {
-			ID    string          `json:"id"`
-			Usage json.RawMessage `json:"usage"`
+			ID    string `json:"id"`
+			Usage struct {
+				InputTokens              int64 `json:"input_tokens"`
+				OutputTokens             int64 `json:"output_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			} `json:"usage"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(data), &ms); err != nil {
 		return "", false, fmt.Errorf("decode message_start: %w", err)
 	}
 	t.msgID = ms.Message.ID
-	t.usage.merge(ms.Message.Usage)
+	t.inputTokens = ms.Message.Usage.InputTokens
+	t.outputTokens = ms.Message.Usage.OutputTokens
+	t.cacheRead = ms.Message.Usage.CacheReadInputTokens
+	t.cacheCreate = ms.Message.Usage.CacheCreationInputTokens
 	return t.deltaChunk(map[string]any{"role": "assistant"}, nil), false, nil
 }
 
@@ -155,12 +166,28 @@ func (t *AnthropicStreamTranslator) onMessageDelta(data string) (string, bool, e
 		Delta struct {
 			StopReason string `json:"stop_reason"`
 		} `json:"delta"`
-		Usage json.RawMessage `json:"usage"`
+		Usage struct {
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(data), &md); err != nil {
 		return "", false, fmt.Errorf("decode message_delta: %w", err)
 	}
-	t.usage.merge(md.Usage)
+	if md.Usage.InputTokens != 0 {
+		t.inputTokens = md.Usage.InputTokens
+	}
+	if md.Usage.OutputTokens != 0 {
+		t.outputTokens = md.Usage.OutputTokens
+	}
+	if md.Usage.CacheReadInputTokens != 0 {
+		t.cacheRead = md.Usage.CacheReadInputTokens
+	}
+	if md.Usage.CacheCreationInputTokens != 0 {
+		t.cacheCreate = md.Usage.CacheCreationInputTokens
+	}
 	if md.Delta.StopReason == "" {
 		return "", false, nil
 	}
@@ -169,9 +196,14 @@ func (t *AnthropicStreamTranslator) onMessageDelta(data string) (string, bool, e
 }
 
 func (t *AnthropicStreamTranslator) usageChunk() string {
-	var usage map[string]any
-	if u := t.usage.toUsage(); u.Source == UsageSourceProvider {
-		usage = translatedTokenUsage(u)
+	prompt := t.inputTokens + t.cacheRead + t.cacheCreate
+	usage := map[string]any{
+		"prompt_tokens":     prompt,
+		"completion_tokens": t.outputTokens,
+		"total_tokens":      prompt + t.outputTokens,
+	}
+	if t.cacheRead > 0 {
+		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": t.cacheRead}
 	}
 	chunk := map[string]any{
 		"id":      t.chunkID(),
@@ -205,56 +237,4 @@ func (t *AnthropicStreamTranslator) deltaChunk(delta map[string]any, finishReaso
 
 func (t *AnthropicStreamTranslator) chunkID() string {
 	return "chatcmpl-" + t.msgID
-}
-
-// Anthropic reports input and output counts across separate SSE events.
-type anthropicStreamUsage struct {
-	input, output, cacheRead, cacheCreate *int32
-	invalid                               bool
-}
-
-func (u *anthropicStreamUsage) merge(raw json.RawMessage) {
-	if len(raw) == 0 {
-		return
-	}
-	var patch struct {
-		Input  json.RawMessage `json:"input_tokens"`
-		Output json.RawMessage `json:"output_tokens"`
-		Read   json.RawMessage `json:"cache_read_input_tokens"`
-		Create json.RawMessage `json:"cache_creation_input_tokens"`
-	}
-	if err := json.Unmarshal(raw, &patch); err != nil {
-		u.invalid = true
-		return
-	}
-	u.update(&u.input, patch.Input)
-	u.update(&u.output, patch.Output)
-	u.update(&u.cacheRead, patch.Read)
-	u.update(&u.cacheCreate, patch.Create)
-}
-
-func (u *anthropicStreamUsage) update(dst **int32, raw json.RawMessage) {
-	if len(raw) == 0 {
-		return
-	}
-	var count *int32
-	if err := json.Unmarshal(raw, &count); err != nil || !validTokenCount(count) {
-		u.invalid = true
-		return
-	}
-	*dst = count
-}
-
-func (u *anthropicStreamUsage) toUsage() Usage {
-	if u.invalid || !validTokenCount(u.input) || !validTokenCount(u.output) {
-		return Usage{Source: UsageSourceNone}
-	}
-	return foldedTokenUsage(*u.input, *u.output, tokenCountOrZero(u.cacheRead), tokenCountOrZero(u.cacheCreate), 0)
-}
-
-func tokenCountOrZero(v *int32) int32 {
-	if v == nil {
-		return 0
-	}
-	return *v
 }
