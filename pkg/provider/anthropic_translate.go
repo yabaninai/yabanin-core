@@ -21,29 +21,49 @@ const defaultAnthropicMaxTokens = 4096
 // into an OpenAI chat completion (A1 §10).
 func anthropicToChatResponse(body []byte) ([]byte, error) {
 	var resp struct {
-		ID         string `json:"id"`
-		Model      string `json:"model"`
-		StopReason string `json:"stop_reason"`
-		Content    []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
-		} `json:"content"`
-		Usage *anthropicMessageUsage `json:"usage"`
+		ID         string                   `json:"id"`
+		Model      string                   `json:"model"`
+		StopReason string                   `json:"stop_reason"`
+		Content    []anthropicResponseBlock `json:"content"`
+		Usage      *anthropicMessageUsage   `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode anthropic response: %w", err)
 	}
 
+	out := map[string]any{
+		"id":      resp.ID,
+		"object":  "chat.completion",
+		"created": anthropicNow().Unix(),
+		"model":   resp.Model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       anthropicChatMessage(resp.Content, resp.StopReason),
+			"finish_reason": mapAnthropicStop(resp.StopReason),
+		}},
+	}
+	if u := resp.Usage.toUsage(); u.Source == UsageSourceProvider {
+		out["usage"] = translatedTokenUsage(u)
+	}
+	return json.Marshal(out)
+}
+
+type anthropicResponseBlock struct {
+	Type  string          `json:"type"`
+	Text  string          `json:"text"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+func anthropicChatMessage(blocks []anthropicResponseBlock, stopReason string) map[string]any {
 	var text strings.Builder
 	var refusal strings.Builder
 	var calls []any
-	for _, block := range resp.Content {
+	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			if resp.StopReason == "refusal" {
+			if stopReason == "refusal" {
 				// OpenAI refusal shape: the refusal wording lives in
 				// message.refusal, not content (go-openai Message.Refusal);
 				// pinned SDK clients branch on it to detect refusals.
@@ -64,13 +84,17 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 			// thinking and unknown blocks are not part of the chat message.
 		}
 	}
+	return anthropicChatMessageFields(text.String(), refusal.String(), calls)
+}
+
+func anthropicChatMessageFields(text, refusal string, calls []any) map[string]any {
 	var content any
 	switch {
-	case text.Len() > 0:
-		content = text.String()
+	case text != "":
+		content = text
 	case len(calls) > 0:
 		content = nil
-	case refusal.Len() > 0:
+	case refusal != "":
 		content = nil
 	default:
 		content = ""
@@ -82,24 +106,10 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 	if len(calls) > 0 {
 		message["tool_calls"] = calls
 	}
-	if refusal.Len() > 0 {
-		message["refusal"] = refusal.String()
+	if refusal != "" {
+		message["refusal"] = refusal
 	}
-	out := map[string]any{
-		"id":      resp.ID,
-		"object":  "chat.completion",
-		"created": anthropicNow().Unix(),
-		"model":   resp.Model,
-		"choices": []any{map[string]any{
-			"index":         0,
-			"message":       message,
-			"finish_reason": mapAnthropicStop(resp.StopReason),
-		}},
-	}
-	if u := resp.Usage.toUsage(); u.Source == UsageSourceProvider {
-		out["usage"] = translatedTokenUsage(u)
-	}
-	return json.Marshal(out)
+	return message
 }
 
 func toolArguments(input json.RawMessage) string {
