@@ -24,8 +24,8 @@ func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T)
 			queries++
 			switch queries {
 			case 1:
-				require.Contains(t, sql, "FROM admin_org_memberships")
-				return reportMembershipRow{role: RoleReader}
+				require.Contains(t, sql, "JOIN admin_org_memberships")
+				return reportAccessRow{role: RoleReader}
 			case 2:
 				require.Contains(t, sql, "WHERE org_id = $1::uuid AND owner_id = $2::uuid")
 				require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
@@ -41,7 +41,7 @@ func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T)
 		},
 	}
 	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
-	rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, false, 1)
+	rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Equal(t, "2026-11-24 00:00:00.000000001 +0000 UTC", query.From.String())
@@ -86,7 +86,8 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 		err  error
 		want error
 	}{
-		{"revoked", "", pgx.ErrNoRows, ErrNotFound},
+		{"revoked or demoted to nonmember", "", nil, ErrNotFound},
+		{"inactive or missing", "", pgx.ErrNoRows, pgx.ErrNoRows},
 		{"downgraded", RolePartner, nil, ErrNotFound},
 		{"lookup failure", "", unavailable, unavailable},
 	} {
@@ -95,8 +96,8 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 			tx := &policyTxDouble{
 				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
 					reads = append(reads, sql)
-					require.Equal(t, []any{reportOwnerFixture, dimensionalTestOrg}, args)
-					return reportMembershipRow{role: tc.role, err: tc.err}
+					require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
+					return reportAccessRow{role: tc.role, err: tc.err}
 				},
 				queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 					t.Fatal("denied request entered the observation reader")
@@ -104,28 +105,28 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 				},
 			}
 			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
-			rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, false, 1)
+			rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, 1)
 			require.ErrorIs(t, err, tc.want)
 			require.Empty(t, rows)
 			require.Zero(t, total)
 			require.Zero(t, query)
 			require.Len(t, reads, 1)
-			require.True(t, strings.Contains(reads[0], "FROM admin_org_memberships"))
+			require.True(t, strings.Contains(reads[0], "JOIN admin_org_memberships"))
 		})
 	}
 }
 
-type reportMembershipRow struct {
+type reportAccessRow struct {
+	root bool
 	role OrgRole
 	err  error
 }
 
-func (r reportMembershipRow) Scan(dest ...any) error {
+func (r reportAccessRow) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err
 	}
-	*dest[0].(*string) = reportOwnerFixture
-	*dest[1].(*string) = dimensionalTestOrg
-	*dest[2].(*OrgRole) = r.role
+	*dest[0].(*bool) = r.root
+	*dest[1].(*string) = string(r.role)
 	return nil
 }

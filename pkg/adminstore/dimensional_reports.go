@@ -63,13 +63,13 @@ func CanonicalDimensionalReport(report DimensionalReportPreset) (DimensionalRepo
 }
 
 // SaveDimensionalReport replaces the caller's definition without changing any observations.
-func (s *Store) SaveDimensionalReport(ctx context.Context, org, owner string, root bool, report DimensionalReportPreset) error {
+func (s *Store) SaveDimensionalReport(ctx context.Context, org, owner string, report DimensionalReportPreset) error {
 	report, err := CanonicalDimensionalReport(report)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidDimensionalReport, err)
 	}
-	return s.withOrgTx(ctx, org, func(tx auditTx) error {
-		if err := authorizeDimensionalReport(ctx, tx, org, owner, root); err != nil {
+	return s.withOrgReadSnapshot(ctx, org, func(tx auditTx) error {
+		if err := authorizeDimensionalReport(ctx, tx, org, owner); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO dimensional_reports (org_id, owner_id, definition_version, request_id, window_from, window_to)
@@ -85,13 +85,13 @@ func (s *Store) SaveDimensionalReport(ctx context.Context, org, owner string, ro
 	})
 }
 
-// RunDimensionalReport checks current membership in the same snapshot as the definition and result.
-func (s *Store) RunDimensionalReport(ctx context.Context, org, owner string, root bool, page int) ([]dimensions.Component, int64, DimensionalComponentQuery, error) {
+// RunDimensionalReport checks current account and grants in the same snapshot as the definition and result.
+func (s *Store) RunDimensionalReport(ctx context.Context, org, owner string, page int) ([]dimensions.Component, int64, DimensionalComponentQuery, error) {
 	var rows []dimensions.Component
 	var total int64
 	var query DimensionalComponentQuery
 	err := s.withOrgReadSnapshot(ctx, org, func(tx auditTx) error {
-		if err := authorizeDimensionalReport(ctx, tx, org, owner, root); err != nil {
+		if err := authorizeDimensionalReport(ctx, tx, org, owner); err != nil {
 			return err
 		}
 		var err error
@@ -108,15 +108,16 @@ func (s *Store) RunDimensionalReport(ctx context.Context, org, owner string, roo
 	return rows, total, query, nil
 }
 
-func authorizeDimensionalReport(ctx context.Context, tx auditTx, org, owner string, root bool) error {
-	if root {
-		return nil
-	}
-	membership, err := loadMembership(ctx, tx, org, owner)
+func authorizeDimensionalReport(ctx context.Context, tx auditTx, org, owner string) error {
+	var root bool
+	var role string
+	err := tx.QueryRow(ctx, `SELECT u.is_root, COALESCE(m.role, '')
+		FROM admin_users u LEFT JOIN admin_org_memberships m ON m.user_id = u.id AND m.org_id = $1::uuid
+		WHERE u.id = $2::uuid AND u.active`, org, owner).Scan(&root, &role)
 	if err != nil {
-		return err
+		return fmt.Errorf("read dimensional preset access: %w", err)
 	}
-	if !RoleHas(string(membership.Role), PermAnalyticsRead) {
+	if !root && !RoleHas(role, PermAnalyticsRead) {
 		return ErrNotFound
 	}
 	return nil

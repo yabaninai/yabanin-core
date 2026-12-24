@@ -15,8 +15,8 @@ import (
 )
 
 type dimensionalReportPresetStore interface {
-	SaveDimensionalReport(context.Context, string, string, bool, adminstore.DimensionalReportPreset) error
-	RunDimensionalReport(context.Context, string, string, bool, int) ([]dimensions.Component, int64, adminstore.DimensionalComponentQuery, error)
+	SaveDimensionalReport(context.Context, string, string, adminstore.DimensionalReportPreset) error
+	RunDimensionalReport(context.Context, string, string, int) ([]dimensions.Component, int64, adminstore.DimensionalComponentQuery, error)
 }
 
 var dimensionalReportPresetSchema = jsonSchemaOf(adminstore.DimensionalReportPreset{})
@@ -72,7 +72,7 @@ func (h *AdminHandlers) saveDimensionalReportPreset(w http.ResponseWriter, r *ht
 	if !decodeDimensionalBody(w, r, &body, dimensionalReportPresetSchema) {
 		return
 	}
-	if err := store.SaveDimensionalReport(r.Context(), org, adminIDFromContext(r), isRoot(r), body); err != nil {
+	if err := store.SaveDimensionalReport(r.Context(), org, adminIDFromContext(r), body); err != nil {
 		h.writeDimensionalReportPresetError(w, r, err)
 		return
 	}
@@ -92,7 +92,7 @@ type dimensionalReportPresetPage struct {
 }
 
 func (h *AdminHandlers) runDimensionalReportPreset(w http.ResponseWriter, r *http.Request, store dimensionalReportPresetStore, org string, page int) {
-	rows, total, query, err := store.RunDimensionalReport(r.Context(), org, adminIDFromContext(r), isRoot(r), page)
+	rows, total, query, err := store.RunDimensionalReport(r.Context(), org, adminIDFromContext(r), page)
 	if err != nil {
 		h.writeDimensionalReportPresetError(w, r, err)
 		return

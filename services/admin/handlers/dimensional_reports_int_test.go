@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,52 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/stretchr/testify/require"
 )
+
+type reportSessionBarrierStore struct {
+	*adminstore.Store
+	afterValidation func(context.Context) error
+	once            sync.Once
+}
+
+func (s *reportSessionBarrierStore) GetAdminUserByID(ctx context.Context, id string) (*adminstore.AdminUser, error) {
+	user, err := s.Store.GetAdminUserByID(ctx, id)
+	if err == nil {
+		s.once.Do(func() { err = s.afterValidation(ctx) })
+	}
+	return user, err
+}
+
+func TestMountedSavedDimensionalReportRootDemotedBeforeSnapshot(t *testing.T) {
+	app := testdb.PostgresApp(t, "sg")
+	h, store := dbRBACRouter(t, app)
+	org, owner := savedReportOrg(t, store, "demoted")
+	require.NoError(t, store.DeleteOrgMembership(t.Context(), owner, org))
+	root := true
+	require.NoError(t, store.UpdateAdminUser(t.Context(), owner, nil, &root))
+	read := reportHTTPClient(t.Context(), h.SetupRouter(), sweepSessionCookie(t, "test-session-key", owner))
+	require.Equal(t, http.StatusNoContent, read(http.MethodPut, org, "", reportHTTPFixture).Code)
+
+	for _, tc := range []struct {
+		name, method string
+		change       func(context.Context) error
+	}{
+		{"GET demoted", http.MethodGet, func(ctx context.Context) error {
+			demoted := false
+			return store.UpdateAdminUser(ctx, owner, nil, &demoted)
+		}},
+		{"PUT deactivated", http.MethodPut, func(ctx context.Context) error {
+			return store.UpdateAdminUserActive(ctx, owner, false)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, store.UpdateAdminUser(t.Context(), owner, nil, &root))
+			fresh, _ := dbRBACRouter(t, app)
+			fresh.store = &reportSessionBarrierStore{Store: store, afterValidation: tc.change}
+			call := reportHTTPClient(t.Context(), fresh.SetupRouter(), sweepSessionCookie(t, "test-session-key", owner))
+			assertSavedReportNotFound(t, call(tc.method, org, "", reportHTTPFixture))
+		})
+	}
+}
 
 func TestMountedSavedDimensionalReport(t *testing.T) {
 	pool := testdb.Postgres(t)

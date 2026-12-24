@@ -208,7 +208,7 @@ func (s *Store) ListDimensionalMeters(ctx context.Context, orgID string) ([]Dime
 	return meters, nil
 }
 
-// Both page and count must see the same snapshot, including for empty pages.
+// Keep all organization-scoped statements on one repeatable-read snapshot.
 func (s *Store) withOrgReadSnapshot(ctx context.Context, orgID string, fn func(auditTx) error) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
