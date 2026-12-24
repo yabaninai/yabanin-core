@@ -3,6 +3,7 @@
 ![img.png](img.png)
 
 **Website:** <https://yabanin.ai>
+**Community:** <https://discord.gg/wDaz4v28x>
 Yabanin Core is a self-hosted AI gateway. Connect applications through
 OpenAI-compatible or Anthropic-compatible APIs, route requests to model
 providers, manage access and budgets, and inspect request logs and usage.
@@ -278,6 +279,7 @@ Restarting later reuses the layer cache and the named database volume, so
 | Inspect a local request log | [Spend audit](docs/audit.md) · [CLI](docs/cli.md) |
 | Deploy and operate | [Deployment](docs/deployment-options.md) · [Production runbook](docs/runbooks/production.md) |
 | Build and contribute | [Development](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) |
+| Ask a question or talk to the maintainers | [Discord](https://discord.gg/wDaz4v28x) |
 
 ## Build from source
 
@@ -291,6 +293,14 @@ make unified yb
 `yabanin` runs the server components, migrations, and bootstrap commands.
 `yb` provides operator commands. For service configuration and tests, see
 [Development](docs/DEVELOPMENT.md).
+
+## Community
+
+Questions, feature ideas and setup help go to the
+[Yabanin Discord](https://discord.gg/wDaz4v28x). Bugs are tracked in this
+repository's issues.
+Do not post suspected vulnerabilities publicly; use the process in
+[SECURITY.md](SECURITY.md).
 
 ## Security
 
