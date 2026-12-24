@@ -39,10 +39,10 @@ func runRoot(t *testing.T, prepare func(string)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(exe, data, 0o755); err != nil {
+	if err := os.WriteFile(exe, data, 0o701); err != nil { // #nosec G306 G703 -- The dropped UID must execute a fixed basename in the private MkdirTemp directory.
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o711); err != nil {
+	if err := os.Chmod(dir, 0o701); err != nil { // #nosec G302 -- The dropped UID needs traversal, not listing or write access.
 		t.Fatal(err)
 	}
 	runChild(t, exe, dir)
@@ -56,13 +56,21 @@ func runChild(t *testing.T, exe, dir string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-test.run="+strings.Join(parts, "/"))
+	args := []string{"-test.run=" + strings.Join(parts, "/")}
+	childCoverage, parentCoverage := coverageDirectories(t, dir)
+	if childCoverage != "" {
+		args = append(args, "-test.gocoverdir="+childCoverage)
+	}
+	cmd := exec.CommandContext(ctx, exe, args...) // #nosec G204 -- Runs this test binary with the quoted, anchored current test name and a fixture-owned coverage path, without a shell.
 	cmd.Env = append(os.Environ(), childCase+"="+t.Name(), childDir+"="+dir)
 	// Leaving NoSetGroups false clears inherited supplementary groups.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(append([]byte("\n"), out...), []byte("\n"+checked+"\n")) {
 		t.Fatalf("permission test child did not complete: %v\n%s", err, out)
+	}
+	if childCoverage != "" {
+		collectCounters(t, childCoverage, parentCoverage)
 	}
 }
 

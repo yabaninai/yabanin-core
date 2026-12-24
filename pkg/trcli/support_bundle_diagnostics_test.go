@@ -42,12 +42,17 @@ func runSupportDiagnostics(t *testing.T, args ...string) (string, string, error)
 func setSupportDiagnosticsHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	setSupportDiagnosticsEnv(t, home)
+	return home
+}
+
+func setSupportDiagnosticsEnv(t *testing.T, home string) {
+	t.Helper()
 	t.Setenv("HOME", home)
 	for _, name := range []string{"YABANIN_GATEWAY_URL", "YABANIN_ADMIN_URL", "YABANIN_API_KEY", "YABANIN_ORG"} {
 		t.Setenv(name, "")    // register restore of the operator's real value
 		_ = os.Unsetenv(name) // the fixture machine has none of them
 	}
-	return home
 }
 
 func guardDiagnosticsEgress(t *testing.T) *int {
@@ -543,7 +548,6 @@ func TestSupportDiagnostics_ProfileHealthStates(t *testing.T) {
 
 func supportDiagnosticsProfilePermissionFailure(t *testing.T) {
 	t.Helper()
-	setSupportDiagnosticsHome(t)
 	permissiontest.Run(t, func(home string) {
 		dir := filepath.Join(home, ".yabanin")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -558,7 +562,7 @@ func supportDiagnosticsProfilePermissionFailure(t *testing.T) {
 		// #nosec G302 -- Restore traversal for fixture cleanup.
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	}, func(home string) {
-		t.Setenv("HOME", home)
+		setSupportDiagnosticsEnv(t, home)
 		if _, err := os.ReadFile(configPath(home)); !os.IsPermission(err) {
 			t.Fatalf("profile read must receive a permission error, got %v", err)
 		}

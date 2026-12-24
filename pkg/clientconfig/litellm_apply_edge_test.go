@@ -382,7 +382,7 @@ func restrictPermissionTarget(t *testing.T, dir string) {
 		readOnlyDir(t, dir)
 		return
 	}
-	if err := os.Chmod(dir, 0o555); err != nil {
+	if err := os.Chmod(dir, 0o501); err != nil { // #nosec G302 -- The dropped UID must traverse the root-owned directory but cannot write to it.
 		t.Fatal(err)
 	}
 }
@@ -403,16 +403,21 @@ func runReadOnlyRollback(t *testing.T, report *LiteLLMMigrationReport, separateL
 			}
 		}
 		mustApply(t, report, targets)
-		if os.Geteuid() == 0 {
-			// The child must read both backups before reaching the denied rollback operation.
-			for _, target := range []string{targets.CatalogPath, targets.LedgerPath} {
-				if err := os.Chmod(LiteLLMApplyBackupPath(target), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
+		prepareRollbackChild(t, targets)
 		restrictPermissionTarget(t, filepath.Dir(blocked))
 	}, func(dir string) { check(permissionTargets(t, dir, separateLedger)) })
+}
+
+func prepareRollbackChild(t *testing.T, targets LiteLLMApplyTargets) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		return
+	}
+	for _, target := range []string{targets.CatalogPath, targets.LedgerPath} {
+		if err := os.Chown(LiteLLMApplyBackupPath(target), 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestPreviewRefusesInvalidCurrentCatalog(t *testing.T) {
