@@ -9,8 +9,8 @@ import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import type { ComponentType } from 'react'
 import { fetchCreditTransactions, fetchLowBalanceOrgs } from './credits.ts'
-import { fetchDimensionalComponents, hasNextDimensionalPage, type DimensionalPage } from './dimensions.ts'
-import { ApiError } from './transport.ts'
+import { fetchDimensionalComponents, fetchDimensionalReport, hasNextDimensionalPage, saveDimensionalReport, type DimensionalPage } from './dimensions.ts'
+import { ApiError, resetCsrf } from './transport.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dashboardRoot = join(here, '..', '..')
@@ -19,6 +19,7 @@ let DimensionalComponentsResult: ComponentType<{
   data: DimensionalPage
   page: number
   onPageChange: (page: number) => void
+  showProvenance?: boolean
 }>
 
 before(async () => {
@@ -54,6 +55,7 @@ await renderI18n.use(initReactI18next).init({
       emptyPage: 'This page has no observations, but {{total}} exist in this scope.',
       page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
       previous: 'Previous page', next: 'Next page',
+      reportProvenance: 'Method and factor version',
     },
     states: { noData: 'No data' },
   } } },
@@ -105,6 +107,55 @@ const dimensionalRow = {
   event_time: '2026-12-01T00:00:00Z', effective_time: '2026-12-01T00:00:00Z',
   boundary: 'measurement', lifecycle: 'final',
 }
+
+const savedReport = {
+  org_id: dimensionalOrg, tenant_id: dimensionalOrg, request_id: 'req & 1',
+  from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', definition_version: 1,
+  total: 1, components: [dimensionalRow],
+}
+
+test('saved report PUT sends the exact request and time filters with CSRF', async () => {
+  resetCsrf()
+  const definition = { request_id: 'req & 1', from: '2026-12-01T00:00:00.000000001Z', to: '2026-12-02T00:00:00Z' }
+  let writes = 0
+  globalThis.fetch = async (input, init) => {
+    if (input === '/auth/csrf') return Response.json({ csrf_token: 'fixture-csrf' })
+    writes++
+    assert.equal(String(input), `/api/admin/dimensions/report?org_id=${dimensionalOrg}`)
+    assert.equal(init?.method, 'PUT')
+    assert.equal(new Headers(init?.headers).get('X-CSRF-Token'), 'fixture-csrf')
+    assert.deepEqual(JSON.parse(String(init?.body)), definition)
+    return new Response(null, { status: 204 })
+  }
+  await saveDimensionalReport(dimensionalOrg, definition)
+  assert.equal(writes, 1)
+  resetCsrf()
+})
+
+test('saved report reopens by organization and page without overriding its persisted scope', async () => {
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), `/api/admin/dimensions/report?org_id=${dimensionalOrg}&page=1`)
+    assert.equal(init?.cache, 'no-store')
+    return Response.json(savedReport)
+  }
+  const data = await fetchDimensionalReport(dimensionalOrg, 1)
+  const rendered = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data, page: 1, onPageChange: () => {}, showProvenance: true }),
+  ))
+  assert.match(rendered, /req &amp; 1/)
+  assert.match(rendered, /9007199254740993\.000001/)
+  assert.match(rendered, /kWh/)
+  assert.match(rendered, /measured · v1/)
+})
+
+test('saved report rejects a different tenant, unknown definition version and revoked scope', async () => {
+  response({ ...savedReport, tenant_id: foreignDimensionalOrg })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), /Invalid dimensional component response/)
+  response({ ...savedReport, definition_version: 2 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), /Invalid saved dimensional report response/)
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), error => error instanceof ApiError && error.status === 404)
+})
 
 test('dimensional read sends the selected scope and preserves decimal text', async () => {
   let actual = ''

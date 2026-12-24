@@ -51,7 +51,7 @@ func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 43, up1.Version, "the fresh install must land at the current head")
+	require.EqualValues(t, 44, up1.Version, "the fresh install must land at the current head")
 	requireTableExists(t, connStr, "dimensional_methods")
 	requireMethodColumn(t, ctx, p, true)
 	requireMethodForeignKeyNamed(t, ctx, p)
@@ -105,7 +105,7 @@ func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
 
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 43, up2.Version)
+	require.EqualValues(t, 44, up2.Version)
 	requireTableExists(t, connStr, "dimensional_methods")
 	requireMethodColumn(t, ctx, p, true)
 	var methods int64

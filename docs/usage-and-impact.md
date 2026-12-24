@@ -207,6 +207,32 @@ orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
 refuses its exact replay fail-closed instead of guessing lineage.
 
+### Saved observation report
+
+On **Cost**, save or reopen one private report per administrator and organization.
+The version-1 definition pins a request ID and a half-open event-time window
+`[from, to)` of at most 31 days in the organization's default tenant. It stores
+the definition, not a snapshot of the observations. Reopening reads current
+records and keeps their meter, unit, precision, method and factor version; it
+does not compute totals, convert units or export CSV.
+
+Machine clients use the same admin session API: `PUT
+/api/admin/dimensions/report?org_id=<uuid>` with CSRF and a JSON body containing
+`request_id`, `from`, and `to` (RFC3339 with at most nine fractional digits), then
+`GET /api/admin/dimensions/report?org_id=<uuid>&page=1`. Each GET checks the
+current `analytics.read` grant (or platform-root status) for the addressed
+organization and only reads the authenticated caller's slot there. The grant,
+definition and results are read from one database snapshot. A revocation
+committed before that snapshot denies the read; results already read are not
+recalled. Missing and unauthorized reports both return `404`. The optional
+page number does not change the saved filters; attempts to override filters
+are rejected. Gateway and agent keys are not admin sessions.
+
+Migration 0044 adds only the report definition table; apply it before running the
+new admin service. There is no backfill and older services can ignore the table.
+Stop report readers and writers before downgrading and back up definitions if
+needed: rollback drops saved reports, not observations.
+
 ### Calculation methods (versioned data)
 
 A calculation method is stored as data, not code: a strict JSON document

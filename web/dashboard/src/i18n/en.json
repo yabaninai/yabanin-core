@@ -27,7 +27,17 @@
     "meter": "Meter",
     "value": "Value",
     "unit": "Unit",
-    "precision": "Precision"
+    "precision": "Precision",
+    "reportTitle": "Saved observation report",
+    "reportHelp": "Save or replace your private report for this organization. Enter a request ID and an RFC3339 event-time window of at most 31 days.",
+    "reportFrom": "From (inclusive)",
+    "reportTo": "To (exclusive)",
+    "reportSave": "Save and open report",
+    "reportOpen": "Open saved report",
+    "reportUnavailable": "No saved report is available in this organization, or you no longer have access.",
+    "reportSaveFailed": "Could not confirm the report was saved. Reopen it to check.",
+    "reportWindow": "Definition v{{version}} · From {{from}} (inclusive) to {{to}} (exclusive) · {{total}} observations",
+    "reportProvenance": "Method · Factor version"
   },
   "session": {
     "expiredTitle": "Session expired",

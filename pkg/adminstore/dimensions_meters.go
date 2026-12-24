@@ -402,14 +402,25 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 	var components []dimensions.Component
 	var total int64
 	err := s.withOrgReadSnapshot(ctx, orgID, func(tx auditTx) error {
-		where, args := dimensionalWindowWhere(orgID, q)
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
-			return fmt.Errorf("count dimensional components: %w", err)
-		}
-		filters := DimensionalComponentFilters{PageFilter: q.PageFilter}
-		return listDimensionalComponents(ctx, tx, where, args, filters, &components)
+		var err error
+		components, total, err = queryDimensionalPage(ctx, tx, orgID, q)
+		return err
 	})
 	if err != nil {
+		return nil, 0, err
+	}
+	return components, total, nil
+}
+
+func queryDimensionalPage(ctx context.Context, tx auditTx, orgID string, q DimensionalComponentQuery) ([]dimensions.Component, int64, error) {
+	where, args := dimensionalWindowWhere(orgID, q)
+	var total int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count dimensional components: %w", err)
+	}
+	var components []dimensions.Component
+	filters := DimensionalComponentFilters{PageFilter: q.PageFilter}
+	if err := listDimensionalComponents(ctx, tx, where, args, filters, &components); err != nil {
 		return nil, 0, err
 	}
 	if components == nil {

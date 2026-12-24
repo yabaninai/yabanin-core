@@ -1,0 +1,131 @@
+package adminstore
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/reireirei/yabanin/pkg/dimensions"
+)
+
+const reportOwnerFixture = "22222222-2222-2222-2222-222222222222"
+
+func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T) {
+	quantity := "12.340001"
+	row := dimensionalFakeRow(&quantity, nil, nil, dimensions.PrecisionEstimated, dimensions.LifecycleProvisional, "", nil, nil)
+	row[0], row[3], row[5], row[6] = dimensionalTestOrg, "same-request", "energy.grid", "Wh"
+	queries := 0
+	tx := &policyTxDouble{
+		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+			queries++
+			switch queries {
+			case 1:
+				require.Contains(t, sql, "FROM admin_org_memberships")
+				return reportMembershipRow{role: RoleReader}
+			case 2:
+				require.Contains(t, sql, "WHERE org_id = $1::uuid AND owner_id = $2::uuid")
+				require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
+				return &meterLatestRow{row: []any{1, "same-request", "2026-11-24T00:00:00.000000001Z", "2026-11-25T00:00:00Z"}}
+			default:
+				require.Equal(t, []any{dimensionalTestOrg, dimensionalTestOrg, "same-request", "1795478400", int32(1), "1795564800", int32(0)}, args)
+				return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
+			}
+		},
+		queryFn: func(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
+			require.Equal(t, []any{50, 0}, args[len(args)-2:])
+			return &dimensionalRowsFake{rows: [][]any{row}}, nil
+		},
+	}
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+	rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, false, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, "2026-11-24 00:00:00.000000001 +0000 UTC", query.From.String())
+	require.Len(t, rows, 1)
+	require.Equal(t, []any{"same-request", "energy.grid", "Wh", "12.340001", dimensions.PrecisionEstimated, "provider-report"},
+		[]any{rows[0].RequestID, rows[0].Meter, rows[0].Unit, rows[0].Quantity.String(), rows[0].Precision, rows[0].Method})
+}
+
+func TestSavedDimensionalReportCanonicalScope(t *testing.T) {
+	report, err := CanonicalDimensionalReport(DimensionalReport{
+		RequestID: "same-request", From: "2026-12-01T01:00:00.000000001+01:00", To: "2026-12-02T00:00:00Z",
+	})
+	require.NoError(t, err)
+	require.Equal(t, DimensionalReport{
+		RequestID: "same-request", From: "2026-12-01T00:00:00.000000001Z", To: "2026-12-02T00:00:00Z",
+	}, report)
+}
+
+func TestSavedDimensionalReportUnboundedScopesRefused(t *testing.T) {
+	const start = "2026-12-01T00:00:00Z"
+	for _, tc := range []struct {
+		name string
+		body DimensionalReport
+	}{
+		{"missing request", DimensionalReport{From: start, To: "2026-12-02T00:00:00Z"}},
+		{"missing end", DimensionalReport{RequestID: "same-request", From: start}},
+		{"empty window", DimensionalReport{RequestID: "same-request", From: start, To: start}},
+		{"too long", DimensionalReport{RequestID: "same-request", From: start, To: "2027-01-01T00:00:00.000000001Z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CanonicalDimensionalReport(tc.body)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *testing.T) {
+	unavailable := errors.New("membership unavailable")
+	for _, tc := range []struct {
+		name string
+		role OrgRole
+		err  error
+		want error
+	}{
+		{"revoked", "", pgx.ErrNoRows, ErrNotFound},
+		{"downgraded", RolePartner, nil, ErrNotFound},
+		{"lookup failure", "", unavailable, unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads []string
+			tx := &policyTxDouble{
+				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+					reads = append(reads, sql)
+					require.Equal(t, []any{reportOwnerFixture, dimensionalTestOrg}, args)
+					return reportMembershipRow{role: tc.role, err: tc.err}
+				},
+				queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+					t.Fatal("denied request entered the observation reader")
+					return nil, nil
+				},
+			}
+			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+			rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, false, 1)
+			require.ErrorIs(t, err, tc.want)
+			require.Empty(t, rows)
+			require.Zero(t, total)
+			require.Zero(t, query)
+			require.Len(t, reads, 1)
+			require.True(t, strings.Contains(reads[0], "FROM admin_org_memberships"))
+		})
+	}
+}
+
+type reportMembershipRow struct {
+	role OrgRole
+	err  error
+}
+
+func (r reportMembershipRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*string) = reportOwnerFixture
+	*dest[1].(*string) = dimensionalTestOrg
+	*dest[2].(*OrgRole) = r.role
+	return nil
+}
