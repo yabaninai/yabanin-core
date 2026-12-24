@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reireirei/yabanin/internal/permissiontest"
 	"github.com/reireirei/yabanin/pkg/upstream"
 )
 
@@ -328,39 +329,90 @@ func TestRollbackReadOnlyDirectory(t *testing.T) {
 	report := edgeReport(t)
 
 	t.Run("remove created catalog fails", func(t *testing.T) {
-		dir := t.TempDir()
-		targets := applyTargetsIn(t, dir)
-		mustApply(t, report, targets)
-		readOnlyDir(t, dir)
-
-		_, err := LiteLLMRollback(targets)
-		if err == nil || !strings.Contains(err.Error(), "remove created catalog") {
-			t.Fatalf("rollback readonly: err=%v", err)
-		}
-		// The catalog survives; both backups are kept.
-		if _, statErr := os.Stat(targets.CatalogPath); statErr != nil {
-			t.Fatalf("catalog removed by failed rollback: %v", statErr)
-		}
+		runReadOnlyRollback(t, report, false, nil, func(targets LiteLLMApplyTargets) {
+			_, err := LiteLLMRollback(targets)
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "remove created catalog") {
+				t.Fatalf("rollback readonly: err=%v", err)
+			}
+			// The catalog survives; both backups are kept.
+			if _, statErr := os.Stat(targets.CatalogPath); statErr != nil {
+				t.Fatalf("catalog removed by failed rollback: %v", statErr)
+			}
+		})
 	})
 
 	t.Run("restore catalog fails", func(t *testing.T) {
-		dir := t.TempDir()
-		targets := applyTargetsIn(t, dir)
 		seed := []byte(`{"schema_version":2,"version":"import-test","source":"edge-test"}`)
-		if err := os.WriteFile(targets.CatalogPath, seed, 0o600); err != nil {
-			t.Fatalf("seed catalog: %v", err)
+		runReadOnlyRollback(t, report, false, seed, func(targets LiteLLMApplyTargets) {
+			_, err := LiteLLMRollback(targets)
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "restore catalog") || !strings.Contains(err.Error(), "backups kept") {
+				t.Fatalf("rollback readonly restore: err=%v", err)
+			}
+			if _, statErr := os.Stat(targets.CatalogPath + ".litellm-backup"); statErr != nil {
+				t.Fatalf("backups not kept after failed restore: %v", statErr)
+			}
+		})
+	})
+}
+
+func permissionTargets(t *testing.T, dir string, separateLedger bool) LiteLLMApplyTargets {
+	t.Helper()
+	targets := applyTargetsIn(t, filepath.Join(dir, "catalog"))
+	if separateLedger {
+		targets.LedgerPath = filepath.Join(dir, "ledger", "ledger.json")
+	}
+	return targets
+}
+
+func makePermissionDir(t *testing.T, path string, writableInChild bool) {
+	t.Helper()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if writableInChild && os.Geteuid() == 0 {
+		if err := os.Chown(path, 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func restrictPermissionTarget(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		readOnlyDir(t, dir)
+		return
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runReadOnlyRollback(t *testing.T, report *LiteLLMMigrationReport, separateLedger bool, seed []byte, check func(LiteLLMApplyTargets)) {
+	t.Helper()
+	permissiontest.Run(t, func(dir string) {
+		targets := permissionTargets(t, dir, separateLedger)
+		makePermissionDir(t, filepath.Dir(targets.CatalogPath), separateLedger)
+		blocked := targets.CatalogPath
+		if separateLedger {
+			blocked = targets.LedgerPath
+			makePermissionDir(t, filepath.Dir(blocked), false)
+		}
+		if seed != nil {
+			if err := os.WriteFile(blocked, seed, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		mustApply(t, report, targets)
-		readOnlyDir(t, dir)
-
-		_, err := LiteLLMRollback(targets)
-		if err == nil || !strings.Contains(err.Error(), "restore catalog") || !strings.Contains(err.Error(), "backups kept") {
-			t.Fatalf("rollback readonly restore: err=%v", err)
+		if os.Geteuid() == 0 {
+			// The child must read both backups before reaching the denied rollback operation.
+			for _, target := range []string{targets.CatalogPath, targets.LedgerPath} {
+				if err := os.Chmod(LiteLLMApplyBackupPath(target), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		if _, statErr := os.Stat(targets.CatalogPath + ".litellm-backup"); statErr != nil {
-			t.Fatalf("backups not kept after failed restore: %v", statErr)
-		}
-	})
+		restrictPermissionTarget(t, filepath.Dir(blocked))
+	}, func(dir string) { check(permissionTargets(t, dir, separateLedger)) })
 }
 
 func TestPreviewRefusesInvalidCurrentCatalog(t *testing.T) {
@@ -632,57 +684,45 @@ func TestApplyLedgerBackupWriteFailure(t *testing.T) {
 	// The ledger lives in an unwritable directory: the ledger backup write
 	// fails after the catalog backup succeeded, and the apply removes the
 	// catalog backup again (all-or-nothing attempt).
-	dirA, dirB := t.TempDir(), t.TempDir()
-	catalogPath := filepath.Join(dirA, "catalog.json")
-	ledgerPath := filepath.Join(dirB, "ledger.json")
-	readOnlyDir(t, dirB)
-
-	_, err := LiteLLMApply(edgeReport(t), LiteLLMApplyTargets{CatalogPath: catalogPath, LedgerPath: ledgerPath})
-	if err == nil || !strings.Contains(err.Error(), "write ledger backup") || !strings.Contains(err.Error(), "nothing was changed") {
-		t.Fatalf("ledger backup failure: err=%v", err)
-	}
-	if _, statErr := os.Stat(catalogPath + ".litellm-backup"); !os.IsNotExist(statErr) {
-		t.Fatalf("catalog backup must be removed after failed ledger backup: %v", statErr)
-	}
+	permissiontest.Run(t, func(dir string) {
+		targets := permissionTargets(t, dir, true)
+		makePermissionDir(t, filepath.Dir(targets.CatalogPath), true)
+		makePermissionDir(t, filepath.Dir(targets.LedgerPath), false)
+		restrictPermissionTarget(t, filepath.Dir(targets.LedgerPath))
+	}, func(dir string) {
+		targets := permissionTargets(t, dir, true)
+		_, err := LiteLLMApply(edgeReport(t), targets)
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "write ledger backup") || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Fatalf("ledger backup failure: err=%v", err)
+		}
+		if _, statErr := os.Stat(targets.CatalogPath + ".litellm-backup"); !os.IsNotExist(statErr) {
+			t.Fatalf("catalog backup must be removed after failed ledger backup: %v", statErr)
+		}
+	})
 }
 
 func TestRollbackLedgerDirectoryFailures(t *testing.T) {
 	report := edgeReport(t)
 
 	t.Run("remove created ledger fails", func(t *testing.T) {
-		dirA, dirB := t.TempDir(), t.TempDir()
-		targets := LiteLLMApplyTargets{
-			CatalogPath: filepath.Join(dirA, "catalog.json"),
-			LedgerPath:  filepath.Join(dirB, "ledger.json"),
-		}
-		mustApply(t, report, targets) // ledger was created (absent pre-state)
-		readOnlyDir(t, dirB)
-
-		_, err := LiteLLMRollback(targets)
-		if err == nil || !strings.Contains(err.Error(), "remove created ledger") || !strings.Contains(err.Error(), "catalog already restored") {
-			t.Fatalf("rollback ledger remove failure: err=%v", err)
-		}
-		if _, statErr := os.Stat(targets.LedgerPath); statErr != nil {
-			t.Fatalf("ledger must survive the failed removal: %v", statErr)
-		}
+		runReadOnlyRollback(t, report, true, nil, func(targets LiteLLMApplyTargets) {
+			_, err := LiteLLMRollback(targets)
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "remove created ledger") || !strings.Contains(err.Error(), "catalog already restored") {
+				t.Fatalf("rollback ledger remove failure: err=%v", err)
+			}
+			if _, statErr := os.Stat(targets.LedgerPath); statErr != nil {
+				t.Fatalf("ledger must survive the failed removal: %v", statErr)
+			}
+		})
 	})
 
 	t.Run("restore ledger fails", func(t *testing.T) {
-		dirA, dirB := t.TempDir(), t.TempDir()
-		targets := LiteLLMApplyTargets{
-			CatalogPath: filepath.Join(dirA, "catalog.json"),
-			LedgerPath:  filepath.Join(dirB, "ledger.json"),
-		}
-		if err := os.WriteFile(targets.LedgerPath, []byte("{\"schema\":1}\n"), 0o600); err != nil {
-			t.Fatalf("seed ledger: %v", err)
-		}
-		mustApply(t, report, targets) // ledger existed (non-empty backup)
-		readOnlyDir(t, dirB)
-
-		_, err := LiteLLMRollback(targets)
-		if err == nil || !strings.Contains(err.Error(), "restore ledger") || !strings.Contains(err.Error(), "catalog restored; backups kept") {
-			t.Fatalf("rollback ledger restore failure: err=%v", err)
-		}
+		runReadOnlyRollback(t, report, true, []byte("{\"schema\":1}\n"), func(targets LiteLLMApplyTargets) {
+			_, err := LiteLLMRollback(targets)
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "restore ledger") || !strings.Contains(err.Error(), "catalog restored; backups kept") {
+				t.Fatalf("rollback ledger restore failure: err=%v", err)
+			}
+		})
 	})
 }
 
