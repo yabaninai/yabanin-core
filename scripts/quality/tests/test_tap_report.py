@@ -280,7 +280,8 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(failed.stdout.strip(), "a test failed: 'not ok 1 - a test'")
 
     def test_a_report_that_cannot_be_read_is_refused_by_name(self):
-        temp = tempfile.TemporaryDirectory(prefix="tap-report-")
+        # Python resolves the script to an absolute path even with a relative argument.
+        temp = tempfile.TemporaryDirectory(prefix="tap-report-", dir="/tmp" if sys.platform == "linux" and os.geteuid() == 0 else None)
         self.addCleanup(temp.cleanup)
         locked = Path(temp.name) / "locked.tap"
         locked.write_text(PASSING, encoding="utf-8")

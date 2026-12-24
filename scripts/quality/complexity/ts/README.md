@@ -279,6 +279,9 @@ scenarios, plus gate-wiring repos embedding an analyzer copy) and asserts
   bodies, async function and async arrow bodies; body-hash stability
   under a whitespace/comment-only reformat; byte-determinism of two
   consecutive runs (C7);
+- C17 uses the main repo: an unreadable changed file exits 2 and names the
+  file. The analyzer child drops root privileges when needed. Run just this
+  control with `node scripts/quality/tests/complexity/ts_fixture_runner.mjs --c17`;
 - the receipt repo (`ts_fixtures/receipt/`) pins receipt enforcement: C8 —
   a valid stronger-model receipt clears the single review-band function
   (exit 0, `review: receipt-recorded`); R1–R10 and R12–R15 — receipts
@@ -300,9 +303,7 @@ scenarios, plus gate-wiring repos embedding an analyzer copy) and asserts
   `legacyHeavyRenamed` (reformatted body, status moved) untruncated with
   per-kind counts; C16 — a function declaration renamed into a const
   function expression and a default export renamed into a re-exported
-  arrow both stay moves; C17 — an unreadable changed file exits 2 naming
-  the file (the analyzer child drops root privileges when needed). Run just
-  this control with `node scripts/quality/tests/complexity/ts_fixture_runner.mjs --c17`;
+  arrow both stay moves;
 - mutation guards: every guarded control has a mutant (M1a–M6,
   M-switch/M-catch/M-class/M-async, plus M-receipt bound to R1 and M-dup
   bound to C14) that disables exactly one counting, extraction, receipt or
