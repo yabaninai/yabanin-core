@@ -102,17 +102,23 @@ func TestMountedSavedDimensionalReport(t *testing.T) {
 }
 
 type reportDefinitionBarrier struct {
-	beforeDefinition func(context.Context)
+	afterAuthorization func(context.Context)
 }
 
+type reportAuthorizationTraceKey struct{}
+
 func (b reportDefinitionBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(query.SQL, "FROM dimensional_reports") {
-		b.beforeDefinition(ctx)
+	if strings.Contains(query.SQL, "JOIN admin_org_memberships") {
+		return context.WithValue(ctx, reportAuthorizationTraceKey{}, true)
 	}
 	return ctx
 }
 
-func (reportDefinitionBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (b reportDefinitionBarrier) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if query.Err == nil && ctx.Value(reportAuthorizationTraceKey{}) == true {
+		b.afterAuthorization(ctx)
+	}
+}
 
 func assertSavedReportRevocationSnapshot(t *testing.T, ownerPool, app *pgxpool.Pool, org, owner string) {
 	t.Helper()
@@ -120,7 +126,7 @@ func assertSavedReportRevocationSnapshot(t *testing.T, ownerPool, app *pgxpool.P
 	defer cancel()
 	var barrierCalls int
 	cfg := app.Config()
-	cfg.ConnConfig.Tracer = reportDefinitionBarrier{beforeDefinition: func(ctx context.Context) {
+	cfg.ConnConfig.Tracer = reportDefinitionBarrier{afterAuthorization: func(ctx context.Context) {
 		barrierCalls++
 		if barrierCalls == 1 {
 			revokeAndReplaceSavedReport(t, ctx, ownerPool, org, owner)
@@ -133,7 +139,7 @@ func assertSavedReportRevocationSnapshot(t *testing.T, ownerPool, app *pgxpool.P
 	read := reportHTTPClient(ctx, h.SetupRouter(), sweepSessionCookie(t, "test-session-key", owner))
 	assertSavedReportResult(t, read(http.MethodGet, org, "", ""), org)
 	assertSavedReportNotFound(t, read(http.MethodGet, org, "", ""))
-	require.Equal(t, 1, barrierCalls, "the denied snapshot must not query the definition")
+	require.Equal(t, 2, barrierCalls, "both requests must check authorization")
 
 	_, err = store.SetOrgMembership(ctx, owner, org, adminstore.RoleReader)
 	require.NoError(t, err)
