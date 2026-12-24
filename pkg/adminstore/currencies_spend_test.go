@@ -112,7 +112,26 @@ func (fx spendFixtures) usageRow() pgx.Row {
 	if total == nil {
 		total = new(big.Int).Add(big.NewInt(fx.exactTok), big.NewInt(fx.estTok))
 	}
-	return &mockPGXRow{data: [][]interface{}{{pgtype.Numeric{Int: total, Valid: true}, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried, fx.estCostRows, fx.invalidTok}}}
+	return spendUsageFixtureRow{
+		tokens: pgtype.Numeric{Int: total, Valid: true},
+		other:  mockPGXRow{data: [][]interface{}{{fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried, fx.estCostRows, fx.invalidTok}}},
+	}
+}
+
+type spendUsageFixtureRow struct {
+	tokens pgtype.Numeric
+	other  mockPGXRow
+}
+
+func (r spendUsageFixtureRow) Scan(dest ...any) error {
+	encoded, err := pgtype.NewMap().Encode(pgtype.NumericOID, pgtype.BinaryFormatCode, r.tokens, nil)
+	if err != nil {
+		return err
+	}
+	if err := pgtype.NewMap().Scan(pgtype.NumericOID, pgtype.BinaryFormatCode, encoded, dest[0]); err != nil {
+		return err
+	}
+	return r.other.Scan(dest[1:]...)
 }
 
 func runSpendRollup(t *testing.T, fx spendFixtures) *UnitSpendRollup {
