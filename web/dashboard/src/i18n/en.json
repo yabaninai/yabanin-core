@@ -12,6 +12,7 @@
   "dimensional": {
     "title": "Dimensional observations",
     "description": "Stored observations, not a priced cost or a reconciliation. The cost provider and days filters do not apply to this read.",
+    "pairHelp": "Both fields are optional together. If you use the filter, enter both meter and unit. Matching is exact and case-sensitive. Clear both fields to remove the filter.",
     "requestFilter": "Request ID (optional)",
     "apply": "Apply request filter",
     "loading": "Loading observations for the selected scope…",

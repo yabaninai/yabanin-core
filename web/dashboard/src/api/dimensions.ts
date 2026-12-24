@@ -64,12 +64,16 @@ function matchesMeterUnit(result: DimensionalPage, group?: DimensionalMeterUnitF
     result.components.every(row => row.meter === group.meter && row.unit === group.unit)
 }
 
+function hasPageEnvelope(result: DimensionalPage, org: string, request: string): boolean {
+  return !!result && result.org_id === org && result.tenant_id === org &&
+    result.request_id === (request || undefined) &&
+    Number.isSafeInteger(result.total) && result.total >= 0 && Array.isArray(result.components)
+}
+
 function decodePage(result: DimensionalPage, org: string, request: string, group?: DimensionalMeterUnitFilter): DimensionalPage {
   const canonicalOrg = canonicalOrgId(org)
-  if (!result || result.org_id !== canonicalOrg || result.tenant_id !== canonicalOrg ||
-      !Number.isSafeInteger(result.total) || result.total < 0 ||
-      result.request_id !== (request || undefined) ||
-      !Array.isArray(result.components) || !result.components.every(row => inScope(row, canonicalOrg, request)) ||
+  if (!hasPageEnvelope(result, canonicalOrg, request) ||
+      !result.components.every(row => inScope(row, canonicalOrg, request)) ||
       !matchesMeterUnit(result, group)) {
     throw new Error('Invalid dimensional component response')
   }
