@@ -55,7 +55,7 @@ await renderI18n.use(initReactI18next).init({
       page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
       previous: 'Previous page', next: 'Next page',
     },
-    states: { noData: 'No data' },
+    states: { noData: 'No data' }, common: { unknown: 'Unknown' },
   } } },
   interpolation: { escapeValue: false },
   react: { useSuspense: false },
@@ -126,6 +126,37 @@ test('dimensional read sends the selected scope and preserves decimal text', asy
   assert.equal(page.tenant_id, dimensionalOrg)
   assert.equal(page.components[0].quantity, '9007199254740993.000001')
   assert.equal(page.components[1].quantity, undefined)
+})
+
+test('dimensional meter and unit scope preserves known and unknown rows', async () => {
+  const group = { meter: 'usage.cost', unit: 'USD' }
+  const exact = { ...dimensionalRow, ...group, quantity: '0.02', precision: 'exact' }
+  const unknown = { ...exact, component_id: 'unknown', quantity: undefined, precision: 'unknown' }
+  const payload = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, ...group, total: 2, components: [exact, unknown] }
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'https://example.test')
+    assert.equal(url.searchParams.get('meter'), 'usage.cost')
+    assert.equal(url.searchParams.get('unit'), 'USD')
+    return Response.json(payload)
+  }
+  const page = await fetchDimensionalComponents(dimensionalOrg, '', 1, { group })
+  assert.equal(page.total, 2)
+  assert.deepEqual(page.components.map(row => [row.quantity, row.precision]), [['0.02', 'exact'], [undefined, 'unknown']])
+  const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data: page, page: 1, onPageChange: () => {} }),
+  ))
+  assert.match(html, /<dt>Meter:<\/dt><dd>usage\.cost<\/dd><dt>Unit:<\/dt><dd>USD<\/dd>/)
+  assert.match(html, /<td>0\.02<\/td><td>USD<\/td><td>exact<\/td>/)
+  assert.match(html, /<td>Unknown<\/td><td>USD<\/td><td>unknown<\/td>/)
+
+  for (const invalid of [
+    { ...payload, unit: undefined },
+    { ...payload, components: [exact, { ...unknown, unit: 'EUR' }] },
+    { ...payload, components: [exact, { ...unknown, meter: 'usage.baseline' }] },
+  ]) {
+    response(invalid)
+    await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1, { group }), /Invalid dimensional component response/)
+  }
 })
 
 test('dimensional denial and malformed numeric quantities are not empty success', async () => {

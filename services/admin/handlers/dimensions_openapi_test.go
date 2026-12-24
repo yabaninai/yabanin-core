@@ -101,7 +101,7 @@ func TestDimensionalComponents_DocumentedFiltersMatchTheRead(t *testing.T) {
 		}
 	}
 	slices.Sort(documented)
-	if want := []string{"csv_external_id", "from", "org_id", "page", "page_size", "request_id", "tenant_id", "to"}; !slices.Equal(documented, want) {
+	if want := []string{"csv_external_id", "from", "meter", "org_id", "page", "page_size", "request_id", "tenant_id", "to", "unit"}; !slices.Equal(documented, want) {
 		t.Errorf("documented query parameters = %v, want exactly the ones the handler binds %v", documented, want)
 	}
 	for _, contract := range []string{"appear once", "non-empty", "identifier", "echoed", "reconciled"} {
