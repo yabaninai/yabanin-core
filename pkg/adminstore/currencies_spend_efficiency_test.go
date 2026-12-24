@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/reireirei/yabanin/pkg/provider"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,22 +21,6 @@ func TestSpendEfficiencyRates(t *testing.T) {
 	  "per_1000_tokens":{"amount":0.5,"fidelity":"estimated","denominator_definition":"input_plus_output_tokens","denominator_count":1500,"scale":1000,"denominator_covered_request_rows":3},
 	  "per_successful_task":{"amount":null,"fidelity":"unknown","denominator_definition":"successful_tasks","denominator_count":null,"scale":1,"denominator_covered_request_rows":0}
 	}`, string(wire))
-}
-
-func TestSpendEfficiencyProviderUsage(t *testing.T) {
-	u := (provider.OpenAI{}).ParseUsage([]byte(`{"usage":{"prompt_tokens":1.5,"completion_tokens":500}}`))
-	f := spendFixtures{requests: 1, totalUSD: 0.25}
-	switch u.Source {
-	case provider.UsageSourceProvider:
-		f.exactTok = u.PromptTokens + u.CompletionTokens
-	case provider.UsageSourceNone:
-		f.unknownTok = 1
-	default:
-		t.Fatalf("unexpected producer provenance: %q", u.Source)
-	}
-	e := runSpendRollup(t, f).Efficiency
-	require.Equal(t, 0.25, *e.PerRequest.Amount)
-	assertUncoveredTokenRate(t, e.PerThousandTokens, 0)
 }
 
 func TestSpendEfficiencySeparatesCostAndTokenProvenance(t *testing.T) {

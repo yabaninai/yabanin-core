@@ -4214,11 +4214,12 @@ paths:
                         allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                       per_1000_tokens:
                         description: >-
-                          USD per 1000 input plus output tokens. Coverage uses stored provider or estimated usage provenance
-                          (legacy null is treated as provider) and non-negative stored input and output counts. Validated provider
-                          parsers require both counts as non-negative integers that fit the stored int32 fields; older rows
-                          cannot be revalidated against the original payload. The unscaled count is null if any row is
-                          uncovered or the total cannot fit in int64.
+                          USD per 1000 input plus output tokens. Coverage and fidelity reflect stored request-log counts and
+                          provenance, not re-validation of the original provider payload. Covered rows have non-negative input
+                          and output counts and provider or estimated usage provenance (legacy null is treated as provider).
+                          A malformed provider-reported count stored as zero by a parser is indistinguishable from a real zero.
+                          Provider-side validation is tracked separately. The unscaled count is null if any row is uncovered
+                          or the total cannot fit in int64.
                         allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                       per_successful_task:
                         description: Unknown; request logs do not record task outcomes. Denominator count and amount are null and coverage is zero.

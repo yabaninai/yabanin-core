@@ -58,15 +58,16 @@ rows and 1,000 for tokens. The API computes the rate in `float64` without
 rounding to cents; the dashboard displays up to ten significant digits.
 
 A rate is unknown when any actual cost is unusable or the denominator is
-missing or zero. The token rate covers rows with stored `provider` or
-`estimated` usage and non-negative stored input and output counts. The
-provider parsers require both counts as non-negative integers that fit the
-stored 32-bit fields before marking usage provider-reported. The rollup
-cannot revalidate older rows against original provider payloads and still
-treats legacy null provenance as `provider`. Any uncovered row makes the
-token denominator null without affecting the request denominator or the
-legacy totals. Legacy costs and priced costs based on estimated usage
-carry estimated fidelity into both rates. Estimated usage with independently
+missing or zero. Token-rate coverage and fidelity reflect stored request-log
+counts and provenance, not re-validation of the original provider payload.
+Covered rows have non-negative input and output counts and `provider` or
+`estimated` usage provenance; legacy null provenance is treated as `provider`.
+A malformed provider-reported count stored as zero by a parser is
+indistinguishable from a real zero. Provider-side validation is tracked
+separately. Any uncovered row makes the token denominator null without
+affecting the request denominator or the legacy totals. Legacy costs and
+priced costs based on estimated usage carry estimated fidelity into both
+rates. Estimated usage with independently
 known cost (such as a cache hit) affects only the token rate. Successful tasks
 are always unknown: Core request logs have task tags, not task outcomes.
 These rates are not additive. Compare only like denominators, methods and

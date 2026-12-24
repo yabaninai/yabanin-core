@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reireirei/yabanin/pkg/provider"
 	"github.com/stretchr/testify/require"
 )
 
@@ -117,34 +116,4 @@ func assertUncoveredTokenRate(t *testing.T, rate SpendRate, covered int64) {
 	require.Nil(t, rate.DenominatorCount)
 	require.Nil(t, rate.Amount)
 	require.Equal(t, FidelityUnknown, rate.Fidelity)
-}
-
-func TestSpendEfficiencyProviderUsagePostgres(t *testing.T) {
-	pool := openAdminTestPool(t)
-	store := New(pool, slog.Default(), nil)
-	f := newSpendIsolationFixture(t, pool)
-	org := f.org(t, store, t.Context())
-	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	insert := func(at time.Time, body string) {
-		t.Helper()
-		u := (provider.OpenAI{}).ParseUsage([]byte(body))
-		f.insert(t, t.Context(), &f.logs, `INSERT INTO request_logs
-			(org_id, home_region, model_requested, model_used, duration_ms, status_code,
-			 cost_in_usd, usage_source, cost_status, tokens_in, tokens_out, created_at)
-			VALUES ($1::uuid, 'sg', 'spend-fixture', 'spend-fixture', 1, 200, 0.25, $2, 'priced', $3, $4, $5)`,
-			org, u.Source, u.PromptTokens, u.CompletionTokens, at)
-	}
-	insert(start, `{"usage":{"prompt_tokens":1.5,"completion_tokens":500}}`)
-	insert(start.Add(time.Minute), `{"usage":{"prompt_tokens":0,"completion_tokens":500}}`)
-
-	malformed := storedSpendEfficiency(t, store, org, start, start.Add(time.Minute))
-	require.EqualValues(t, 1, malformed.UnknownUsageRows)
-	require.Equal(t, 0.25, *malformed.Efficiency.PerRequest.Amount)
-	assertUncoveredTokenRate(t, malformed.Efficiency.PerThousandTokens, 0)
-	valid := storedSpendEfficiency(t, store, org, start.Add(time.Minute), start.Add(2*time.Minute))
-	rate := valid.Efficiency.PerThousandTokens
-	require.EqualValues(t, 1, rate.DenominatorCoveredRequestRows)
-	require.EqualValues(t, 500, *rate.DenominatorCount)
-	require.Equal(t, 0.5, *rate.Amount)
-	require.Equal(t, FidelityExact, rate.Fidelity)
 }
