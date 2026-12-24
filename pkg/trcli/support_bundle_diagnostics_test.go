@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reireirei/yabanin/internal/permissiontest"
 	"github.com/reireirei/yabanin/pkg/auditlog"
 )
 
@@ -537,8 +538,13 @@ func TestSupportDiagnostics_ProfileHealthStates(t *testing.T) {
 		}
 	})
 
-	t.Run("permission failure is visible", func(t *testing.T) {
-		home := setSupportDiagnosticsHome(t)
+	t.Run("permission failure is visible", supportDiagnosticsProfilePermissionFailure)
+}
+
+func supportDiagnosticsProfilePermissionFailure(t *testing.T) {
+	t.Helper()
+	setSupportDiagnosticsHome(t)
+	permissiontest.Run(t, func(home string) {
 		dir := filepath.Join(home, ".yabanin")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -549,28 +555,33 @@ func TestSupportDiagnostics_ProfileHealthStates(t *testing.T) {
 		if err := os.Chmod(dir, 0o000); err != nil {
 			t.Fatal(err)
 		}
-		// #nosec G302 -- 0700 is the tightest safe DIRECTORY mode: the
-		// execute bit is required for traversal, so G302's 0600 file
-		// ceiling does not apply to this fixture restore.
+		// #nosec G302 -- Restore traversal for fixture cleanup.
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}, func(home string) {
+		t.Setenv("HOME", home)
 		if _, err := os.ReadFile(configPath(home)); !os.IsPermission(err) {
-			t.Skipf("permission errors not enforced here: %v", err)
+			t.Fatalf("profile read must receive a permission error, got %v", err)
 		}
-		stdout, _, err := runSupportDiagnostics(t, "preview")
-		if err != nil {
-			t.Fatalf("unreadable profile must degrade to health state, got error %v", err)
-		}
-		var got supportDiagnostics
-		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
-			t.Fatal(err)
-		}
-		if got.Health.ProfileReadable != "no" || got.Config.Collected {
-			t.Fatalf("unreadable profile must be reported: health=%+v config=%+v", got.Health, got.Config)
-		}
-		if strings.Contains(stdout, home) {
-			t.Fatal("bundle must not contain the home path")
-		}
+		assertSupportDiagnosticsProfileUnreadable(t, home)
 	})
+}
+
+func assertSupportDiagnosticsProfileUnreadable(t *testing.T, home string) {
+	t.Helper()
+	stdout, _, err := runSupportDiagnostics(t, "preview")
+	if err != nil {
+		t.Fatalf("unreadable profile must degrade to health state, got error %v", err)
+	}
+	var got supportDiagnostics
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Health.ProfileReadable != "no" || got.Config.Collected {
+		t.Fatalf("unreadable profile must be reported: health=%+v config=%+v", got.Health, got.Config)
+	}
+	if strings.Contains(stdout, home) {
+		t.Fatal("bundle must not contain the home path")
+	}
 }
 
 func TestSupportDiagnostics_NoEgressWithoutProbeAndDeterministic(t *testing.T) {
