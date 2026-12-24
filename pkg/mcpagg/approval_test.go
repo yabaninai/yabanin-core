@@ -17,6 +17,26 @@ type approvalLoader struct {
 	err  error
 }
 
+type approvalDB struct{ *mcpMockDB }
+
+type approvalTx struct {
+	pgx.Tx
+	db *approvalDB
+}
+
+func (db *approvalDB) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if opts.IsoLevel != pgx.RepeatableRead || opts.AccessMode != pgx.ReadOnly {
+		return nil, errors.New("expected a read-only repeatable-read transaction")
+	}
+	return &approvalTx{db: db}, nil
+}
+
+func (tx *approvalTx) Commit(context.Context) error   { return nil }
+func (tx *approvalTx) Rollback(context.Context) error { return nil }
+func (tx *approvalTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return tx.db.QueryRow(ctx, sql, args...)
+}
+
 type approvalHook func()
 
 func (h approvalHook) Scan(_ context.Context, args []byte) ([]byte, string, string) {
@@ -28,20 +48,35 @@ func (l *approvalLoader) ListEnabled(context.Context, string) ([]toolpolicy.Poli
 	return l.rows, l.err
 }
 
+func (l *approvalLoader) ListEnabledInTx(_ context.Context, tx pgx.Tx, _ string) ([]toolpolicy.Policy, error) {
+	if _, ok := tx.(*approvalTx); !ok {
+		return nil, errors.New("policy read missing caller transaction")
+	}
+	return l.rows, l.err
+}
+
 type approvalFixture struct {
-	proxy      *Proxy
-	loader     *approvalLoader
-	server     *Server
-	leaf, root *Grant
-	audit      []AuditEvent
-	sawArgs    func() []string
+	proxy                    *Proxy
+	loader                   *approvalLoader
+	server                   *Server
+	leaf, root               *Grant
+	audit                    []AuditEvent
+	sawArgs                  func() []string
+	org, agent               string
+	grantErr, serverErr      error
+	leafExpired, rootExpired bool
 }
 
 func newApprovalFixture(t *testing.T) *approvalFixture {
 	t.Helper()
-	up, sawArgs := charEchoUpstream(t)
+	return newScopedApprovalFixture(t, "org-1", "ag-1")
+}
+
+func newScopedApprovalFixture(t *testing.T, org, agent string) *approvalFixture {
+	t.Helper()
+	up, sawArgs := approvalRecipient(t, nil)
 	f := &approvalFixture{server: testServer(up.URL, "search"), leaf: testGrant("ag-1", "search"),
-		root: testGrant("root-1", "search"), sawArgs: sawArgs,
+		root: testGrant("root-1", "search"), sawArgs: sawArgs, org: org, agent: agent,
 		loader: &approvalLoader{rows: []toolpolicy.Policy{
 			{OrgID: "org-1", Name: "search", Subject: "ag-1", Server: "knowledge", Tool: "search", Action: "allow", Enabled: true},
 			{OrgID: "org-1", Name: "size-ceiling", Subject: "*", Server: "*", Tool: "*", Action: "allow", Enabled: true,
@@ -49,23 +84,40 @@ func newApprovalFixture(t *testing.T) *approvalFixture {
 		}},
 	}
 	f.root.ID = "root-grant"
-	f.proxy = NewProxy(NewStore(&mcpMockDB{queryRowFn: f.queryRow}), testConfig(), loopbackAllow(t), nil,
+	f.server.ConfigVersion = 1
+	f.server.OrgID, f.leaf.OrgID, f.root.OrgID, f.leaf.AgentID = org, org, org, agent
+	for i := range f.loader.rows {
+		f.loader.rows[i].OrgID = org
+	}
+	f.loader.rows[0].Subject = agent
+	f.proxy = NewProxy(NewStore(&approvalDB{&mcpMockDB{queryRowFn: f.queryRow}}), testConfig(), loopbackAllow(t), nil,
 		&recordingAudit{events: &f.audit}).WithToolGuard(toolpolicy.NewEngine(f.loader, time.Hour))
 	return f
 }
 
 func (f *approvalFixture) queryRow(_ context.Context, sql string, args ...any) pgx.Row {
-	if args[0] != "org-1" {
+	if args[0] != f.org {
 		return &serverRow{}
 	}
 	switch {
 	case isChainQuery(sql):
-		return &chainAggregateRow{chainN: 2, rooted: true, grants: approvalEnabledGrants(f.leaf, f.root)}
+		return f.chainRow(sql, args[1])
 	case isGrantQuery(sql):
 		return &grantRow{g: f.leaf}
 	default:
-		return &serverRow{srv: f.server}
+		return &serverRow{srv: f.server, err: f.serverErr}
 	}
+}
+
+func (f *approvalFixture) chainRow(sql string, agent any) pgx.Row {
+	if agent != f.agent {
+		return &chainAggregateRow{}
+	}
+	if sql == approvalChainSQL && f.leafExpired {
+		return &chainAggregateRow{}
+	}
+	return &chainAggregateRow{chainN: 2, rooted: sql != approvalChainSQL || !f.rootExpired,
+		grants: approvalEnabledGrants(f.leaf, f.root), err: f.grantErr}
 }
 
 func approvalEnabledGrants(grants ...*Grant) []*Grant {
@@ -87,6 +139,15 @@ func TestInvokeApprovedBindings(t *testing.T) {
 		{name: "unchanged"},
 		{name: "changed still-allowing non-winner", change: func(f *approvalFixture, _ *InvokeRequest, _ *ApprovalBinding) {
 			f.loader.rows[1].Rules = json.RawMessage(`{"args":{"max_bytes":256}}`)
+		}, code: "mcp_approval_stale"},
+		{name: "result rules change", change: func(f *approvalFixture, _ *InvokeRequest, _ *ApprovalBinding) {
+			f.loader.rows[0].Rules = json.RawMessage(`{"result":{"deny_regex":["private"],"mode":"deny"}}`)
+		}, code: "mcp_approval_stale"},
+		{name: "credential mode changes", change: func(f *approvalFixture, _ *InvokeRequest, _ *ApprovalBinding) {
+			f.loader.rows[0].Rules = json.RawMessage(`{"credential_mode":"auto"}`)
+		}, code: "mcp_approval_stale"},
+		{name: "precedence changes", change: func(f *approvalFixture, _ *InvokeRequest, _ *ApprovalBinding) {
+			f.loader.rows[0].Priority++
 		}, code: "mcp_approval_stale"},
 		{name: "changed connection", change: func(f *approvalFixture, _ *InvokeRequest, _ *ApprovalBinding) {
 			f.server.ConfigVersion = 2

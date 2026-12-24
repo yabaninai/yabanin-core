@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // FreshDecision is an explicit authorization verdict for one concrete call.
@@ -26,7 +28,34 @@ type FreshDecision struct {
 // DecideFresh evaluates an explicit policy and its args rules without reading
 // or populating the cache. A missing match or any error denies.
 func (e *Engine) DecideFresh(ctx context.Context, orgID, subject, server, tool string, args json.RawMessage) (FreshDecision, error) {
-	if e == nil || e.loader == nil || !hasConcreteScope(orgID, subject, server, tool) {
+	if e == nil || e.loader == nil {
+		return FreshDecision{}, errors.New("toolpolicy: fresh decision requires a loader")
+	}
+	return e.decideFresh(ctx, e.loader.ListEnabled, orgID, subject, server, tool, args)
+}
+
+// DecideFreshInTx evaluates policy in the caller's transaction. It refuses
+// loaders that cannot read the supplied snapshot; it never falls back.
+func (e *Engine) DecideFreshInTx(ctx context.Context, tx pgx.Tx, orgID, subject, server, tool string, args json.RawMessage) (FreshDecision, error) {
+	if e == nil {
+		return FreshDecision{}, errors.New("toolpolicy: fresh decision requires an engine")
+	}
+	loader, ok := e.loader.(interface {
+		ListEnabledInTx(context.Context, pgx.Tx, string) ([]Policy, error)
+	})
+	if !ok || tx == nil {
+		return FreshDecision{}, errors.New("toolpolicy: fresh decision requires a snapshot loader")
+	}
+	return e.decideFresh(ctx, func(ctx context.Context, org string) ([]Policy, error) {
+		return loader.ListEnabledInTx(ctx, tx, org)
+	}, orgID, subject, server, tool, args)
+}
+
+func (e *Engine) decideFresh(ctx context.Context, load func(context.Context, string) ([]Policy, error), orgID, subject, server, tool string, args json.RawMessage) (FreshDecision, error) {
+	if err := ctx.Err(); err != nil {
+		return FreshDecision{}, err
+	}
+	if !hasConcreteScope(orgID, subject, server, tool) {
 		return FreshDecision{}, errors.New("toolpolicy: fresh decision requires a loader and concrete call scope")
 	}
 	if len(args) == 0 {
@@ -35,7 +64,7 @@ func (e *Engine) DecideFresh(ctx context.Context, orgID, subject, server, tool s
 	if !json.Valid(args) {
 		return FreshDecision{}, errors.New("toolpolicy: invalid call arguments")
 	}
-	rows, err := e.loader.ListEnabled(ctx, orgID)
+	rows, err := load(ctx, orgID)
 	if err != nil {
 		return FreshDecision{}, err
 	}
@@ -43,7 +72,11 @@ func (e *Engine) DecideFresh(ctx context.Context, orgID, subject, server, tool s
 	if err != nil || len(snapshot.policies) == 0 {
 		return FreshDecision{}, err
 	}
-	return e.evaluateFresh(snapshot, subject, server, tool, args)
+	d, err := e.evaluateFresh(snapshot, subject, server, tool, args)
+	if ctx.Err() != nil {
+		return FreshDecision{}, ctx.Err()
+	}
+	return d, err
 }
 
 func hasConcreteScope(orgID, subject, server, tool string) bool {
@@ -99,14 +132,26 @@ func (e *Engine) evaluateFresh(snapshot *cachedPolicies, subject, server, tool s
 	var modePolicy *Policy
 	for i := range snapshot.policies {
 		p, rules := &snapshot.policies[i], snapshot.compiled[i].rules
-		if rules.CheckArgs(args).Denied {
-			d.Allowed = false
-		}
 		if mode := rules.CredentialMode(); mode != "" && betterThan(p, modePolicy, subject, server, tool) {
 			d.CredentialMode, modePolicy = mode, p
 		}
 	}
+	d.Allowed = d.AllowsArgs(args)
 	return d, nil
+}
+
+// AllowsArgs applies the snapshot's rules to an additional representation of
+// the same call, such as the exact encoded arguments that will be sent.
+func (d FreshDecision) AllowsArgs(args json.RawMessage) bool {
+	if !d.Allowed || d.snapshot == nil || !json.Valid(args) {
+		return false
+	}
+	for _, cr := range d.snapshot.compiled {
+		if cr.rules.CheckArgs(args).Denied {
+			return false
+		}
+	}
+	return true
 }
 
 // GuardResult applies the same policy snapshot used to authorize the call.

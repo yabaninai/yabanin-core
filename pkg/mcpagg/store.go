@@ -527,19 +527,19 @@ jsonb_build_object('server', g.server_name, 'tools', g.allowed_tools,
 // ancestor, a corrupt parent cycle (bounded by depth), or a revoked
 // starting key — reports rooted=false or chain_n=0 so callers fail closed:
 // revoking any ancestor retracts everything below it.
-func chainQuery(grantProjection string) string {
+func chainQuery(grantProjection, leafExpiry, parentExpiry string) string {
 	return `
 WITH RECURSIVE chain(id, parent, depth) AS (
     SELECT id::text, parent_id::text, 0
       FROM agent_keys
-     WHERE id = $2::uuid AND org_id = $1::uuid AND active
+     WHERE id = $2::uuid AND org_id = $1::uuid AND active ` + leafExpiry + `
   UNION ALL
     SELECT k.id::text, k.parent_id::text, c.depth + 1
       FROM agent_keys k
       JOIN chain c ON k.id::text = c.parent
      WHERE c.depth < ` + fmt.Sprint(delegationChainDepth) + `
        AND k.active
-       AND k.org_id = $1::uuid
+       AND k.org_id = $1::uuid ` + parentExpiry + `
 )
 SELECT (SELECT count(*) FROM chain)::int AS chain_n,
        EXISTS (SELECT 1 FROM chain WHERE parent IS NULL) AS rooted,
@@ -552,8 +552,10 @@ SELECT (SELECT count(*) FROM chain)::int AS chain_n,
 }
 
 var (
-	delegationChainSQL = chainQuery(`jsonb_build_object('server', g.server_name, 'tools', g.allowed_tools)`)
-	approvalChainSQL   = chainQuery(delegationGrantsSQL)
+	delegationChainSQL = chainQuery(`jsonb_build_object('server', g.server_name, 'tools', g.allowed_tools)`, "", "")
+	approvalChainSQL   = chainQuery(delegationGrantsSQL,
+		`AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
+		`AND (k.expires_at IS NULL OR k.expires_at > statement_timestamp())`)
 )
 
 // chainGrantJSON decodes one element of the aggregated grants column.

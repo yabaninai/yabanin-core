@@ -301,14 +301,8 @@ func (p *Proxy) invokeAdmission(ctx context.Context, c *invokeCall) (string, err
 	return p.invokeGuardArgs(ctx, c)
 }
 
-// invokeCall carries one tool call's state through the Invoke stage
-// helpers. Invariants: params starts as the raw request params and is
-// defaulted to {} at the args-guard stage (before that the chain audits
-// carry the raw value — auditDone normalizes empty to {} itself); the hook
-// stage REPLACES it with the redacted value, which is then what egresses
-// AND what every later audit records. Credential lookups key on the
-// REQUESTED server name (c.req.Server, the legacy contract); audit and
-// metrics label on the resolved row (c.srv).
+// Legacy calls send hook-rewritten params. Approved calls refuse rewrites and
+// send only approvedBody, the encoded bytes checked by the policy snapshot.
 type invokeCall struct {
 	orgID  string
 	id     Identity
@@ -317,8 +311,10 @@ type invokeCall struct {
 	params json.RawMessage
 	start  time.Time
 
-	expected    *ApprovalBinding
-	freshPolicy toolpolicy.FreshDecision
+	expected        *ApprovalBinding
+	freshPolicy     toolpolicy.FreshDecision
+	approvedBody    []byte
+	approvedRequest *http.Request
 
 	credHeaders map[string][]string
 	credKind    string
@@ -523,6 +519,10 @@ func (p *Proxy) resolveCredConstrained(ctx context.Context, c *invokeCall) error
 	if err != nil {
 		return err
 	}
+	if c.expected != nil && !verifiedApprovalCredential(c.credMode, level, headers) {
+		return p.refuseCredMode(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params, c.credMode, "deny",
+			"approved dispatch requires usable headers from the pinned credential layer", c.start)
+	}
 	if credModeViolation(c.credMode, level) {
 		return p.refuseCredMode(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params, c.credMode, "deny",
 			fmt.Sprintf("credential mode policy pins %q for this call; the resolved credential is the %s credential — refusing",
@@ -559,8 +559,11 @@ func (p *Proxy) countCredResolution(serverName, kind string, headers map[string]
 // Only legacy calls can retry after a 401/403; approval does not authorize
 // a second upstream tool POST.
 func (p *Proxy) invokeUpstream(ctx context.Context, c *invokeCall) (json.RawMessage, int, error) {
+	if c.expected != nil {
+		return p.sendRPC(p.cfg.approvedClient(), c.approvedRequest)
+	}
 	result, status, callErr := p.callUpstream(ctx, c.srv, c.req.Tool, c.params, c.id, c.credHeaders)
-	if c.expected == nil && callErr != nil && isAuthRejection(status) && p.creds != nil {
+	if callErr != nil && isAuthRejection(status) && p.creds != nil {
 		return p.retryAfterUnauthorized(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params,
 			c.credKind, c.credMode, c.start)
 	}
@@ -764,11 +767,14 @@ func (p *Proxy) metricCredMode(serverName, mode, outcome string) {
 // last data frame). Both are handled. credHeaders carries the
 // resolved credential headers — nil sends the legacy identity-only request.
 func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, params json.RawMessage, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
-	rpcParams := map[string]any{
+	return p.postRPC(ctx, srv, "tools/call", toolRPCParams(tool, params), id, credHeaders)
+}
+
+func toolRPCParams(tool string, params json.RawMessage) map[string]any {
+	return map[string]any{
 		"name":      tool,
 		"arguments": json.RawMessage(params),
 	}
-	return p.postRPC(ctx, srv, "tools/call", rpcParams, id, credHeaders)
 }
 
 // postRPC posts one JSON-RPC 2.0 request (tools/call, tools/list) to the
@@ -778,19 +784,30 @@ func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, para
 // both are handled. credHeaders carries the resolved credential
 // headers — nil sends the legacy identity-only request.
 func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcParams any, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
-	body, err := json.Marshal(map[string]any{
+	body, err := encodeRPC(rpcMethod, rpcParams)
+	if err != nil {
+		return nil, 0, fmt.Errorf("mcpagg: encode request: %w", err)
+	}
+	httpReq, err := newRPCRequest(ctx, srv.URL, bytes.NewReader(body), id, credHeaders)
+	if err != nil {
+		return nil, 0, err
+	}
+	return p.sendRPC(p.cfg.Client(), httpReq)
+}
+
+func encodeRPC(rpcMethod string, rpcParams any) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  rpcMethod,
 		"params":  rpcParams,
 	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("mcpagg: encode request: %w", err)
-	}
+}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+func newRPCRequest(ctx context.Context, url string, body io.Reader, id Identity, credHeaders map[string][]string) (*http.Request, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return nil, 0, &InvokeError{Code: ErrCodeUpstream, Message: "invalid upstream request"}
+		return nil, &InvokeError{Code: ErrCodeUpstream, Message: "invalid upstream request"}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
@@ -798,7 +815,7 @@ func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcP
 	// at write time; the copy is fail-closed on malformed input and never
 	// logged.
 	if err := applyCredHeaders(httpReq, credHeaders); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	// Identity headers from the verified principal (never from the
 	// client — the gateway strips inbound copies).
@@ -812,7 +829,11 @@ func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcP
 		httpReq.Header.Set("X-Yabanin-Team-Id", id.TeamID)
 	}
 
-	resp, err := p.cfg.Client().Do(httpReq)
+	return httpReq, nil
+}
+
+func (p *Proxy) sendRPC(client *http.Client, httpReq *http.Request) (json.RawMessage, int, error) {
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		if isTimeout(err) {
 			return nil, 0, &InvokeError{Code: ErrCodeTimeout, Message: "upstream timeout"}

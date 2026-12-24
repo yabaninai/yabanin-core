@@ -1,6 +1,7 @@
 package toolpolicy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -9,6 +10,24 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+type cancellingFreshLoader struct {
+	cancel context.CancelFunc
+}
+
+func (l cancellingFreshLoader) ListEnabled(context.Context, string) ([]Policy, error) {
+	l.cancel()
+	return []Policy{pol("exact", "ag-1", "search", ActionAllow, 0)}, nil
+}
+
+func TestDecideFreshDoesNotPublishAllowAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	engine := NewEngine(cancellingFreshLoader{cancel}, time.Hour)
+	d, err := engine.DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, d.Allowed)
+}
 
 func TestDecideFreshUsesCurrentPolicyAndExactGuardRules(t *testing.T) {
 	loader := &memLoader{policies: []Policy{

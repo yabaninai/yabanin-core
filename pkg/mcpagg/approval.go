@@ -8,9 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -58,7 +63,44 @@ func (p *Proxy) approvalAuthorization(ctx context.Context, c *invokeCall) (Appro
 	if !c.hasApprovalScope() {
 		return ApprovalAuthorization{}, errors.New("mcpagg: approval authorization requires a concrete call scope")
 	}
-	srv, err := p.store.GetEnabled(ctx, c.orgID, c.req.Server)
+	return p.authorizeSnapshot(ctx, c, engine)
+}
+
+func (p *Proxy) authorizeSnapshot(ctx context.Context, c *invokeCall, engine *toolpolicy.Engine) (ApprovalAuthorization, error) {
+	if err := ctx.Err(); err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	tx, err := p.store.beginApprovalSnapshot(ctx)
+	if err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	verdict, err := p.readApprovalSnapshot(ctx, tx, c, engine)
+	if err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	return verdict, nil
+}
+
+func (s *Store) beginApprovalSnapshot(ctx context.Context) (pgx.Tx, error) {
+	db, ok := s.db.(interface {
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, errors.New("mcpagg: approval authorization requires a snapshot store")
+	}
+	return db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+}
+
+func (p *Proxy) readApprovalSnapshot(ctx context.Context, tx pgx.Tx, c *invokeCall, engine *toolpolicy.Engine) (ApprovalAuthorization, error) {
+	store := NewStore(tx)
+	srv, err := store.GetEnabled(ctx, c.orgID, c.req.Server)
 	if errors.Is(err, ErrNotFound) {
 		return ApprovalAuthorization{}, nil
 	}
@@ -66,19 +108,19 @@ func (p *Proxy) approvalAuthorization(ctx context.Context, c *invokeCall) (Appro
 		return ApprovalAuthorization{}, err
 	}
 	c.srv = srv
-	grantRef, err := p.approvalGrantRef(ctx, c)
+	grantRef, err := store.approvalGrantRef(ctx, c)
 	if err != nil || grantRef == "" {
 		return ApprovalAuthorization{}, err
 	}
-	return p.evaluateApprovalPolicy(ctx, c, engine, grantRef)
+	return p.evaluateApprovalPolicy(ctx, tx, c, engine, grantRef)
 }
 
 func (c *invokeCall) hasApprovalScope() bool {
 	return c.orgID != "" && c.id.AgentID != "" && c.req.Server != "" && c.req.Tool != ""
 }
 
-func (p *Proxy) approvalGrantRef(ctx context.Context, c *invokeCall) (string, error) {
-	rows, count, err := p.store.delegationGrants(ctx, approvalChainSQL, c.orgID, c.id.AgentID)
+func (s *Store) approvalGrantRef(ctx context.Context, c *invokeCall) (string, error) {
+	rows, count, err := s.delegationGrants(ctx, approvalChainSQL, c.orgID, c.id.AgentID)
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -107,12 +149,21 @@ func (g chainGrantJSON) allowsApproval(depth int, tool string) bool {
 		slices.Contains(g.Actions, GrantActionInvoke) && toolAllowed(g.Tools, tool)
 }
 
-func (p *Proxy) evaluateApprovalPolicy(ctx context.Context, c *invokeCall, engine *toolpolicy.Engine, grantRef string) (ApprovalAuthorization, error) {
+func (p *Proxy) evaluateApprovalPolicy(ctx context.Context, tx pgx.Tx, c *invokeCall, engine *toolpolicy.Engine, grantRef string) (ApprovalAuthorization, error) {
 	args := approvalParams(c.req.Params)
-	d, err := engine.DecideFresh(ctx, c.orgID, c.id.AgentID, c.srv.Name, c.req.Tool, args)
+	d, err := engine.DecideFreshInTx(ctx, tx, c.orgID, c.id.AgentID, c.srv.Name, c.req.Tool, args)
 	if err != nil || d.Revision == "" {
 		return ApprovalAuthorization{Binding: ApprovalBinding{GrantRef: grantRef}}, err
 	}
+	wireArgs, err := c.encodeApprovedCall(args)
+	if err != nil {
+		return ApprovalAuthorization{}, err
+	}
+	d.Allowed = d.AllowsArgs(wireArgs)
+	return p.finishApprovalDecision(c, engine, d, grantRef, args, wireArgs)
+}
+
+func (p *Proxy) finishApprovalDecision(c *invokeCall, engine *toolpolicy.Engine, d toolpolicy.FreshDecision, grantRef string, args, wireArgs json.RawMessage) (ApprovalAuthorization, error) {
 	mode, err := normalizeCredMode(c.srv.CredentialMode)
 	if err != nil {
 		return ApprovalAuthorization{Binding: ApprovalBinding{GrantRef: grantRef}}, err
@@ -127,10 +178,10 @@ func (p *Proxy) evaluateApprovalPolicy(ctx context.Context, c *invokeCall, engin
 		d.Allowed = false
 	}
 	c.freshPolicy, c.credMode = d, mode
-	return c.approvalVerdict(grantRef, args)
+	return c.approvalVerdict(grantRef, args, wireArgs)
 }
 
-func (c *invokeCall) approvalVerdict(grantRef string, args json.RawMessage) (ApprovalAuthorization, error) {
+func (c *invokeCall) approvalVerdict(grantRef string, args, wireArgs json.RawMessage) (ApprovalAuthorization, error) {
 	srv := *c.srv
 	srv.CreatedAt, srv.UpdatedAt = srv.CreatedAt.UTC(), srv.UpdatedAt.UTC()
 	revision, err := approvalRef("mcp-policy-v1:", struct {
@@ -140,9 +191,10 @@ func (c *invokeCall) approvalVerdict(grantRef string, args json.RawMessage) (App
 	if err != nil {
 		return ApprovalAuthorization{}, err
 	}
-	argSum := sha256.Sum256(args)
-	callRef, err := approvalRef("mcp-call-v1:", []string{
-		c.orgID, c.id.AgentID, c.req.Server, c.req.Tool, hex.EncodeToString(argSum[:]),
+	argSum, wireSum := sha256.Sum256(args), sha256.Sum256(wireArgs)
+	callRef, err := approvalRef("mcp-call-v2:", []string{
+		c.orgID, c.id.AgentID, c.id.AgentName, c.id.TeamID, c.req.Server, c.req.Tool,
+		hex.EncodeToString(argSum[:]), hex.EncodeToString(wireSum[:]),
 	})
 	if err != nil {
 		return ApprovalAuthorization{}, err
@@ -150,6 +202,23 @@ func (c *invokeCall) approvalVerdict(grantRef string, args json.RawMessage) (App
 	return ApprovalAuthorization{Allowed: c.freshPolicy.Allowed, Binding: ApprovalBinding{
 		PolicyRevision: revision, GrantRef: grantRef, CallRef: callRef,
 	}}, nil
+}
+
+func (c *invokeCall) encodeApprovedCall(args json.RawMessage) (json.RawMessage, error) {
+	body, err := encodeRPC("tools/call", toolRPCParams(c.req.Tool, args))
+	if err != nil {
+		return nil, err
+	}
+	var encoded struct {
+		Params struct {
+			Arguments json.RawMessage `json:"arguments"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(body, &encoded); err != nil {
+		return nil, err
+	}
+	c.approvedBody = body
+	return encoded.Params.Arguments, nil
 }
 
 func approvalParams(args json.RawMessage) json.RawMessage {
@@ -179,7 +248,7 @@ func (p *Proxy) checkApproval(ctx context.Context, c *invokeCall) (string, error
 	if current.Binding != *c.expected {
 		return p.refuseApproval(ctx, c, ErrCodeApprovalStale)
 	}
-	if !current.Allowed {
+	if !current.Allowed || ctx.Err() != nil {
 		return p.refuseApproval(ctx, c, ErrCodeApprovalDenied)
 	}
 	return "", nil
@@ -192,11 +261,58 @@ func (p *Proxy) prepareApprovedCredential(ctx context.Context, c *invokeCall) (s
 	if outcome, err := p.invokeResolveCredential(ctx, c); err != nil {
 		return outcome, err
 	}
-	if credModeConstrained(c.credMode) && len(c.credHeaders) == 0 {
+	return p.prepareApprovedRequest(ctx, c)
+}
+
+func (p *Proxy) prepareApprovedRequest(ctx context.Context, c *invokeCall) (string, error) {
+	req, err := newRPCRequest(ctx, c.srv.URL, io.NopCloser(bytes.NewReader(c.approvedBody)), c.id, c.credHeaders)
+	if err != nil {
 		return p.refuseApproval(ctx, c, ErrCodeApprovalDenied)
 	}
+	req.ContentLength = int64(len(c.approvedBody))
 	fresh := *c
-	return p.checkApproval(ctx, &fresh)
+	if outcome, err := p.checkApproval(ctx, &fresh); err != nil {
+		return outcome, err
+	}
+	if !bytes.Equal(c.approvedBody, fresh.approvedBody) {
+		return p.refuseApproval(ctx, c, ErrCodeApprovalStale)
+	}
+	if ctx.Err() != nil {
+		return p.refuseApproval(ctx, c, ErrCodeApprovalDenied)
+	}
+	c.approvedRequest = req
+	return "", nil
+}
+
+func verifiedApprovalCredential(mode, level string, headers map[string][]string) bool {
+	want := CredLevelServer
+	if mode == CredModeDelegated {
+		want = CredLevelUser
+	}
+	if level != want || len(headers) == 0 {
+		return false
+	}
+	for name, values := range headers {
+		if !approvedHeader(name, values) {
+			return false
+		}
+	}
+	return true
+}
+
+func approvedHeader(name string, values []string) bool {
+	if !httpguts.ValidHeaderFieldName(name) || len(values) == 0 {
+		return false
+	}
+	name = http.CanonicalHeaderKey(name)
+	switch name {
+	case "Idempotency-Key", "X-Idempotency-Key", "Host", "Content-Type", "Content-Encoding", "Content-Length",
+		"Transfer-Encoding", "Trailer", "Connection", "Upgrade", "Expect", "Proxy-Authorization":
+		return false
+	}
+	return !strings.HasPrefix(name, "X-Yabanin-") && !slices.ContainsFunc(values, func(v string) bool {
+		return strings.TrimSpace(v) == "" || !httpguts.ValidHeaderFieldValue(v)
+	})
 }
 
 func (p *Proxy) approvalModeVerified(engine *toolpolicy.Engine, mode string) bool {

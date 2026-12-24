@@ -67,7 +67,21 @@ func (c Config) Client() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	transport := ssrf.NewTransport(ssrf.TransportOptions{
+	return c.defaultClient(c.transport())
+}
+
+func (c Config) approvedClient() *http.Client {
+	transport := c.transport()
+	transport.Proxy = nil
+	transport.DisableKeepAlives = true
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	transport.Protocols = protocols
+	return c.defaultClient(transport)
+}
+
+func (c Config) transport() *http.Transport {
+	return ssrf.NewTransport(ssrf.TransportOptions{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialTimeout:           c.ConnectTimeout,
 		TLSHandshakeTimeout:   c.ConnectTimeout,
@@ -76,6 +90,9 @@ func (c Config) Client() *http.Client {
 		IdleConnTimeout:       30 * time.Second,
 		GuardDialedIP:         !c.testAllowHTTP,
 	})
+}
+
+func (c Config) defaultClient(transport *http.Transport) *http.Client {
 	return &http.Client{
 		Transport: transport,
 		Timeout:   c.ReadTimeout,
