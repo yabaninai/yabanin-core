@@ -2127,6 +2127,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "दर्ज लागत की दरें",
+        "population": "शैडो अनुरोधों को छोड़कर, {{total}} अनुरोध पंक्तियों में से {{covered}} की लागत दर्ज है। इनमें से {{failed}} अनुरोध विफल रहे (HTTP 400 या उससे अधिक) और {{retried}} के लिए पुनः प्रयास दर्ज हैं।",
+        "rate": "प्रति {{denominator}} {{amount}} {{unit}} ({{fidelity}})। हर का मान: {{count}}; कवरेज: {{total}} में से {{covered}} अनुरोध पंक्तियाँ।",
+        "request_log_rows": "अनुरोध लॉग पंक्ति",
+        "input_plus_output_tokens": "कुल 1,000 इनपुट और आउटपुट टोकन",
+        "successful_tasks": "सफल कार्य",
+        "taskUnavailable": "कार्यों के परिणाम दर्ज नहीं होते। कार्य टैग और सफल HTTP प्रतिक्रियाएँ कार्य की सफलता का प्रमाण नहीं हैं।"
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

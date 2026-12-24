@@ -2138,6 +2138,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "Tasas de coste registrado",
+        "population": "Se registró el coste en {{covered}} de {{total}} filas de solicitudes que no eran en sombra. De todas las filas, {{failed}} registraron un fallo (HTTP 400 o superior) y {{retried}} registraron reintentos.",
+        "rate": "{{amount}} {{unit}} por {{denominator}} ({{fidelity}}). Valor del denominador: {{count}}; cobertura: {{covered}} de {{total}} filas de solicitudes.",
+        "request_log_rows": "fila del registro de solicitudes",
+        "input_plus_output_tokens": "1.000 tokens de entrada y salida en conjunto",
+        "successful_tasks": "tarea completada con éxito",
+        "taskUnavailable": "No se registran los resultados de las tareas. Las etiquetas de tarea y las respuestas HTTP correctas no demuestran que una tarea se haya completado con éxito."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

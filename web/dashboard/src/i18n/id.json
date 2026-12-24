@@ -2115,6 +2115,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "Tarif berdasarkan biaya tercatat",
+        "population": "Biaya tercatat pada {{covered}} dari {{total}} baris permintaan non-shadow. Dari seluruh baris tersebut, {{failed}} mencatat kegagalan (HTTP 400 ke atas) dan {{retried}} mencatat percobaan ulang.",
+        "rate": "{{amount}} {{unit}} per {{denominator}} ({{fidelity}}). Nilai penyebut: {{count}}; cakupan: {{covered}} dari {{total}} baris permintaan.",
+        "request_log_rows": "baris log permintaan",
+        "input_plus_output_tokens": "1.000 token masukan dan keluaran secara gabungan",
+        "successful_tasks": "tugas yang berhasil",
+        "taskUnavailable": "Hasil tugas tidak dicatat. Tag tugas dan respons HTTP yang berhasil tidak membuktikan keberhasilan tugas."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

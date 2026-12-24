@@ -2115,6 +2115,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "記録コストの単位当たり指標",
+        "population": "シャドーリクエストを除く {{total}} 件のログのうち、{{covered}} 件にコストが記録されています。全件のうち、{{failed}} 件が失敗（HTTP 400 以上）し、{{retried}} 件に再試行が記録されています。",
+        "rate": "{{denominator}}当たり {{amount}} {{unit}}（{{fidelity}}）。分母の値：{{count}}、対象範囲：リクエストログ {{total}} 件中 {{covered}} 件。",
+        "request_log_rows": "リクエストログ 1 件",
+        "input_plus_output_tokens": "入力と出力を合わせた 1,000 トークン",
+        "successful_tasks": "成功したタスク 1 件",
+        "taskUnavailable": "タスクの結果は記録されません。タスクタグや HTTP の成功応答だけでは、タスクの成功を確認できません。"
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

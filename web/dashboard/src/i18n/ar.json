@@ -2175,6 +2175,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "معدلات التكلفة المسجّلة",
+        "population": "سُجّلت التكلفة في {{covered}} من أصل {{total}} سجل طلب غير ظلّي. من بين جميع السجلات، فشل {{failed}} طلبًا (رمز HTTP‏ 400 أو أعلى)، وسُجّلت إعادة المحاولة في {{retried}} سجلًا.",
+        "rate": "{{amount}} {{unit}} لكل {{denominator}} ({{fidelity}}). قيمة المقام: {{count}}؛ التغطية: {{covered}} من أصل {{total}} سجل طلب.",
+        "request_log_rows": "سجل طلب",
+        "input_plus_output_tokens": "١٬٠٠٠ رمز إدخال وإخراج مجتمعة",
+        "successful_tasks": "مهمة ناجحة",
+        "taskUnavailable": "لا تُسجَّل نتائج المهام. لا تكفي وسوم المهام ولا استجابات HTTP الناجحة لإثبات نجاح المهمة."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",
