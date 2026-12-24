@@ -18,7 +18,7 @@ type dimensionalReportObservation struct {
 	ambiguousCorrection          bool
 }
 
-// Cap the raw indexed range before expensive lineage and attribution lookups.
+// A refused window feeds zero rows to measurement, lineage and attribution work.
 const dimensionalReportSQL = `WITH bounded AS MATERIALIZED (
   SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
          d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
@@ -29,7 +29,14 @@ const dimensionalReportSQL = `WITH bounded AS MATERIALIZED (
     AND (d.event_time_unix, d.event_time_nanos) < ($7::numeric, $8::int)
   ORDER BY d.event_time_unix, d.event_time_nanos
   LIMIT $11::int
-), cap AS (SELECT count(*) >= $11 AS exceeded FROM bounded)
+), cap AS (SELECT count(*) >= $11 AS exceeded FROM bounded),
+eligible AS MATERIALIZED (
+  SELECT raw.org_id, raw.tenant_id, raw.request_id, raw.event_id, raw.component_id, raw.meter,
+         raw.unit, raw.source_ref, raw.boundary, raw.precision_kind, raw.quantity_text,
+         raw.event_time_unix, raw.lifecycle, raw.corrects_event_id, raw.corrects_component_id
+  FROM bounded raw
+  LIMIT (SELECT CASE WHEN exceeded THEN 0 ELSE $11::int END FROM cap)
+)
 SELECT '', '', '', '', '', NULL::text, '', '', false, true FROM cap WHERE exceeded
 UNION ALL
 SELECT d.request_id, d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
@@ -41,7 +48,7 @@ SELECT d.request_id, d.unit, d.source_ref, d.boundary, d.precision_kind, d.quant
     ELSE ''
   END,
   d.event_time_unix::text, lineage.ambiguous, false
-FROM bounded d
+FROM eligible d
 LEFT JOIN LATERAL (
   SELECT true AS found FROM dimensional_components c
   WHERE c.org_id = d.org_id AND c.tenant_id = d.tenant_id
@@ -89,7 +96,7 @@ LEFT JOIN LATERAL (
     AND s.schema_version = 1 AND s.coverage = 'complete' AND a.outcome <> 'not_executed'
   HAVING bool_and(a.outcome = 'executed') AND min(a.provider) = max(a.provider)
 ) attempts ON true
-WHERE NOT (SELECT exceeded FROM cap) AND successor.found IS NULL
+WHERE successor.found IS NULL
   AND (d.boundary = 'measurement' AND d.unit = $4 OR ($9 <> '' AND d.source_ref = $9))`
 
 // QueryDimensionalReport reads a single, bounded snapshot of one tenant's observations.

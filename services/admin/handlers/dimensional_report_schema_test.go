@@ -3,10 +3,53 @@ package handlers
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
+
+	"github.com/reireirei/yabanin/pkg/dimensions"
 )
+
+var mountedDimensionalReportFrom = time.Date(2026, 12, 21, 0, 0, 0, 1, time.UTC)
+
+func mountedDimensionalReportComponents(t *testing.T, overflow bool) []dimensions.Component {
+	t.Helper()
+	type observation struct {
+		event, request, quantity, source string
+		boundary                         dimensions.Boundary
+	}
+	rows := []observation{
+		{"node", "node", "0.300000000000000001", "pool", dimensions.BoundaryMeasurement},
+		{"req-a", "req-a", "0.1", "pool", dimensions.BoundaryAllocation},
+		{"req-b", "req-b", "0.2", "pool", dimensions.BoundaryAllocation},
+		{"unrelated", "unrelated", "0.02", "direct", dimensions.BoundaryMeasurement},
+	}
+	if overflow {
+		rows[3].quantity = "99999999999999999999999999999999999999"
+		rows = append(rows, observation{"overflow", "unrelated", "1", "direct", dimensions.BoundaryMeasurement})
+	}
+	components := make([]dimensions.Component, 0, len(rows))
+	for _, row := range rows {
+		quantity, err := dimensions.ParseDecimal(row.quantity)
+		require.NoError(t, err)
+		components = append(components, dimensions.Component{
+			TenantID: "logical-tenant", EventID: row.event, ComponentID: row.event, RequestID: row.request,
+			Meter: "energy.grid", Unit: "Wh", Quantity: &quantity, SourceKind: "test", SourceRef: row.source,
+			Method: "direct", FactorVersion: "fixture-v1", EventTime: mountedDimensionalReportFrom, EffectiveTime: mountedDimensionalReportFrom,
+			Boundary: row.boundary, Precision: dimensions.PrecisionExact, Lifecycle: dimensions.LifecycleFinal,
+		})
+	}
+	return components
+}
+
+func TestDimensionalReportMountedFixtureComponentsValidate(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		for _, component := range mountedDimensionalReportComponents(t, overflow) {
+			require.NoError(t, component.Validate(), "fixture %s", component.EventID)
+		}
+	}
+}
 
 func reportOpenAPISchema(t *testing.T) *jsonschema.Schema {
 	t.Helper()

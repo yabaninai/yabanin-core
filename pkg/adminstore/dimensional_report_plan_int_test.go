@@ -4,14 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/reireirei/yabanin/pkg/dimensions"
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
+
+type dimensionalPlanCase struct {
+	name                   string
+	slice                  DimensionalSlice
+	seconds, scanned, rows int
+	capExceeded            bool
+}
 
 func TestDimensionalReportIndexPlansPostgres(t *testing.T) {
 	if testing.Short() {
@@ -20,73 +29,246 @@ func TestDimensionalReportIndexPlansPostgres(t *testing.T) {
 	owner := openAdminTestPool(t)
 	org, _ := dimensionalTestOrgs(t, context.WithoutCancel(t.Context()), owner)
 	q := reportFixtureQuery(DimensionalByMeter)
+	q.TenantID = org
 	seedDimensionalPlanHistory(t, owner, org, q)
-	app := New(testdb.PostgresApp(t, "eu"), slog.New(slog.DiscardHandler), nil)
-	for _, tc := range []struct {
-		name    string
-		seconds int
-		rows    int
-		buffers int
-	}{{"sparse", 2, 1, 64}, {"dense", 1025, 1004, 5000}} {
-		t.Run(tc.name, func(t *testing.T) {
-			q.To = q.From.Add(time.Duration(tc.seconds)*time.Second - time.Nanosecond)
-			plan := explainDimensionalReport(t, app, org, q)
-			require.Equal(t, tc.rows, plan.Rows)
-			require.Contains(t, plan.indexes(), "idx_dimensional_report_window")
-			require.Contains(t, plan.indexes(), "idx_dimensional_report_successor")
-			require.Positive(t, plan.Hit+plan.Read)
-			require.LessOrEqual(t, plan.Hit+plan.Read, tc.buffers)
-		})
+	pool := testdb.PostgresApp(t, "eu")
+	var version int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT current_setting('server_version_num')::int`).Scan(&version))
+	require.Equal(t, 16, version/10_000, "the plan contract is pinned to PostgreSQL 16")
+	app := New(pool, slog.New(slog.DiscardHandler), nil)
+	for _, tc := range []dimensionalPlanCase{
+		{name: "sparse", slice: DimensionalByMeter, seconds: 2, scanned: 1, rows: 1},
+		{name: "dense", slice: DimensionalByMeter, seconds: 1025, scanned: 1024, rows: 1004},
+		{name: "model_history", slice: DimensionalByModel, seconds: 2, scanned: 1, rows: 1},
+		{name: "over_cap", slice: DimensionalByProvider, seconds: 12_000, scanned: 10_001, rows: 1, capExceeded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkDimensionalPlan(t, app, org, q, tc) })
 	}
-	q.To = q.From.Add(12_000 * time.Second)
-	q.Unit = "kWh"
-	_, err := app.QueryDimensionalReport(t.Context(), org, q)
-	require.ErrorContains(t, err, "more than 10000 observations in the meter window")
 }
+
+func checkDimensionalPlan(t *testing.T, store *Store, org string, q DimensionalReportQuery, tc dimensionalPlanCase) {
+	t.Helper()
+	q.Slice = tc.slice
+	q.To = q.From.Add(time.Duration(tc.seconds)*time.Second - time.Nanosecond)
+	args := dimensionalReportArgs(org, q)
+	ceiling := dimensionalPlanCeiling(t, store, org, reportRangeBaselineSQL, reportRangeBaselineArgs(args), tc.scanned)
+	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args)
+	require.Equal(t, tc.rows, plan.Rows)
+	assertDimensionalRangeWork(t, plan, ceiling, tc.scanned)
+	if tc.capExceeded {
+		assertDimensionalNoDownstreamWork(t, plan)
+		q.Unit = "kWh"
+		_, err := store.QueryDimensionalReport(t.Context(), org, q)
+		require.ErrorContains(t, err, "more than 10000 observations in the meter window")
+		return
+	}
+	if tc.slice == DimensionalByModel {
+		assertDimensionalHistoryWork(t, store, org, q, plan)
+	}
+}
+
+const reportPlanRequest = "report-plan-target"
 
 func seedDimensionalPlanHistory(t *testing.T, pool *pgxpool.Pool, org string, q DimensionalReportQuery) {
 	t.Helper()
+	// Validate the generated row shapes before the bulk SQL inserts their stored carriers.
+	for _, c := range reportPlanComponentShapes(t, q) {
+		require.NoError(t, c.Validate())
+	}
 	_, err := pool.Exec(t.Context(), `INSERT INTO dimensional_components
 (org_id, tenant_id, event_id, component_id, request_id, meter, unit, quantity_text, source_kind, source_ref, method,
- event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos, boundary, precision_kind, lifecycle,
- corrects_event_id, corrects_component_id)
-SELECT $1::uuid, $2, g::text, 'component', 'request', $3, 'Wh', '1', 'test', 'test', 'test',
- $4::bigint + g, 0, $4::bigint + g, 0, 'measurement', 'exact',
+ factor_version, event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos, boundary, precision_kind, lifecycle,
+ corrects_event_id, corrects_component_id, coverage_meters)
+SELECT $1::uuid, $2, g::text, g::text, $5, $3, 'Wh', '1', 'telemetry', 'node-pool', 'direct-observation',
+ 'fixture-v1', $4::bigint + g, 0, $4::bigint + g, 0, 'measurement', 'exact',
  CASE WHEN g % 50 = 0 THEN 'corrected' ELSE 'final' END,
  CASE WHEN g % 50 = 0 THEN (g - 1)::text ELSE NULL END,
- CASE WHEN g % 50 = 0 THEN 'component' ELSE '' END
-FROM generate_series(-40000, 12000) g`, org, q.TenantID, q.Meter, q.From.Unix())
+ CASE WHEN g % 50 = 0 THEN (g - 1)::text ELSE '' END,
+ CASE WHEN g % 50 = 0 THEN ARRAY[$3::text] ELSE ARRAY[]::text[] END
+FROM generate_series(-40001, 12000) g`, org, q.TenantID, q.Meter, q.From.Unix(), reportPlanRequest)
 	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), `ANALYZE dimensional_components`)
+	seedDimensionalPlanRequests(t, pool, org)
+	_, err = pool.Exec(t.Context(), `ANALYZE dimensional_components; ANALYZE request_logs`)
 	require.NoError(t, err)
 }
+
+func reportPlanComponentShapes(t *testing.T, q DimensionalReportQuery) []dimensions.Component {
+	t.Helper()
+	q.From = time.Unix(q.From.Unix()+49, 0).UTC()
+	regular := reportComponent(t, q, "49", reportPlanRequest, "1", dimensions.BoundaryMeasurement)
+	q.From = q.From.Add(time.Second)
+	corrected, err := dimensions.BindCorrection(regular, reportComponent(t, q, "50", reportPlanRequest, "1", dimensions.BoundaryMeasurement))
+	require.NoError(t, err)
+	return []dimensions.Component{regular, corrected}
+}
+
+func seedDimensionalPlanRequests(t *testing.T, pool *pgxpool.Pool, org string) {
+	t.Helper()
+	ctx := t.Context()
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.WithoutCancel(ctx), `DELETE FROM request_logs WHERE org_id = $1::uuid`, org)
+		require.NoError(t, err)
+	})
+	_, err := pool.Exec(ctx, `INSERT INTO request_logs
+(org_id, request_id, model_requested, model_used, home_region, ab_group, status_code, duration_ms)
+SELECT $1::uuid, CASE WHEN g < 4096 THEN $2::text ELSE $2::text || g::text END,
+ 'requested', 'plan-model', CASE WHEN g IN (0, 1) OR g >= 4096 THEN 'eu' ELSE 'sg' END,
+ CASE WHEN g = 1 THEN 'shadow' ELSE '' END, 200, 10
+FROM generate_series(0, 16383) g`, org, reportPlanRequest)
+	require.NoError(t, err)
+}
+
+// The baseline projects the same heap payload so an index-only baseline cannot understate range work.
+const reportRangeBaselineSQL = `SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
+ d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
+ d.event_time_unix, d.lifecycle, d.corrects_event_id, d.corrects_component_id
+FROM dimensional_components d
+WHERE d.org_id = $1::uuid AND d.tenant_id = $2 AND d.meter = $3
+ AND (d.event_time_unix, d.event_time_nanos) >= ($4::numeric, $5::int)
+ AND (d.event_time_unix, d.event_time_nanos) < ($6::numeric, $7::int)
+ORDER BY d.event_time_unix, d.event_time_nanos LIMIT $8::int`
+
+func reportRangeBaselineArgs(args []any) []any {
+	return []any{args[0], args[1], args[2], args[4], args[5], args[6], args[7], args[10]}
+}
+
+const reportHistoryBaselineSQL = `SELECT id, model_used FROM request_logs
+WHERE org_id = $1::uuid AND request_id = $2 AND COALESCE(ab_group, '') <> 'shadow' LIMIT 2`
 
 type dimensionalExplainNode struct {
-	Index string                   `json:"Index Name"`
-	Hit   int                      `json:"Shared Hit Blocks"`
-	Read  int                      `json:"Shared Read Blocks"`
-	Rows  int                      `json:"Actual Rows"`
-	Loops int                      `json:"Actual Loops"`
-	Plans []dimensionalExplainNode `json:"Plans"`
+	Type      string                   `json:"Node Type"`
+	Relation  string                   `json:"Relation Name"`
+	Alias     string                   `json:"Alias"`
+	CTE       string                   `json:"CTE Name"`
+	Subplan   string                   `json:"Subplan Name"`
+	Index     string                   `json:"Index Name"`
+	IndexCond string                   `json:"Index Cond"`
+	Hit       int                      `json:"Shared Hit Blocks"`
+	Read      int                      `json:"Shared Read Blocks"`
+	Rows      int                      `json:"Actual Rows"`
+	Loops     int                      `json:"Actual Loops"`
+	Removed   int                      `json:"Rows Removed by Filter"`
+	Rechecked int                      `json:"Rows Removed by Index Recheck"`
+	Plans     []dimensionalExplainNode `json:"Plans"`
 }
 
-func (n dimensionalExplainNode) indexes() []string {
-	var names []string
-	if n.Index != "" && n.Loops > 0 {
-		names = append(names, n.Index)
+func (n dimensionalExplainNode) matching(match func(dimensionalExplainNode) bool) []dimensionalExplainNode {
+	var out []dimensionalExplainNode
+	if match(n) {
+		out = append(out, n)
 	}
 	for _, child := range n.Plans {
-		names = append(names, child.indexes()...)
+		out = append(out, child.matching(match)...)
 	}
-	return names
+	return out
 }
 
-func explainDimensionalReport(t *testing.T, store *Store, org string, q DimensionalReportQuery) dimensionalExplainNode {
+func (n dimensionalExplainNode) blocks() int { return n.Hit + n.Read }
+
+func (n dimensionalExplainNode) rejected() int { return (n.Removed + n.Rechecked) * n.Loops }
+
+// In the pinned PG16 stand, take the max of three independent baseline scans per case.
+// Four extra blocks allow one index descent plus a heap-page touch; no extra residual rows are allowed.
+func dimensionalPlanCeiling(t *testing.T, store *Store, org, query string, args []any, rows int) int {
+	t.Helper()
+	var peak int
+	for range 3 {
+		p := explainDimensionalReport(t, store, org, query, args)
+		require.Equal(t, rows, p.Rows)
+		assertDimensionalBaselineSeek(t, p)
+		peak = max(peak, p.blocks())
+	}
+	require.Positive(t, peak)
+	t.Logf("baseline max=%d shared blocks, ceiling=%d", peak, peak+4)
+	return peak + 4
+}
+
+func assertDimensionalBaselineSeek(t *testing.T, plan dimensionalExplainNode) {
+	t.Helper()
+	scans := plan.matching(func(n dimensionalExplainNode) bool { return n.Relation != "" && n.Loops > 0 })
+	require.Len(t, scans, 1)
+	require.Zero(t, scans[0].rejected())
+	seeks := plan.matching(func(n dimensionalExplainNode) bool { return n.IndexCond != "" && n.Loops > 0 })
+	require.NotEmpty(t, seeks, "a full scan must not establish the baseline budget")
+}
+
+func assertDimensionalRangeWork(t *testing.T, plan dimensionalExplainNode, ceiling, rows int) {
+	t.Helper()
+	ranges := plan.matching(func(n dimensionalExplainNode) bool { return n.Subplan == "CTE bounded" })
+	require.Len(t, ranges, 1)
+	require.Equal(t, rows, ranges[0].Rows)
+	require.LessOrEqual(t, ranges[0].blocks(), ceiling)
+	scans := ranges[0].matching(func(n dimensionalExplainNode) bool { return n.Relation == "dimensional_components" && n.Loops > 0 })
+	require.Len(t, scans, 1)
+	require.Zero(t, scans[0].rejected())
+	require.LessOrEqual(t, scans[0].Rows*scans[0].Loops, rows, "the relation scan must stop at the window cap")
+	require.LessOrEqual(t, scans[0].blocks(), ceiling)
+	keys := ranges[0].matching(func(n dimensionalExplainNode) bool { return n.IndexCond != "" && n.Loops > 0 })
+	require.NotEmpty(t, keys)
+	for _, key := range []string{"org_id", "tenant_id", "meter", "event_time_unix", "event_time_nanos"} {
+		require.True(t, dimensionalPlanUsesKey(keys, key), "window key %s must constrain the scan", key)
+	}
+}
+
+func dimensionalPlanUsesKey(scans []dimensionalExplainNode, key string) bool {
+	for _, scan := range scans {
+		if strings.Contains(scan.IndexCond, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertDimensionalHistoryWork(t *testing.T, store *Store, org string, q DimensionalReportQuery, plan dimensionalExplainNode) {
+	t.Helper()
+	ceiling := dimensionalPlanCeiling(t, store, org, reportHistoryBaselineSQL, []any{org, reportPlanRequest}, 1)
+	scans := plan.matching(func(n dimensionalExplainNode) bool { return n.Relation == "request_logs" && n.Loops > 0 })
+	require.Len(t, scans, 1)
+	scan := scans[0]
+	// The correlation probe must seek on all three keys rather than filter thousands of reused IDs.
+	require.Equal(t, "idx_dimensional_report_request", scan.Index)
+	for _, key := range []string{"org_id", "request_id", "home_region"} {
+		require.Contains(t, scan.IndexCond, key)
+	}
+	require.Zero(t, scan.rejected())
+	require.LessOrEqual(t, scan.blocks(), ceiling)
+	got, err := store.QueryDimensionalReport(t.Context(), org, q)
+	require.NoError(t, err)
+	require.Len(t, got.Groups, 1)
+	require.NotNil(t, got.Groups[0].Key)
+	require.Equal(t, "plan-model", *got.Groups[0].Key)
+}
+
+func assertDimensionalNoDownstreamWork(t *testing.T, plan dimensionalExplainNode) {
+	t.Helper()
+	branches := plan.matching(func(n dimensionalExplainNode) bool { return n.Subplan == "CTE eligible" })
+	require.Len(t, branches, 1)
+	require.Zero(t, branches[0].Rows)
+	require.Zero(t, branches[0].rejected())
+	readers := plan.matching(func(n dimensionalExplainNode) bool { return n.CTE == "eligible" || n.Alias == "raw" })
+	require.NotEmpty(t, readers)
+	for _, node := range readers {
+		require.Zero(t, node.Rows, "no rows reach the unit/pool filter")
+		require.Zero(t, node.rejected(), "no rows reach the unit/pool filter")
+		if node.Alias == "raw" {
+			require.Zero(t, node.Loops, "the admission limit must not read the raw CTE again")
+		}
+		require.Zero(t, node.blocks())
+	}
+	relations := plan.matching(func(n dimensionalExplainNode) bool {
+		return n.Loops > 0 && (n.Relation != "" || n.Type == "WorkTable Scan")
+	})
+	require.Len(t, relations, 1, "only the raw meter window may access a relation on refusal")
+	require.Equal(t, "dimensional_components", relations[0].Relation)
+	require.Equal(t, 10_001, relations[0].Rows)
+}
+
+func explainDimensionalReport(t *testing.T, store *Store, org, query string, args []any) dimensionalExplainNode {
 	t.Helper()
 	ctx := t.Context()
 	var raw []byte
 	err := store.withPolicyTx(ctx, org, func(tx auditTx) error {
-		return tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+dimensionalReportSQL, dimensionalReportArgs(org, q)...).Scan(&raw)
+		return tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+query, args...).Scan(&raw)
 	})
 	require.NoError(t, err)
 	var plans []struct{ Plan dimensionalExplainNode }

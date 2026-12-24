@@ -2,6 +2,7 @@ package adminstore
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +10,17 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/dimensions"
 )
+
+func TestDimensionalReportPostgresFixtureComponentsValidate(t *testing.T) {
+	q := reportFixtureQuery(DimensionalByRequest)
+	f := reportAccountingComponents(t, q)
+	for _, c := range slices.Concat(f.initial, f.replay, f.foreign, f.coverage, f.mixed, reportAttributionComponents(t, q), reportPlanComponentShapes(t, q)) {
+		require.NoError(t, c.Validate(), "fixture %s/%s", c.TenantID, c.EventID)
+		require.NoError(t, refuseMethodProvenance(c))
+	}
+	require.Equal(t, []string{q.Meter}, f.initial[1].CoverageMeters)
+	require.Equal(t, f.initial[0].ComponentID, f.initial[1].CorrectsComponentID)
+}
 
 func reportFixtureQuery(slice DimensionalSlice) DimensionalReportQuery {
 	return DimensionalReportQuery{

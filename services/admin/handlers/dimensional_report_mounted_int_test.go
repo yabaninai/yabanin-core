@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
-	"github.com/reireirei/yabanin/pkg/dimensions"
 	"github.com/reireirei/yabanin/pkg/regionrouter"
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
@@ -38,7 +37,7 @@ func TestMountedDimensionalReportPostgres(t *testing.T) {
 	h, _ := dbRBACRouter(t, app)
 	router := h.SetupRouter()
 	cookie := sweepSessionCookie(t, "test-session-key", reader)
-	window := seedMountedDimensionalReport(t, seed, org)
+	window := seedMountedDimensionalReport(t, seed, org, false)
 	schema := reportOpenAPISchema(t)
 	for i, want := range []string{"0.300000000000000001", "0.02"} {
 		window.Set("page", strconv.Itoa(i+1))
@@ -68,26 +67,10 @@ func dimensionalMountedIdentity(t *testing.T, seed *adminstore.Store) (string, s
 	return org.ID, reader.ID
 }
 
-func seedMountedDimensionalReport(t *testing.T, seed *adminstore.Store, org string) url.Values {
+func seedMountedDimensionalReport(t *testing.T, seed *adminstore.Store, org string, overflow bool) url.Values {
 	t.Helper()
-	from := time.Date(2026, 12, 21, 0, 0, 0, 1, time.UTC)
-	for _, fixture := range []struct {
-		key, quantity, source string
-		boundary              dimensions.Boundary
-	}{
-		{"node", "0.300000000000000001", "pool", dimensions.BoundaryMeasurement},
-		{"req-a", "0.1", "pool", dimensions.BoundaryAllocation},
-		{"req-b", "0.2", "pool", dimensions.BoundaryAllocation},
-		{"unrelated", "0.02", "direct", dimensions.BoundaryMeasurement},
-	} {
-		q, err := dimensions.ParseDecimal(fixture.quantity)
-		require.NoError(t, err)
-		c := dimensions.Component{TenantID: "logical-tenant", EventID: fixture.key, ComponentID: fixture.key, RequestID: fixture.key,
-			Meter: "energy.grid", Unit: "Wh", Quantity: &q, SourceKind: "test", SourceRef: fixture.source,
-			Method: "direct", FactorVersion: "fixture-v1", EventTime: from, EffectiveTime: from, Boundary: fixture.boundary,
-			Precision: dimensions.PrecisionExact, Lifecycle: dimensions.LifecycleFinal}
-		require.NoError(t, seed.StoreDimensionalComponents(t.Context(), org, []dimensions.Component{c}))
-	}
+	from := mountedDimensionalReportFrom
+	require.NoError(t, seed.StoreDimensionalComponents(t.Context(), org, mountedDimensionalReportComponents(t, overflow)))
 	return url.Values{"org_id": {org}, "tenant_id": {"logical-tenant"}, "meter": {"energy.grid"}, "unit": {"Wh"},
 		"slice": {"request"}, "pool": {"pool"}, "page_size": {"1"}, "from": {from.Format(time.RFC3339Nano)},
 		"to": {from.Add(time.Hour).Format(time.RFC3339Nano)}}
@@ -130,17 +113,7 @@ func TestMountedDimensionalReportOverflowPostgres(t *testing.T) {
 	h, _ := dbRBACRouter(t, app)
 	router := h.SetupRouter()
 	cookie := sweepSessionCookie(t, "test-session-key", reader)
-	query := seedMountedDimensionalReport(t, seed, org)
-	_, err := owner.Exec(t.Context(), `UPDATE dimensional_components SET quantity_text = '99999999999999999999999999999999999999'
-	 WHERE org_id = $1::uuid AND request_id = 'unrelated'`, org)
-	require.NoError(t, err)
-	_, err = owner.Exec(t.Context(), `INSERT INTO dimensional_components
-	 (org_id, tenant_id, event_id, component_id, request_id, meter, unit, quantity_text, source_kind, source_ref, method,
-	 event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos, boundary, precision_kind, lifecycle)
-	 SELECT org_id, tenant_id, 'overflow', 'overflow', request_id, meter, unit, '1', source_kind, source_ref, method,
-	 event_time_unix, event_time_nanos, effective_time_unix, effective_time_nanos, boundary, precision_kind, lifecycle
-	 FROM dimensional_components WHERE org_id = $1::uuid AND request_id = 'unrelated'`, org)
-	require.NoError(t, err)
+	query := seedMountedDimensionalReport(t, seed, org, true)
 	for _, page := range []string{"1", "2"} {
 		query.Set("page", page)
 		w := mountedDimensionalReportGet(t, router, cookie, query, http.StatusUnprocessableEntity)

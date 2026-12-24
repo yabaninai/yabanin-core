@@ -35,36 +35,15 @@ func TestDimensionalReportPostgres(t *testing.T) {
 	orgA, orgB := dimensionalTestOrgs(t, context.WithoutCancel(ctx), pool)
 	q := reportFixtureQuery(DimensionalByRequest)
 	q.Pool = "node-pool"
-	measurement := reportComponent(t, q, "evt-pool", "node", "10.25", dimensions.BoundaryMeasurement)
-	shareA := reportComponent(t, q, "evt-a", "req-a", "3.10", dimensions.BoundaryAllocation)
-	shareB := reportComponent(t, q, "evt-b", "req-b", "4.15", dimensions.BoundaryAllocation)
-	atEnd := reportComponent(t, q, "evt-end", "node", "99", dimensions.BoundaryMeasurement)
-	atEnd.EventTime = q.To
-	before := reportComponent(t, q, "evt-before", "node", "99", dimensions.BoundaryMeasurement)
-	before.EventTime = q.From.Add(-time.Nanosecond)
-	// Replay contributes nothing; an old amount is superseded by the bound correction.
-	old := reportComponent(t, q, "evt-old", "node", "99", dimensions.BoundaryMeasurement)
-	measurement.Lifecycle, measurement.CorrectsComponentID = dimensions.LifecycleCorrected, old.ComponentID
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{old, measurement, shareA, shareB, atEnd, before}))
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{measurement, shareA}))
+	f := reportAccountingComponents(t, q)
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, f.initial))
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, f.replay))
 	require.EqualValues(t, 6, dimensionalCount(t, ctx, pool, orgA, q.TenantID))
-	foreign := reportComponent(t, q, "evt-pool", "node", "77", dimensions.BoundaryMeasurement)
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, []dimensions.Component{foreign}))
-	otherTenant := foreign
-	otherTenant.TenantID = "other-tenant"
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{otherTenant}))
-
-	estimated := reportComponent(t, q, "evt-estimate", "req-estimate", "0.7", dimensions.BoundaryMeasurement)
-	estimated.SourceRef, estimated.Precision = "outside-pool", dimensions.PrecisionEstimated
-	boundsOnly := reportComponent(t, q, "evt-bounds", "req-bounds", "1", dimensions.BoundaryMeasurement)
-	boundsOnly.SourceRef, boundsOnly.Precision = "outside-pool", dimensions.PrecisionEstimated
-	boundsOnly.Bounds, boundsOnly.Quantity = &dimensions.Bounds{Lower: boundsOnly.Quantity, Upper: boundsOnly.Quantity}, nil
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{estimated, boundsOnly}))
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, f.foreign))
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, f.coverage))
 	assertReportCoveragePages(t, store, orgA, q)
 
 	q.GroupKey, q.Pool = "req-missing", "foreign-only"
-	foreign.SourceRef, foreign.EventID = q.Pool, "evt-foreign"
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgB, []dimensions.Component{foreign}))
 	got, err := store.QueryDimensionalReport(ctx, orgA, q)
 	require.NoError(t, err)
 	require.Len(t, got.Groups, 1)
@@ -77,11 +56,43 @@ func TestDimensionalReportPostgres(t *testing.T) {
 	require.Empty(t, got.Allocation.Shares)
 
 	q.Pool = "node-pool"
-	wrongUnit := reportComponent(t, q, "evt-kwh", "req-kwh", "2", dimensions.BoundaryAllocation)
-	wrongUnit.Unit = "kWh"
-	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{wrongUnit}))
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, f.mixed))
 	_, err = store.QueryDimensionalReport(ctx, orgA, q)
 	require.ErrorIs(t, err, ErrDimensionalReportConflict)
+}
+
+type reportAccountingFixture struct {
+	initial, replay, foreign, coverage, mixed []dimensions.Component
+}
+
+func reportAccountingComponents(t *testing.T, q DimensionalReportQuery) reportAccountingFixture {
+	t.Helper()
+	old := reportComponent(t, q, "evt-old", "node", "99", dimensions.BoundaryMeasurement)
+	measurement, err := dimensions.BindCorrection(old, reportComponent(t, q, "evt-pool", "node", "10.25", dimensions.BoundaryMeasurement))
+	require.NoError(t, err)
+	shareA := reportComponent(t, q, "evt-a", "req-a", "3.10", dimensions.BoundaryAllocation)
+	shareB := reportComponent(t, q, "evt-b", "req-b", "4.15", dimensions.BoundaryAllocation)
+	atEnd := reportComponent(t, q, "evt-end", "node", "99", dimensions.BoundaryMeasurement)
+	atEnd.EventTime = q.To
+	before := reportComponent(t, q, "evt-before", "node", "99", dimensions.BoundaryMeasurement)
+	before.EventTime = q.From.Add(-time.Nanosecond)
+	foreign := reportComponent(t, q, "evt-pool", "node", "77", dimensions.BoundaryMeasurement)
+	foreignOnly := foreign
+	foreignOnly.SourceRef, foreignOnly.EventID = "foreign-only", "evt-foreign"
+	otherTenant := foreign
+	otherTenant.TenantID = "other-tenant"
+	estimated := reportComponent(t, q, "evt-estimate", "req-estimate", "0.7", dimensions.BoundaryMeasurement)
+	estimated.SourceRef, estimated.Precision = "outside-pool", dimensions.PrecisionEstimated
+	boundsOnly := reportComponent(t, q, "evt-bounds", "req-bounds", "1", dimensions.BoundaryMeasurement)
+	boundsOnly.SourceRef, boundsOnly.Precision = "outside-pool", dimensions.PrecisionEstimated
+	boundsOnly.Bounds, boundsOnly.Quantity = &dimensions.Bounds{Lower: boundsOnly.Quantity, Upper: boundsOnly.Quantity}, nil
+	wrongUnit := reportComponent(t, q, "evt-kwh", "req-kwh", "2", dimensions.BoundaryAllocation)
+	wrongUnit.Unit = "kWh"
+	return reportAccountingFixture{
+		initial: []dimensions.Component{old, measurement, shareA, shareB, atEnd, before},
+		replay:  []dimensions.Component{measurement, shareA}, foreign: []dimensions.Component{foreign, foreignOnly},
+		coverage: []dimensions.Component{otherTenant, estimated, boundsOnly}, mixed: []dimensions.Component{wrongUnit},
+	}
 }
 
 func assertReportCoveragePages(t *testing.T, store *Store, org string, q DimensionalReportQuery) {
@@ -148,15 +159,7 @@ func assertReportAttribution(t *testing.T, store *Store, org string, q Dimension
 
 func seedReportAttribution(t *testing.T, pool *pgxpool.Pool, writer *Store, org, foreign string, q DimensionalReportQuery) {
 	t.Helper()
-	for _, row := range []struct{ request, value string }{
-		{"recorded", "2"}, {"foreign", "2"}, {"duplicate", "4"}, {"remote", "8"}, {"partial", "16"}, {"competing", "32"},
-	} {
-		c := reportComponent(t, q, row.request, row.request, row.value, dimensions.BoundaryMeasurement)
-		require.NoError(t, writer.StoreDimensionalComponents(t.Context(), org, []dimensions.Component{c}))
-	}
-	q.TenantID = "non-default"
-	c := reportComponent(t, q, "non-default", "recorded", "64", dimensions.BoundaryMeasurement)
-	require.NoError(t, writer.StoreDimensionalComponents(t.Context(), org, []dimensions.Component{c}))
+	require.NoError(t, writer.StoreDimensionalComponents(t.Context(), org, reportAttributionComponents(t, q)))
 	for _, f := range []reportHistoryFixture{
 		{org, "recorded", "served-model", "eu", "", true, []string{"recorded-provider"}},
 		{org, "recorded", "shadow-model", "eu", "shadow", true, []string{"shadow-provider"}},
@@ -170,6 +173,18 @@ func seedReportAttribution(t *testing.T, pool *pgxpool.Pool, writer *Store, org,
 	} {
 		seedReportRequest(t, pool, writer, f)
 	}
+}
+
+func reportAttributionComponents(t *testing.T, q DimensionalReportQuery) []dimensions.Component {
+	t.Helper()
+	var components []dimensions.Component
+	for _, row := range []struct{ request, value string }{
+		{"recorded", "2"}, {"foreign", "2"}, {"duplicate", "4"}, {"remote", "8"}, {"partial", "16"}, {"competing", "32"},
+	} {
+		components = append(components, reportComponent(t, q, row.request, row.request, row.value, dimensions.BoundaryMeasurement))
+	}
+	q.TenantID = "non-default"
+	return append(components, reportComponent(t, q, "non-default", "recorded", "64", dimensions.BoundaryMeasurement))
 }
 
 type reportHistoryFixture struct {
