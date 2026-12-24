@@ -16,10 +16,13 @@ function currentHash(): string {
 
 export function subscribeRequestView(adopt: () => void): () => void {
   const target = window
+  // Adopt the arriving scope before reading its selection on traversal.
   const stopScope = subscribeGlobalScope(adopt)
+  target.addEventListener('popstate', adopt)
   target.addEventListener('hashchange', adopt)
   target.addEventListener(VIEW_WRITE, adopt)
   return () => {
+    target.removeEventListener('popstate', adopt)
     target.removeEventListener('hashchange', adopt)
     target.removeEventListener(VIEW_WRITE, adopt)
     stopScope()

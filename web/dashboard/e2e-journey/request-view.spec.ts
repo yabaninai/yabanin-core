@@ -63,6 +63,21 @@ async function verifyListRead(page: Page, applied: ReturnType<typeof scope>, row
   return data[0].row_key as string
 }
 
+async function openRowFromList(page: Page, row: FixtureRow) {
+  await page.getByRole('button', { name: `Actions: ${row.request_id}`, exact: true }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Inspect', exact: true }).press('Enter')
+  await expectDetail(page, row)
+}
+
+function expectOpenRowUrl(page: Page, applied: ReturnType<typeof scope>, row: FixtureRow, rowKey: string) {
+  const params = hashParams(page)
+  for (const key of ['org', 'from', 'to', 'query'] as const) expect(params.get(key), key).toBe(applied[key])
+  expect(params.get('view')).toBe('inspector')
+  expect(params.get('inspect')).toBe(`request:${row.request_id}`)
+  expect(params.has('selected')).toBe(false)
+  expect(params.getAll('row_key')).toEqual([rowKey])
+}
+
 test('AC-REQUEST-VIEW restores filter, window and physical row through detail, reload and history', async ({ page }) => {
   const { served, tenantb, zero } = fixture.rows
   const a = scope(fixture.orgs.a.id, served, seedTime, 10)
@@ -74,9 +89,7 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   const drawer = page.getByRole('dialog', { name: 'Request details' })
 
   const actions = page.getByRole('button', { name: `Actions: ${served.request_id}`, exact: true })
-  await actions.press('Enter')
-  await page.getByRole('menuitem', { name: 'Inspect', exact: true }).press('Enter')
-  await expectDetail(page, served)
+  await openRowFromList(page, served)
   expect(hashParams(page).get('row_key')).toBe(rowKey)
   const deepLink = page.url()
 
@@ -164,4 +177,58 @@ test('AC-REJECTED-FILTER blocks list and stats reads until the link filter is co
     `/api/organizations/${applied.org}/requests`, `/api/organizations/${applied.org}/requests/stats`,
   ])
   for (const url of reads) expect(url.searchParams.get('query')).toBe(applied.query)
+})
+
+test('AC-VIEW-HISTORY restores the selection-free list on Back and the same inspector on Forward', async ({ page, baseURL }) => {
+  const { served } = fixture.rows
+  const applied = scope(fixture.orgs.a.id, served, seedTime, 10)
+  const listUrl = new URL(`/#requests-explorer?${new URLSearchParams({ ...applied, view: 'table' })}`, baseURL).href
+  const [rowKey] = await Promise.all([verifyListRead(page, applied, served), page.goto(listUrl)])
+  await expectTable(page, applied, served)
+  const drawer = page.getByRole('dialog', { name: 'Request details' })
+  await expect(drawer).toHaveCount(0)
+  await expect(page).toHaveURL(listUrl)
+
+  await openRowFromList(page, served)
+  expectOpenRowUrl(page, applied, served, rowKey)
+  const detailUrl = page.url()
+
+  await page.goBack()
+  await expect(page).toHaveURL(listUrl)
+  await expect(drawer).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Request view' })).toHaveCount(0)
+  await expectTable(page, applied, served)
+  await expect(page.getByRole('button', { name: `Actions: ${served.request_id}`, exact: true })).toBeFocused()
+
+  await page.goForward()
+  await expectDetail(page, served)
+  await expect(page.getByRole('combobox', { name: 'Request view' })).toHaveValue('inspector')
+  await expect(page).toHaveURL(detailUrl)
+  expectOpenRowUrl(page, applied, served, rowKey)
+})
+
+test('AC-VIEW-RELOAD opens an exact deep link without requiring the row to be in the list', async ({ page, baseURL }) => {
+  const { served, zero } = fixture.rows
+  const applied = scope(fixture.orgs.a.id, served, seedTime, 10)
+  const [rowKey] = await Promise.all([
+    verifyListRead(page, applied, served),
+    page.goto(`/#requests-explorer?${new URLSearchParams({ ...applied, view: 'table' })}`),
+  ])
+  const filtered = { ...applied, query: 'status = 502' }
+  const params = new URLSearchParams({ ...filtered, inspect: `request:${served.request_id}`, row_key: rowKey })
+  const deepLink = new URL(`/#requests-explorer?${params.toString().replaceAll('+', '%20')}`, baseURL).href
+  await page.goto(deepLink)
+  await expectDetail(page, served)
+  await expectTable(page, filtered, zero)
+  await expect(page).toHaveURL(deepLink)
+
+  await page.reload()
+  await expectDetail(page, served)
+  await expectTable(page, filtered, zero)
+  await expect(page).toHaveURL(deepLink)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
+  await expectTable(page, filtered, zero)
+  const closed = hashParams(page)
+  for (const key of ['org', 'from', 'to', 'query'] as const) expect(closed.get(key), key).toBe(filtered[key])
 })

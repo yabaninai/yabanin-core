@@ -511,7 +511,7 @@ describe('request view hook URL binding', () => {
     const selected = checkRequestSelection(null, 'status = 503', 'r1/17', true)
     applyRequestQuery('status = 200')
     const held = checkRequestSelection(selected, 'status = 200', 'r1/17', false)
-    assert.equal(held.status, 'pending')
+    assert.equal(held?.status, 'pending')
     assert.equal(selectionIsMissing(held, false, false), false, 'loading is not evidence of absence')
     clearMissingRequestSelection(oldKey)
     assert.equal(writes.length, 1, 'an old response cannot clear the current URL')
@@ -519,11 +519,23 @@ describe('request view hook URL binding', () => {
     assert.equal(row, undefined, 'a sibling with the same correlation is not the selected row')
     assert.equal(selectionIsMissing(held, true, row !== undefined), true)
     const matching = checkRequestSelection(held, 'status = 200', 'r1/17', true)
-    assert.equal(matching.status, 'matched')
+    assert.equal(matching?.status, 'matched')
     assert.equal(selectionIsMissing(matching, true, true), false)
     clearMissingRequestSelection(readRequestDetailKey())
     assert.equal(location.hash, '#requests-explorer?org=A&period=30d&query=status+%3D+200&locale=en')
     assert.equal(writes.length, 2)
+  })
+
+  it('a selection-free history entry cannot be disproved by list results', async () => {
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    const opened = checkRequestSelection(null, 'status = 503', 'r1/17', true)
+    const closed = checkRequestSelection(opened, 'status = 503', undefined, false)
+    assert.equal(closed, null, 'an empty selection must not start list reconciliation')
+    const differentList = checkRequestSelection(closed, 'status = 200', undefined, false)
+    assert.equal(selectionIsMissing(differentList, true, false), false, 'nothing to remove from the arrived URL')
+    const restored = checkRequestSelection(differentList, 'status = 503', 'r1/17', false)
+    assert.equal(restored?.status, 'deep-link')
+    assert.equal(selectionIsMissing(restored, true, false), false, 'an off-list deep link is not a stale selection')
   })
 
   it('reads the actual hook on entry and traversal and changes views atomically', async t => {

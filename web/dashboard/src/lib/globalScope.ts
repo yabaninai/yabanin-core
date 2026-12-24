@@ -197,7 +197,7 @@ let state: GlobalScopeState = readGlobalScope()
 let orgRevision = 0
 export function globalOrgRevision(): number { return orgRevision }
 const listeners = new Set<() => void>()
-let hashListenerBound = false
+let locationListenersBound = false
 
 function emit(): void {
   for (const l of listeners) l()
@@ -215,9 +215,10 @@ function adoptLocationScope(): void {
   if (scopeKey(next) !== scopeKey(state)) setState(next)
 }
 
-function bindHashListener(): void {
-  if (hashListenerBound || typeof window === 'undefined') return
-  hashListenerBound = true
+function bindLocationListeners(): void {
+  if (locationListenersBound || typeof window === 'undefined') return
+  locationListenersBound = true
+  window.addEventListener('popstate', adoptLocationScope)
   window.addEventListener('hashchange', adoptLocationScope)
   // Navigation may have finished between module initialization and the first subscription.
   adoptLocationScope()
@@ -225,7 +226,7 @@ function bindHashListener(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  bindHashListener()
+  bindLocationListeners()
   return () => { listeners.delete(listener) }
 }
 
