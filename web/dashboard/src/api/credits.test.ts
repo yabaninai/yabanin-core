@@ -21,11 +21,16 @@ let DimensionalComponentsResult: ComponentType<{
   onPageChange: (page: number) => void
   showProvenance?: boolean
 }>
+let loadSavedDimensionalReport: typeof import('../pages/SavedDimensionalReport').loadSavedDimensionalReport
 
 before(async () => {
   const esbuild = dashboardRequire('esbuild')
   const result = await esbuild.build({
-    entryPoints: [join(here, '..', 'pages', 'DimensionalComponents.tsx')],
+    stdin: {
+      contents: `export { DimensionalComponentsResult } from './DimensionalComponents';
+        export { loadSavedDimensionalReport } from './SavedDimensionalReport';`,
+      resolveDir: join(here, '..', 'pages'),
+    },
     bundle: true,
     packages: 'external',
     format: 'esm',
@@ -41,7 +46,7 @@ before(async () => {
     return url ? `from ${JSON.stringify(url)}` : statement
   })
   const bundleURL = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`
-  ;({ DimensionalComponentsResult } = await import(bundleURL))
+  ;({ DimensionalComponentsResult, loadSavedDimensionalReport } = await import(bundleURL))
 })
 
 const renderI18n = createInstance()
@@ -155,6 +160,20 @@ test('saved report rejects a different tenant, unknown definition version and re
   await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), /Invalid saved dimensional report response/)
   globalThis.fetch = async () => new Response('', { status: 404 })
   await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), error => error instanceof ApiError && error.status === 404)
+})
+
+test('saved report GET conflict shows translated replacement guidance and preserves the API error', async () => {
+  const serverMessage = 'saved report definition is invalid; save a replacement'
+  globalThis.fetch = async () => Response.json({ error: serverMessage }, { status: 409 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), error =>
+    error instanceof ApiError && error.status === 409 && error.message === `API error 409: ${serverMessage}`)
+
+  const { default: es } = await import('../i18n/es.json', { with: { type: 'json' } })
+  const i18n = createInstance()
+  await i18n.init({ lng: 'es', resources: { es: { translation: es } } })
+  await assert.rejects(loadSavedDimensionalReport(dimensionalOrg, 1, new AbortController().signal, i18n.t), {
+    message: 'El informe guardado no es válido. Guarda uno válido para sustituirlo.',
+  })
 })
 
 test('dimensional read sends the selected scope and preserves decimal text', async () => {

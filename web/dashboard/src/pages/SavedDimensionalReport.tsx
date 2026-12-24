@@ -1,10 +1,21 @@
 import { useCallback, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { fetchDimensionalReport, saveDimensionalReport, type DimensionalReportPage } from '../api/dimensions'
 import { ApiError } from '../api/transport'
 import { StateNotice } from '../components/astra/StateNotice'
 import { useScopedQuery, type ScopedQueryApi } from '../hooks/useScopedQuery'
 import { DimensionalComponentsResult } from './DimensionalComponents'
+
+export async function loadSavedDimensionalReport(orgId: string, page: number, signal: AbortSignal, t: TFunction) {
+  try {
+    return await fetchDimensionalReport(orgId, page, { signal })
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) throw new Error(t('dimensional.presetUnavailable'))
+    if (error instanceof ApiError && error.status === 409) throw new Error(t('dimensional.presetReplace'))
+    throw error
+  }
+}
 
 export function SavedDimensionalReport({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
@@ -16,14 +27,7 @@ export function SavedDimensionalReport({ orgId }: { orgId: string }) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const key = JSON.stringify([orgId, page, revision])
-  const fetcher = useCallback(async (signal: AbortSignal) => {
-    try {
-      return await fetchDimensionalReport(orgId, page, { signal })
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) throw new Error(t('dimensional.presetUnavailable'))
-      throw error
-    }
-  }, [orgId, page, t])
+  const fetcher = useCallback((signal: AbortSignal) => loadSavedDimensionalReport(orgId, page, signal, t), [orgId, page, t])
   const q = useScopedQuery({ org: orgId, key, fetcher, enabled: revision > 0 && !saving })
 
   const reopen = () => {
