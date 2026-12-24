@@ -213,6 +213,26 @@ simulations, separate from recorded usage and invoice charges.
 
 ## Multidimensional cost components (persistence + replay lineage)
 
+In **Cost → Dimensional observations**, enter both a meter and a unit to read
+one exact stored meter/unit pair, or leave both blank to read all pairs. The
+admin session API, `GET /api/admin/dimensions/components?org_id=…&meter=usage.cost&unit=USD`,
+applies the same case-sensitive pair to the page and its count. It echoes the
+pair even when no observations match. Each value must be 1–128 bytes of valid
+UTF-8 without ASCII control bytes. Lookup preserves whitespace, even at the
+edges, so it can select values already stored by direct component writers.
+An unknown quantity stays in the result without a value. No conversion,
+summation or correction reconciliation occurs in this read; rows with the same
+pair can still differ by method, factor version, or measurement boundary.
+
+The API also accepts a request ID and a half-open event-time window `[from,to)`;
+the dashboard's observation filter can be combined with its request ID input.
+Model and provider are not bound to dimensional observations by this read. The
+cost dashboard's provider and days filters do not apply to these observations.
+Advanced company analytics are outside this read: organization, team, project,
+cost center, user, agent, task, session, request, provider, model, version,
+region, environment, tool, time, policy and scoped custom dimensions as governed
+company-level joins. That boundary does not restrict Core's basic slices.
+
 Preview3 adds storage for per-request dimensional cost components (USD
 fees, internal credits, energy, emissions or other configured units)
 alongside the monetary request log. The `dimensional_components` table

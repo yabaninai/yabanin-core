@@ -364,12 +364,13 @@ func appendWindowBound(args []any, t time.Time) []any {
 }
 
 // DimensionalComponentQuery narrows an org+tenant read to one request, one
-// CSV external ID and a half-open [From, To) event-time window; a zero
-// bound is open. TenantID is a required filter, never an optional one.
+// CSV external ID, an exact meter/unit pair and a half-open [From, To)
+// event-time window. A zero bound is open; TenantID is required.
 type DimensionalComponentQuery struct {
 	TenantID      string
 	RequestID     string
 	CSVExternalID string
+	Group         DimensionalMeterUnitFilter
 	From          time.Time
 	To            time.Time
 	PageFilter
@@ -397,6 +398,9 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 	// refusal is the net for any other caller.
 	if !q.From.IsZero() && !q.To.IsZero() && !q.From.Before(q.To) {
 		return nil, 0, &DimensionalWindowError{From: q.From, To: q.To}
+	}
+	if err := q.Group.Validate(); err != nil {
+		return nil, 0, err
 	}
 	q.PageFilter = NewPageFilter(q.Page, q.PageSize)
 	var components []dimensions.Component
@@ -430,7 +434,7 @@ func queryDimensionalPage(ctx context.Context, tx auditTx, orgID string, q Dimen
 }
 
 // dimensionalWindowWhere renders the org+tenant scoped clause with the
-// optional request and CSV external ID filters and the half-open event-time
+// optional request, CSV external ID and meter/unit filters and the half-open event-time
 // window. Each bound compares the exact (true second, nanosecond) carrier
 // as a row, so the window is precise to the nanosecond and never rounds an
 // event in or out.
@@ -453,5 +457,5 @@ func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, 
 		args = appendWindowBound(args, q.To)
 		where += fmt.Sprintf(" AND (event_time_unix, event_time_nanos) < ($%d::numeric, $%d::int)", len(args)-1, len(args))
 	}
-	return where, args
+	return appendDimensionalMeterUnitFilter(where, args, q.Group)
 }
