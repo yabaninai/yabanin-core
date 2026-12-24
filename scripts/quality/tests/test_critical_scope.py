@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'go_policy'))
@@ -1640,9 +1641,8 @@ class ConservativeScopeControls(unittest.TestCase):
         corpus = self.pkg / 'testdata/fuzz/FuzzAllowed'
         corpus.mkdir(parents=True)
         (corpus / 'entry1').write_text('go test fuzz v1\nstring("seed")')
-        for argv in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base']):
-            subprocess.run(['git', *argv], cwd=self.root, check=True, capture_output=True)
-        self.base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True).strip()
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True, capture_output=True)
+        self.commit('base')
         self.previous_mode = os.environ.get(critical_scope.MODE_ENV)
         os.environ[critical_scope.MODE_ENV] = critical_scope.CONSERVATIVE
         if self.previous_mode is None:
@@ -1661,8 +1661,23 @@ class ConservativeScopeControls(unittest.TestCase):
 
     def commit(self, message):
         subprocess.run(['git', 'add', '.'], cwd=self.root, check=True, capture_output=True)
-        subprocess.run(['git', 'commit', '-qm', message], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '-qm', message], cwd=self.root, check=True, capture_output=True)
         self.base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True).strip()
+
+    def test_fixture_can_commit_without_global_git_identity(self):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        original_base = self.base
+        (self.pkg / 'auth.go').write_text('package auth\n')
+        with patch.dict(os.environ, environment, clear=True):
+            self.commit('fixture update without global identity')
+            entry = subprocess.check_output(
+                ['git', 'log', '-1', '--format=%P%n%an <%ae>%n%cn <%ce>'],
+                cwd=self.root, text=True).splitlines()
+        self.assertNotEqual(self.base, original_base)
+        self.assertEqual(entry, [original_base, 'Fixture <fixture@example.invalid>',
+                                 'Fixture <fixture@example.invalid>'])
 
     def test_changed_body_selects_only_changed_function(self):
         (self.pkg / 'auth.go').write_text((self.pkg / 'auth.go').read_text().replace('n > Limit', 'n >= Limit'))
