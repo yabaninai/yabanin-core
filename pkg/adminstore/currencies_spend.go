@@ -31,7 +31,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const unitSpendPopulation = "org_id = $1 AND created_at >= $2 AND created_at < $3 AND COALESCE(ab_group, '') <> 'shadow'"
 
 // SpendWindow is the measured window (RFC 3339).
 type SpendWindow struct {
@@ -67,7 +70,8 @@ type UnitSpendRollup struct {
 	UnmodeledCarbonRows int64 `json:"unmodeled_carbon_rows"`
 	// LegacyCostRows counts rows priced by the pre-exact-accounting
 	// estimator; their presence degrades the USD fidelity to estimated.
-	LegacyCostRows int64 `json:"legacy_cost_rows"`
+	LegacyCostRows int64           `json:"legacy_cost_rows"`
+	Efficiency     SpendEfficiency `json:"efficiency"`
 }
 
 // GetUnitSpendRollup builds the slice-1 per-unit rollup for one org window.
@@ -81,14 +85,10 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 	from, to = dbTimeGrid(from), dbTimeGrid(to)
 	window := SpendWindow{From: from.UTC().Format(time.RFC3339Nano), To: to.UTC().Format(time.RFC3339Nano)}
 
-	report, err := s.GetCostAnalytics(ctx, orgID, from, to, "")
+	pricing, err := s.unitSpendPricing(ctx, orgID, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("unit spend: cost analytics: %w", err)
+		return nil, err
 	}
-
-	// Tokens + row accounting over the same window (shadow excluded, same
-	// predicate as the cost analytics). usage_source NULL reads as provider
-	// (historical rows); 'none' rows are the unknown-usage remainder.
 	usage, err := s.spendUsageAggregates(ctx, orgID, from, to)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 		OrgID:               orgID,
 		Window:              window,
 		Requests:            usage.requests,
-		Pricing:             report.Pricing,
+		Pricing:             pricing,
 		CreditsScale:        WalletUnitScale,
 		UnknownUsageRows:    usage.unknownRows,
 		UnmodeledCarbonRows: carbon.unmodeledRows,
@@ -118,17 +118,27 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 		Lines:               make([]UnitSpendLine, 0, 5),
 	}
 
-	rollup.Lines = append(rollup.Lines, usdSpendLines(report, usage)...)
+	rollup.Lines = append(rollup.Lines, actualUSDSpendLine(usage), counterfactualUSDSpendLine(rollup.Pricing.CoverageStatus, usage))
 	rollup.Lines = append(rollup.Lines, creditsLine)
 	tokensLine, err := tokensSpendLine(usage)
 	if err != nil {
 		return nil, err
 	}
 	rollup.Lines = append(rollup.Lines, tokensLine, carbonSpendLine(carbon))
+	rollup.Efficiency = spendEfficiency(usage, rollup.Lines[0], tokensLine)
 	if err := validateSpendLines(rollup.Lines); err != nil {
 		return nil, err
 	}
 	return rollup, nil
+}
+
+func (s *Store) unitSpendPricing(ctx context.Context, orgID string, from, to time.Time) (PricingMetadata, error) {
+	var requests int
+	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM request_logs WHERE `+unitSpendPopulation,
+		orgID, from, to).Scan(&requests); err != nil {
+		return PricingMetadata{}, fmt.Errorf("unit spend: pricing population: %w", err)
+	}
+	return buildPricingMetadata(s.db, ctx, unitSpendPopulation, requests, orgID, from, to), nil
 }
 
 func (s *Store) creditsWindowSpendLine(ctx context.Context, orgID string, from, to time.Time) (UnitSpendLine, error) {
@@ -150,9 +160,12 @@ func (s *Store) creditsWindowSpendLine(ctx context.Context, orgID string, from, 
 }
 
 type spendUsage struct {
-	exactTokens, estimatedTokens, unknownRows, legacyRows, requests int64
-	estimatedRows, unknownCostRows, unknownCounterfactualRows       int64
-	knownCost, knownCounterfactual                                  float64
+	tokens                                                    pgtype.Numeric
+	unknownRows, legacyRows, requests                         int64
+	estimatedRows, unknownCostRows, unknownCounterfactualRows int64
+	failedRequests, retriedRequests                           int64
+	estimatedCostRows, invalidTokenRows                       int64
+	knownCost, knownCounterfactual                            float64
 }
 
 func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to time.Time) (spendUsage, error) {
@@ -160,8 +173,7 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 	// Missing usage or an unknown actual can leave a placeholder zero baseline.
 	err := s.db.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'provider'), 0),
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'estimated'), 0),
+			COALESCE(SUM(l.tokens_in::bigint + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') NOT IN ('provider', 'estimated')),
 			COUNT(*) FILTER (WHERE l.cost_status = 'legacy'),
 			COUNT(*),
@@ -169,11 +181,18 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 			COUNT(*) FILTER (WHERE l.cost_status IN ('unknown_price', 'no_usage') OR l.cost_in_usd IS NULL OR l.cost_in_usd::text IN ('NaN', 'Infinity', '-Infinity')),
 			COALESCE(SUM(l.cost_in_usd) FILTER (WHERE l.cost_status NOT IN ('unknown_price', 'no_usage') AND l.cost_in_usd IS NOT NULL AND l.cost_in_usd::text NOT IN ('NaN', 'Infinity', '-Infinity')), 0),
 			COUNT(*) FILTER (WHERE l.counterfactual_cost_usd IS NULL OR l.counterfactual_cost_usd::text IN ('NaN', 'Infinity', '-Infinity') OR ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)),
-			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0)
+			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0),
+			COUNT(*) FILTER (WHERE l.status_code >= 400 OR l.error IS NOT NULL),
+			COUNT(*) FILTER (WHERE l.retry_count > 0),
+			COUNT(*) FILTER (WHERE l.cost_status = 'priced' AND l.usage_source = 'estimated'),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')
+				AND (l.tokens_in < 0 OR l.tokens_out < 0))
 		FROM request_logs l
-		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
-		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
-		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual)
+		WHERE `+unitSpendPopulation,
+		orgID, from, to).Scan(&usage.tokens, &usage.unknownRows, &usage.legacyRows,
+		&usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost,
+		&usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests,
+		&usage.estimatedCostRows, &usage.invalidTokenRows)
 	if err != nil {
 		return usage, fmt.Errorf("unit spend: tokens: %w", err)
 	}
@@ -187,10 +206,6 @@ func validateSpendLines(lines []UnitSpendLine) error {
 		}
 	}
 	return nil
-}
-
-func usdSpendLines(report *CostReport, usage spendUsage) []UnitSpendLine {
-	return []UnitSpendLine{actualUSDSpendLine(usage), counterfactualUSDSpendLine(report.Pricing.CoverageStatus, usage)}
 }
 
 func actualUSDSpendLine(usage spendUsage) UnitSpendLine {
@@ -253,22 +268,24 @@ func creditsSpendLine(hasWallet bool, usageCount, spentCents int64) (UnitSpendLi
 
 func tokensSpendLine(usage spendUsage) (UnitSpendLine, error) {
 	tokProv := "internal:request_logs"
-	var amount int64
-	var fidelity, note string
-	switch {
-	case usage.requests == 0:
+	if usage.requests == 0 {
 		return mustLine(ZeroMeasure(UnitTokens, tokProv), ""), nil
-	case usage.unknownRows == usage.requests:
-		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "no usage recorded for any request in the window"}, nil
-	case usage.unknownRows > 0 || usage.estimatedRows > 0:
-		amount, fidelity = usage.exactTokens+usage.estimatedTokens, FidelityEstimated
-		if usage.unknownRows > 0 {
-			note = fmt.Sprintf("%d rows without recorded usage excluded from the sum", usage.unknownRows)
-		}
-	default:
-		amount, fidelity = usage.exactTokens, FidelityExact
 	}
-	m, err := KnownMeasure(UnitTokens, float64(amount), fidelity, tokProv)
+	if usage.unknownRows == usage.requests {
+		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "no usage recorded for any request in the window"}, nil
+	}
+	count, err := usage.tokens.Int64Value()
+	if err != nil || !count.Valid {
+		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "token total does not fit in int64"}, nil
+	}
+	fidelity, note := FidelityExact, ""
+	if usage.unknownRows > 0 || usage.estimatedRows > 0 {
+		fidelity = FidelityEstimated
+	}
+	if usage.unknownRows > 0 {
+		note = fmt.Sprintf("%d rows without recorded usage excluded from the sum", usage.unknownRows)
+	}
+	m, err := KnownMeasure(UnitTokens, float64(count.Int64), fidelity, tokProv)
 	if err != nil {
 		return UnitSpendLine{}, fmt.Errorf("unit spend: tokens measure: %w", err)
 	}
@@ -295,8 +312,8 @@ func (s *Store) carbonWindowAggregates(ctx context.Context, orgID string, from, 
 	from, to = dbTimeGrid(from), dbTimeGrid(to)
 	err := s.db.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND NOT cf.verified), 0),
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in::bigint + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in::bigint + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND NOT cf.verified), 0),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NULL),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NOT NULL AND NOT cf.verified),
 			COUNT(*) FILTER (WHERE cf.model_name IS NOT NULL AND l.usage_source = 'estimated'),

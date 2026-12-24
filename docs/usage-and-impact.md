@@ -37,6 +37,42 @@ Monetary prices remain USD-based. Organization presentation settings do not
 perform currency conversion. Credits, tokens and CO₂e are separate accounting
 units, not exchangeable currencies or a universal resource meter.
 
+## Recorded cost efficiency
+
+The Units & spend view and its endpoint's `efficiency` object report recorded
+USD per request-log row and per 1,000 input plus output tokens. These rates use
+the same organization and effective window as the recorded USD and token
+totals. A request row counts once, including failures and retries.
+`failed_request_rows` counts rows with HTTP status 400 or higher or a non-null
+stored error, such as a stream that failed after sending HTTP 200.
+`retried_request_rows` counts rows with a positive recorded retry count. It is
+a lower bound where retry attribution is missing, and can overlap with the
+failure count. Retries do not add denominator rows or imply a separate charge;
+the numerator is the stored actual-cost sum, not a reconstruction of upstream
+attempt costs.
+
+Each rate gives its denominator definition, unscaled count, scale and coverage
+out of the report's non-shadow request rows. The formula is
+`(sum of recorded USD / denominator count) × scale`, with scale 1 for request
+rows and 1,000 for tokens. The API computes the rate in `float64` without
+rounding to cents; the dashboard displays up to ten significant digits.
+
+A rate is unknown when any actual cost is unusable or the denominator is
+missing or zero. Token-rate coverage and fidelity reflect stored request-log
+counts and provenance, not re-validation of the original provider payload.
+Covered rows have non-negative input and output counts and `provider` or
+`estimated` usage provenance; legacy null provenance is treated as `provider`.
+A malformed provider-reported count stored as zero by a parser is
+indistinguishable from a real zero. Provider-side validation is tracked
+separately. Any uncovered row makes the token denominator null without
+affecting the request denominator or the legacy totals. Legacy costs and
+priced costs based on estimated usage carry estimated fidelity into both
+rates. Estimated usage with independently
+known cost (such as a cache hit) affects only the token rate. Successful tasks
+are always unknown: Core request logs have task tags, not task outcomes.
+These rates are not additive. Compare only like denominators, methods and
+scope boundaries over comparable periods; never average rates across groups.
+
 ## Carbon calculation and coverage
 
 For each non-shadow request with recorded token usage and a matching model
@@ -157,8 +193,10 @@ state:
 
 Actual USD, counterfactual USD, tokens, requests, `unknown_usage_rows`, and
 `legacy_cost_rows` come from the same single request-log aggregate read.
+If the combined token total cannot fit in a signed 64-bit integer, the token
+line and token rate are both unknown; the other quantities are unaffected.
 `unmodeled_carbon_rows` comes from the separate carbon aggregate. Pricing metadata
-comes from an independent cost-report read, and credits come from the wallet
+uses an independent request count, and credits come from the wallet
 ledger. They use the same effective time bounds but are not a shared database
 snapshot, so concurrent changes can make their populations differ. Pricing
 coverage governs the what-if line, not recorded actual cost or tokens; empty

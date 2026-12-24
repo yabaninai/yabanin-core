@@ -2160,6 +2160,15 @@
     "unitsSpend": {
       "title": "Units & spend",
       "summary": "Cost, credits, tokens and environmental estimates",
+      "efficiency": {
+        "title": "Recorded cost efficiency",
+        "population": "Cost recorded for {{covered}} of {{total}} non-shadow request rows. Of all rows, {{failed}} had a recorded failure and {{retried}} had recorded retries. The retry count is a lower bound when retry attribution is missing.",
+        "rate": "{{amount}} {{unit}} per {{denominator}} ({{fidelity}}). Denominator count: {{count}}; coverage: {{covered}} of {{total}} request rows.",
+        "request_log_rows": "request-log row",
+        "input_plus_output_tokens": "1,000 input plus output tokens",
+        "successful_tasks": "successful task",
+        "taskUnavailable": "Task outcomes are not recorded. Task tags and successful HTTP responses cannot establish task success."
+      },
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",
       "emptyWhatIf": "No requests in the pricing report; this zero is a convention, not a stored result.",

@@ -46,6 +46,16 @@ components:
       in: cookie
       name: yabanin_admin_session
   schemas:
+    UnitsSpendRate:
+      type: object
+      required: [amount, fidelity, denominator_definition, denominator_count, scale, denominator_covered_request_rows]
+      properties:
+        amount: { type: number, format: double, nullable: true }
+        fidelity: { type: string, enum: [exact, estimated, unknown] }
+        denominator_definition: { type: string, enum: [request_log_rows, input_plus_output_tokens, successful_tasks] }
+        denominator_count: { type: integer, format: int64, nullable: true, minimum: 0 }
+        scale: { type: integer, enum: [1, 1000], description: Number of underlying denominator units per reported functional unit. }
+        denominator_covered_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with recorded denominator inputs out of the parent requests count. }
     RoutingFlowCounts:
       type: object
       required: [terminal_rows, attributed_rows, unattributed_rows]
@@ -4109,7 +4119,8 @@ paths:
             actual USD, counterfactual USD, credits, tokens, and gCO2e in that
             order; amount is null when unknown. Actual USD, counterfactual USD,
             tokens, and their row counters come from the same single request-log
-            aggregate read. Actual USD sums stored cost scalars with provenance
+            aggregate read. The token line reports an unknown amount if the
+            combined token total cannot fit in int64. Actual USD sums stored cost scalars with provenance
             internal:request_logs; pricing coverage does not govern its amount or
             fidelity. Rows with unknown_price/no_usage cost status, null cost, or
             non-finite cost are excluded. If every request row lacks a usable
@@ -4179,6 +4190,40 @@ paths:
                     format: int64
                     minimum: 0
                     description: Count of organization request-log rows in the effective half-open window, excluding shadow rows; not a distinct-request-ID count.
+                  efficiency:
+                    type: object
+                    description: >-
+                      Recorded USD normalized within this organization and effective window.
+                      Uses the actual USD and token request-log aggregate, not catalog pricing,
+                      wallet settlements or inferred retry charges. Counts refer to the same
+                      non-shadow population as requests; failed and retried counts may overlap.
+                      Amount is null with unknown fidelity for incomplete numerator coverage,
+                      or a zero or unknown denominator. A known zero cost remains zero with
+                      complete coverage and a positive denominator. Legacy costs and priced
+                      rows with estimated usage give both rates estimated fidelity. Estimated
+                      usage with independently known cost only affects the token rate.
+                      Older deployments may omit efficiency.
+                    required: [numerator_unit, numerator_covered_request_rows, failed_request_rows, retried_request_rows, per_request, per_1000_tokens, per_successful_task]
+                    properties:
+                      numerator_unit: { type: string, enum: [USD] }
+                      numerator_covered_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with usable recorded actual USD. }
+                      failed_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with HTTP status at least 400 or a non-null stored error (including failures after HTTP 200). }
+                      retried_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with positive recorded retry_count. A lower bound when retry attribution is missing. }
+                      per_request:
+                        description: One request-log row is one unit; includes failed and retried rows without counting each attempt as a request.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
+                      per_1000_tokens:
+                        description: >-
+                          USD per 1000 input plus output tokens. Coverage and fidelity reflect stored request-log counts and
+                          provenance, not re-validation of the original provider payload. Covered rows have non-negative input
+                          and output counts and provider or estimated usage provenance (legacy null is treated as provider).
+                          A malformed provider-reported count stored as zero by a parser is indistinguishable from a real zero.
+                          Provider-side validation is tracked separately. The unscaled count is null if any row is uncovered
+                          or the total cannot fit in int64.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
+                      per_successful_task:
+                        description: Unknown; request logs do not record task outcomes. Denominator count and amount are null and coverage is zero.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                   lines:
                     type: array
                     minItems: 5
