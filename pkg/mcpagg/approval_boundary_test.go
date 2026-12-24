@@ -204,13 +204,19 @@ func TestApprovedUnverifiedCredentialsHaveNoEffect(t *testing.T) {
 }
 
 func TestApprovedTransportNeverResends(t *testing.T) {
-	for _, status := range []int{307, 308, 401, 403, 0} {
+	for _, status := range []int{302, 303, 307, 308, 401, 403, 0} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f := newApprovalFixture(t)
-			dest, redirected := approvalRecipient(t, nil)
+			var redirected atomic.Int64
+			dest := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				redirected.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(dest.Close)
 			up, calls := approvalRecipient(t, approvalReply(t, status, dest.URL))
 			f.server.URL, f.server.CredentialMode = up.URL, CredModeDelegated
 			f.proxy.cfg = approvalTestConfig(up)
+			f.proxy.cfg.testRoots.AddCert(dest.Certificate())
 			var injected atomic.Int64
 			f.proxy.cfg.HTTP = &http.Client{Transport: rejectedApprovalTransport{&injected}}
 			creds := approvedTestCred()
@@ -220,7 +226,7 @@ func TestApprovedTransportNeverResends(t *testing.T) {
 			_, err := f.proxy.InvokeApproved(t.Context(), f.org, id, req, binding)
 			require.Error(t, err)
 			require.Equal(t, []string{"{}"}, calls())
-			require.Empty(t, redirected())
+			require.Zero(t, redirected.Load())
 			require.Zero(t, creds.unauthCalls.Load())
 			require.Zero(t, injected.Load())
 		})
@@ -344,6 +350,49 @@ func checkApprovedArgument(t *testing.T, args string, allowed bool) {
 	}
 	_, err = f.proxy.InvokeApproved(t.Context(), f.org, id, req, b)
 	require.Error(t, err)
+	require.Empty(t, f.sawArgs())
+}
+
+func TestApprovedArgumentNumberLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, number string
+		allowed      bool
+	}{
+		{"1024-byte token", strings.Repeat("1", 1024), true},
+		{"1025-byte token", strings.Repeat("1", 1025), false},
+		{"exponent +1024", "1e+1024", true},
+		{"exponent +1025", "1e+1025", false},
+		{"exponent -1024", "1e-1024", true},
+		{"exponent -1025", "1e-1025", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkApprovedNumberLimit(t, tc.number, tc.allowed) })
+	}
+}
+
+func checkApprovedNumberLimit(t *testing.T, number string, allowed bool) {
+	t.Helper()
+	f := newApprovalFixture(t)
+	// Remove the fixture's byte cap so only the protected numeric limits apply.
+	f.loader.rows = f.loader.rows[:1]
+	f.loader.rows[0].Rules = json.RawMessage(`{"args":{"schema":{"type":"object","properties":{"n":{"type":"number"}}}}}`)
+	id := Identity{AgentID: f.agent}
+	req := InvokeRequest{Server: "knowledge", Tool: "search"}
+	binding := fixtureBinding(t, f, id, req)
+	args := `{"n":` + number + `}`
+	req.Params = json.RawMessage(args)
+	d, err := f.proxy.AuthorizeForApproval(t.Context(), f.org, id, req)
+	if allowed {
+		require.NoError(t, err)
+		require.True(t, d.Allowed)
+		_, err = f.proxy.InvokeApproved(t.Context(), f.org, id, req, d.Binding)
+		require.NoError(t, err)
+		require.Equal(t, []string{args}, f.sawArgs())
+		return
+	}
+	require.ErrorContains(t, err, "number exceeds exact evaluation limits")
+	require.False(t, d.Allowed)
+	_, err = f.proxy.InvokeApproved(t.Context(), f.org, id, req, binding)
+	requireApprovalCode(t, err, "mcp_approval_denied")
 	require.Empty(t, f.sawArgs())
 }
 
