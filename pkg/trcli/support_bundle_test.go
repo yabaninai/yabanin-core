@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/reireirei/yabanin/internal/permissiontest"
 )
 
 func runSupportBundle(t *testing.T, args ...string) (string, string, error) {
@@ -169,55 +171,70 @@ func TestSupportBundle_CreateFailureDoesNotExposePathOrWriteJSON(t *testing.T) {
 }
 
 func TestSupportBundle_CreateUnwritableOutputFailsSafely(t *testing.T) {
-	setSupportBundleHome(t)
-	dir := t.TempDir()
-	// #nosec G302 -- read-only fixture directory inside the test's private TempDir; restrictiveness is the scenario.
-	if err := os.Chmod(dir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	// #nosec G302 -- restores TempDir permissions so cleanup can remove the fixture.
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	probe := filepath.Join(dir, "write-probe")
-	// #nosec G304 -- probe path is built inside this test's private TempDir; it only detects whether permissions are enforced.
-	if file, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-		_ = file.Close()
-		t.Skip("directory permissions are not enforced in this environment")
-	}
-	path := filepath.Join(dir, "bundle.json")
-	stdout, stderr, err := runSupportBundle(t, "create", "--output", path)
-	if err == nil || err.Error() != supportBundleCreateError {
-		t.Fatalf("error = %v, want safe create error", err)
-	}
-	if stdout != "" || !strings.Contains(stderr, supportBundleCreateError) || strings.Contains(stderr, path) {
-		t.Fatalf("failure emitted output: stdout=%q stderr=%q", stdout, stderr)
-	}
+	permissiontest.Run(t, func(work string) {
+		dir := filepath.Join(work, "output")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// #nosec G302 -- read-only fixture directory inside the test's private TempDir; restrictiveness is the scenario.
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		// #nosec G302 -- restores TempDir permissions so cleanup can remove the fixture.
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}, func(work string) {
+		t.Setenv("HOME", work)
+		dir := filepath.Join(work, "output")
+		probe := filepath.Join(dir, "write-probe")
+		// #nosec G304 -- probe path is built inside this test's private TempDir; it only detects whether permissions are enforced.
+		file, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if file != nil {
+			_ = file.Close()
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("write probe must receive a permission error, got %v", err)
+		}
+		path := filepath.Join(dir, "bundle.json")
+		stdout, stderr, err := runSupportBundle(t, "create", "--output", path)
+		if err == nil || err.Error() != supportBundleCreateError {
+			t.Fatalf("error = %v, want safe create error", err)
+		}
+		if stdout != "" || !strings.Contains(stderr, supportBundleCreateError) || strings.Contains(stderr, path) {
+			t.Fatalf("failure emitted output: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
 }
 
 func TestSupportBundle_ProfileStatFailureIsNotFalseAbsence(t *testing.T) {
-	home := t.TempDir()
-	profileDir := filepath.Join(home, ".yabanin")
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(profileDir, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	// #nosec G302 -- restores TempDir permissions so cleanup can remove the fixture.
-	t.Cleanup(func() { _ = os.Chmod(profileDir, 0o700) })
-	if _, err := os.Stat(configPath(home)); !os.IsPermission(err) {
-		t.Skipf("profile stat permission errors are not enforced in this environment: %v", err)
-	}
-	previousHome := credentialHome
-	credentialHome = func() (string, error) { return home, nil }
-	t.Cleanup(func() { credentialHome = previousHome })
+	permissiontest.Run(t, func(home string) {
+		profileDir := filepath.Join(home, ".yabanin")
+		if err := os.MkdirAll(profileDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath(home), []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(profileDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		// #nosec G302 -- restores TempDir permissions so cleanup can remove the fixture.
+		t.Cleanup(func() { _ = os.Chmod(profileDir, 0o700) })
+	}, func(home string) {
+		if _, err := os.Stat(configPath(home)); !os.IsPermission(err) {
+			t.Fatalf("profile stat must receive a permission error, got %v", err)
+		}
+		previousHome := credentialHome
+		credentialHome = func() (string, error) { return home, nil }
+		t.Cleanup(func() { credentialHome = previousHome })
 
-	stdout, stderr, err := runSupportBundle(t, "preview")
-	if err == nil || err.Error() != "support bundle metadata unavailable" {
-		t.Fatalf("error = %v, want fixed metadata error instead of false absence", err)
-	}
-	if stdout != "" || !strings.Contains(stderr, "support bundle metadata unavailable") || strings.Contains(stderr, home) {
-		t.Fatalf("failure emitted output: stdout=%q stderr=%q", stdout, stderr)
-	}
+		stdout, stderr, err := runSupportBundle(t, "preview")
+		if err == nil || err.Error() != "support bundle metadata unavailable" {
+			t.Fatalf("error = %v, want fixed metadata error instead of false absence", err)
+		}
+		if stdout != "" || !strings.Contains(stderr, "support bundle metadata unavailable") || strings.Contains(stderr, home) {
+			t.Fatalf("failure emitted output: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
 }
 
 func TestSupportBundle_CreateRepeatFailsThenFreshPathSucceeds(t *testing.T) {

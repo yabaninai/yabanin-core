@@ -4,9 +4,12 @@ Every report below is node 22's TAP shape, written out by hand: a result
 line, its YAML block, then the plan and the summary. The expected reason of
 each refusal is the whole message, so a refusal for the wrong reason fails.
 """
+import errno
 import importlib.util
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -244,6 +247,25 @@ class CommandLineTests(unittest.TestCase):
     def run_verdict(self, *paths):
         return subprocess.run([sys.executable, str(SCRIPT), *paths], text=True, capture_output=True, timeout=60)
 
+    def run_verdict_unprivileged(self, locked):
+        if sys.platform != "linux":
+            self.skipTest("dropping root credentials for the locked report requires Linux")
+        # The dropped user may not be able to traverse the checkout or TMPDIR ancestors.
+        work = locked.parent
+        script = work / SCRIPT.name
+        shutil.copyfile(SCRIPT, script)
+        script.chmod(0o644)
+        work.chmod(0o711)
+        proc = subprocess.run(
+            [sys.executable, script.name, locked.name], cwd=work,
+            extra_groups=(), group=65534, user=65534,
+            text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(proc.stderr, "", proc)
+        self.assertIn(f"[Errno {errno.EACCES}]", proc.stdout, proc)
+        self.assertTrue(proc.stdout.rstrip().endswith(repr(locked.name)), proc)
+        return proc
+
     def test_the_command_line_exits_zero_and_silent_only_for_a_passing_report(self):
         with tempfile.TemporaryDirectory(prefix="tap-report-") as work:
             passing, refused = Path(work) / "passing.tap", Path(work) / "refused.tap"
@@ -258,7 +280,8 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(failed.stdout.strip(), "a test failed: 'not ok 1 - a test'")
 
     def test_a_report_that_cannot_be_read_is_refused_by_name(self):
-        temp = tempfile.TemporaryDirectory(prefix="tap-report-")
+        # Python resolves the script to an absolute path even with a relative argument.
+        temp = tempfile.TemporaryDirectory(prefix="tap-report-", dir="/tmp" if sys.platform == "linux" and os.geteuid() == 0 else None)
         self.addCleanup(temp.cleanup)
         locked = Path(temp.name) / "locked.tap"
         locked.write_text(PASSING, encoding="utf-8")
@@ -267,7 +290,10 @@ class CommandLineTests(unittest.TestCase):
         for name, path in (("absent", Path(temp.name) / "absent.tap"), ("locked", locked),
                            ("a directory", Path(temp.name))):
             with self.subTest(report=name):
-                proc = self.run_verdict(str(path))
+                if name == "locked" and hasattr(os, "geteuid") and os.geteuid() == 0:
+                    proc = self.run_verdict_unprivileged(path)
+                else:
+                    proc = self.run_verdict(str(path))
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn("the captured TAP report could not be read:", proc.stdout)
         self.assertEqual(self.run_verdict().returncode, 2)
