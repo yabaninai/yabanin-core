@@ -219,12 +219,13 @@ does not compute totals, convert units or export CSV.
 Machine clients use the same admin session API: `PUT
 /api/admin/dimensions/report-presets?org_id=<uuid>` with CSRF and a JSON body containing
 `request_id`, `from`, and `to` (RFC3339 with at most nine fractional digits), then
-`GET /api/admin/dimensions/report-presets?org_id=<uuid>&page=1`. Each GET checks the
-current `analytics.read` grant (or platform-root status) for the addressed
-organization and only reads the authenticated caller's slot there. The grant,
-definition and results are read from one database snapshot. A revocation
-committed before that snapshot denies the read; results already read are not
-recalled. Missing and unauthorized reports both return `404`. The optional
+`GET /api/admin/dimensions/report-presets?org_id=<uuid>&page=1`. Both operations
+require an active administrator who is currently platform root or has
+`analytics.read` in the addressed organization. Neither accesses another
+administrator's slot. The GET authorization, definition and observations all
+use one database snapshot. A revocation committed before that snapshot denies
+the read; a revocation committed after it does not recall the in-flight snapshot.
+Missing and unauthorized reports both return `404`. The optional
 page number does not change the saved filters; attempts to override filters
 are rejected. Gateway and agent keys are not admin sessions.
 

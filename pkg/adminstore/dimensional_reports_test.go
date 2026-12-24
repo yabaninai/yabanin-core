@@ -14,17 +14,41 @@ import (
 
 const reportOwnerFixture = "22222222-2222-2222-2222-222222222222"
 
+func singleReportSnapshot(t *testing.T, tx *policyTxDouble) *Store {
+	t.Helper()
+	begins := 0
+	db := &mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		begins++
+		require.Equal(t, 1, begins, "authorization and reporting must not begin separate transactions")
+		return tx, nil
+	}}
+	t.Cleanup(func() { require.Equal(t, 1, begins) })
+	return newForTest(db, newTestLogger(), nil)
+}
+
+func requireReportSnapshotStarted(t *testing.T, tx *policyTxDouble) {
+	t.Helper()
+	require.GreaterOrEqual(t, len(tx.execs), 2)
+	require.Equal(t, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", tx.execs[0].sql)
+	require.Equal(t, "SELECT set_config('app.current_org', $1, true)", tx.execs[1].sql)
+	require.Equal(t, []any{dimensionalTestOrg}, tx.execs[1].args)
+	require.False(t, tx.committed)
+}
+
 func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T) {
 	quantity := "12.340001"
 	row := dimensionalFakeRow(&quantity, nil, nil, dimensions.PrecisionEstimated, dimensions.LifecycleProvisional, "", nil, nil)
 	row[0], row[3], row[5], row[6] = dimensionalTestOrg, "same-request", "energy.grid", "Wh"
 	queries := 0
-	tx := &policyTxDouble{
+	tx := &policyTxDouble{}
+	*tx = policyTxDouble{
 		queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+			requireReportSnapshotStarted(t, tx)
 			queries++
 			switch queries {
 			case 1:
 				require.Contains(t, sql, "JOIN admin_org_memberships")
+				require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
 				return reportAccessRow{role: RoleReader}
 			case 2:
 				require.Contains(t, sql, "WHERE org_id = $1::uuid AND owner_id = $2::uuid")
@@ -36,13 +60,16 @@ func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T)
 			}
 		},
 		queryFn: func(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
+			requireReportSnapshotStarted(t, tx)
+			require.Equal(t, 3, queries)
 			require.Equal(t, []any{50, 0}, args[len(args)-2:])
 			return &dimensionalRowsFake{rows: [][]any{row}}, nil
 		},
 	}
-	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+	store := singleReportSnapshot(t, tx)
 	rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, 1)
 	require.NoError(t, err)
+	require.True(t, tx.committed)
 	require.EqualValues(t, 1, total)
 	require.Equal(t, "2026-11-24 00:00:00.000000001 +0000 UTC", query.From.String())
 	require.Len(t, rows, 1)
@@ -93,8 +120,10 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads []string
-			tx := &policyTxDouble{
+			tx := &policyTxDouble{}
+			*tx = policyTxDouble{
 				queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+					requireReportSnapshotStarted(t, tx)
 					reads = append(reads, sql)
 					require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
 					return reportAccessRow{role: tc.role, err: tc.err}
@@ -104,13 +133,15 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 					return nil, nil
 				},
 			}
-			store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) { return tx, nil }}, newTestLogger(), nil)
+			store := singleReportSnapshot(t, tx)
 			rows, total, query, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, 1)
 			require.ErrorIs(t, err, tc.want)
 			require.Empty(t, rows)
 			require.Zero(t, total)
 			require.Zero(t, query)
 			require.Len(t, reads, 1)
+			require.False(t, tx.committed)
+			require.True(t, tx.rolledBack)
 			require.True(t, strings.Contains(reads[0], "JOIN admin_org_memberships"))
 		})
 	}

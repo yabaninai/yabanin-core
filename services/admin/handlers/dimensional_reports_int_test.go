@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/dimensions"
@@ -90,6 +91,7 @@ func TestMountedSavedDimensionalReport(t *testing.T) {
 	assertSavedReportNotFound(t, read(http.MethodGet, second, "", ""))
 	other := reportHTTPClient(t.Context(), fresh.SetupRouter(), sweepSessionCookie(t, "test-session-key", peer))
 	assertSavedReportNotFound(t, other(http.MethodGet, first, "", ""))
+	assertSavedReportRevocationSnapshot(t, pool, app, first, owner)
 	_, err = store.SetOrgMembership(t.Context(), owner, first, adminstore.RolePartner)
 	require.NoError(t, err)
 	assertSavedReportNotFound(t, read(http.MethodGet, first, "", ""))
@@ -97,6 +99,62 @@ func TestMountedSavedDimensionalReport(t *testing.T) {
 	assertSavedReportNotFound(t, read(http.MethodGet, first, "", ""))
 	assertSavedReportNotFound(t, read(http.MethodPut, first, "", strings.Replace(reportHTTPFixture, "same-request", "other", 1)))
 	assertSavedReportSQL(t, pool, first, owner)
+}
+
+type reportDefinitionBarrier struct {
+	beforeDefinition func(context.Context)
+}
+
+func (b reportDefinitionBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "FROM dimensional_reports") {
+		b.beforeDefinition(ctx)
+	}
+	return ctx
+}
+
+func (reportDefinitionBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func assertSavedReportRevocationSnapshot(t *testing.T, ownerPool, app *pgxpool.Pool, org, owner string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var barrierCalls int
+	cfg := app.Config()
+	cfg.ConnConfig.Tracer = reportDefinitionBarrier{beforeDefinition: func(ctx context.Context) {
+		barrierCalls++
+		if barrierCalls == 1 {
+			revokeAndReplaceSavedReport(t, ctx, ownerPool, org, owner)
+		}
+	}}
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer traced.Close()
+	h, store := dbRBACRouter(t, traced)
+	read := reportHTTPClient(ctx, h.SetupRouter(), sweepSessionCookie(t, "test-session-key", owner))
+	assertSavedReportResult(t, read(http.MethodGet, org, "", ""), org)
+	assertSavedReportNotFound(t, read(http.MethodGet, org, "", ""))
+	require.Equal(t, 1, barrierCalls, "the denied snapshot must not query the definition")
+
+	_, err = store.SetOrgMembership(ctx, owner, org, adminstore.RoleReader)
+	require.NoError(t, err)
+	_, err = ownerPool.Exec(ctx, `UPDATE dimensional_reports SET request_id = 'same-request' WHERE org_id = $1 AND owner_id = $2`, org, owner)
+	require.NoError(t, err)
+}
+
+func revokeAndReplaceSavedReport(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, owner string) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `DELETE FROM admin_org_memberships WHERE org_id = $1 AND user_id = $2`, org, owner)
+	require.NoError(t, err)
+	// A split transaction would read this canary instead of the original definition.
+	_, err = tx.Exec(ctx, `UPDATE dimensional_reports SET request_id = 'after-revocation' WHERE org_id = $1 AND owner_id = $2`, org, owner)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	var request string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT request_id FROM dimensional_reports WHERE org_id = $1 AND owner_id = $2`, org, owner).Scan(&request))
+	require.Equal(t, "after-revocation", request)
 }
 
 func savedReportOrg(t *testing.T, store *adminstore.Store, suffix string) (string, string) {
