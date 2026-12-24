@@ -231,6 +231,9 @@ are rejected. Gateway and agent keys are not admin sessions.
 
 Migration 0044 adds only the report definition table; apply it before running the
 new admin service. There is no backfill and older services can ignore the table.
+SQL checks the timestamp text lengths, not timestamp or window validity. The
+service validates on save and again on read. An invalid stored definition returns
+`409` without querying observations; save a valid replacement to recover.
 Stop report readers and writers before downgrading and back up definitions if
 needed: rollback drops saved reports, not observations.
 

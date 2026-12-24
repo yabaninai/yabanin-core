@@ -15,6 +15,9 @@ const DimensionalReportVersion = 1
 // ErrInvalidDimensionalReport indicates an invalid client-supplied definition.
 var ErrInvalidDimensionalReport = errors.New("invalid dimensional report")
 
+// ErrInvalidStoredDimensionalReport indicates a preset that must be replaced before it can run.
+var ErrInvalidStoredDimensionalReport = errors.New("saved report definition is invalid; save a replacement")
+
 // DimensionalReportPreset is one private, fixed-window report definition per org and caller.
 type DimensionalReportPreset struct {
 	RequestID string `json:"request_id"`
@@ -133,7 +136,11 @@ func loadDimensionalReportQuery(ctx context.Context, tx auditTx, org, owner stri
 		return DimensionalComponentQuery{}, err
 	}
 	if version != DimensionalReportVersion {
-		return DimensionalComponentQuery{}, fmt.Errorf("unsupported dimensional report version")
+		return DimensionalComponentQuery{}, ErrInvalidStoredDimensionalReport
 	}
-	return report.componentQuery(org, page)
+	query, err := report.componentQuery(org, page)
+	if err != nil {
+		return DimensionalComponentQuery{}, ErrInvalidStoredDimensionalReport
+	}
+	return query, nil
 }

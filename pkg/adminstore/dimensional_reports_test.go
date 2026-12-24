@@ -153,6 +153,40 @@ type reportAccessRow struct {
 	err  error
 }
 
+func TestSavedDimensionalReportMalformedStorageStopsBeforeObservationRead(t *testing.T) {
+	const from = "2026-12-02T00:00:00Z"
+	for _, to := range []string{"2026-12-01T00:00:00Z", "2027-01-02T00:00:00.000000001Z", "2026-12-02t00:00:00z"} {
+		t.Run(to, func(t *testing.T) {
+			queries := 0
+			tx := &policyTxDouble{
+				queryRowFn: func(_ context.Context, sql string, _ ...any) pgx.Row {
+					queries++
+					switch queries {
+					case 1:
+						return reportAccessRow{root: true}
+					case 2:
+						return &meterLatestRow{row: []any{1, "same-request", from, to}}
+					default:
+						t.Fatalf("invalid definition reached query: %s", sql)
+						return nil
+					}
+				},
+				queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+					t.Fatal("invalid definition reached observation page")
+					return nil, nil
+				},
+			}
+			store := singleReportSnapshot(t, tx)
+			rows, total, scope, err := store.RunDimensionalReport(t.Context(), dimensionalTestOrg, reportOwnerFixture, 1)
+			require.ErrorIs(t, err, ErrInvalidStoredDimensionalReport)
+			require.Equal(t, 2, queries)
+			require.Empty(t, rows)
+			require.Zero(t, total)
+			require.Zero(t, scope)
+		})
+	}
+}
+
 func (r reportAccessRow) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err

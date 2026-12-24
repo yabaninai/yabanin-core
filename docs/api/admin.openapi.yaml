@@ -4505,7 +4505,8 @@ paths:
         "400": { description: Invalid scope or pagination; filter overrides and duplicate parameters are not accepted }
         "401": { description: Admin session is missing or invalid }
         "404": { description: No report in the caller's slot or no current analytics.read grant on the organization }
-        "500": { description: Storage failure or invalid persisted definition }
+        "409": { description: Invalid persisted definition; save a valid replacement before running it }
+        "500": { description: Unexpected storage failure }
     put:
       summary: Save or replace the caller's private dimensional report definition
       operationId: saveDimensionalReport

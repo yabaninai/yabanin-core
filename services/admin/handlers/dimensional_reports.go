@@ -116,6 +116,8 @@ func (h *AdminHandlers) writeDimensionalReportPresetError(w http.ResponseWriter,
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 	case errors.Is(err, adminstore.ErrInvalidDimensionalReport):
 		writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})
+	case errors.Is(err, adminstore.ErrInvalidStoredDimensionalReport):
+		writeJSON(w, http.StatusConflict, apiError{Error: err.Error()})
 	default:
 		h.respondError(w, r, err, http.StatusInternalServerError)
 	}

@@ -4,6 +4,7 @@ CREATE TABLE public.dimensional_reports (
     owner_id uuid NOT NULL REFERENCES public.admin_users (id) ON DELETE CASCADE,
     definition_version integer NOT NULL CHECK (definition_version = 1),
     request_id text NOT NULL CHECK (octet_length(request_id) BETWEEN 1 AND 128),
+    -- Preserve nanoseconds as text; SQL bounds the carrier length, not the window semantics.
     window_from text NOT NULL CHECK (octet_length(window_from) BETWEEN 20 AND 30),
     window_to text NOT NULL CHECK (octet_length(window_to) BETWEEN 20 AND 30),
     PRIMARY KEY (org_id, owner_id)

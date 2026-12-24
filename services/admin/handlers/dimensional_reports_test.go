@@ -7,8 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSavedDimensionalReportInvalidStoredDefinitionIsConflict(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/admin/dimensions/report-presets", nil)
+	w := httptest.NewRecorder()
+	new(AdminHandlers).writeDimensionalReportPresetError(w, r, adminstore.ErrInvalidStoredDimensionalReport)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.JSONEq(t, `{"error":"saved report definition is invalid; save a replacement"}`, w.Body.String())
+}
 
 const reportHTTPFixture = `{"request_id":"same-request","from":"2026-12-01T00:00:00.000000001Z","to":"2026-12-02T00:00:00Z"}`
 
