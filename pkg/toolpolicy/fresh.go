@@ -61,8 +61,9 @@ func (e *Engine) decideFresh(ctx context.Context, load func(context.Context, str
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
-	if !json.Valid(args) {
-		return FreshDecision{}, errors.New("toolpolicy: invalid call arguments")
+	value, err := decodeFreshArgs(args)
+	if err != nil {
+		return FreshDecision{}, err
 	}
 	rows, err := load(ctx, orgID)
 	if err != nil {
@@ -72,7 +73,7 @@ func (e *Engine) decideFresh(ctx context.Context, load func(context.Context, str
 	if err != nil || len(snapshot.policies) == 0 {
 		return FreshDecision{}, err
 	}
-	d, err := e.evaluateFresh(snapshot, subject, server, tool, args)
+	d, err := e.evaluateFresh(snapshot, subject, server, tool, args, value)
 	if ctx.Err() != nil {
 		return FreshDecision{}, ctx.Err()
 	}
@@ -118,7 +119,7 @@ func compileMatching(rows []Policy, orgID, subject, server, tool string) (*cache
 	return snapshot, nil
 }
 
-func (e *Engine) evaluateFresh(snapshot *cachedPolicies, subject, server, tool string, args json.RawMessage) (FreshDecision, error) {
+func (e *Engine) evaluateFresh(snapshot *cachedPolicies, subject, server, tool string, args json.RawMessage, value any) (FreshDecision, error) {
 	encoded, err := json.Marshal(snapshot.policies)
 	if err != nil {
 		return FreshDecision{}, errors.New("toolpolicy: cannot encode matching policies")
@@ -136,18 +137,23 @@ func (e *Engine) evaluateFresh(snapshot *cachedPolicies, subject, server, tool s
 			d.CredentialMode, modePolicy = mode, p
 		}
 	}
-	d.Allowed = d.AllowsArgs(args)
+	d.Allowed = d.allowsDecodedArgs(args, value)
 	return d, nil
 }
 
 // AllowsArgs applies the snapshot's rules to an additional representation of
 // the same call, such as the exact encoded arguments that will be sent.
 func (d FreshDecision) AllowsArgs(args json.RawMessage) bool {
-	if !d.Allowed || d.snapshot == nil || !json.Valid(args) {
+	value, err := decodeFreshArgs(args)
+	return err == nil && d.allowsDecodedArgs(args, value)
+}
+
+func (d FreshDecision) allowsDecodedArgs(args json.RawMessage, value any) bool {
+	if !d.Allowed || d.snapshot == nil {
 		return false
 	}
 	for _, cr := range d.snapshot.compiled {
-		if cr.rules.CheckArgs(args).Denied {
+		if cr.rules.checkArgs(args, value, nil).Denied {
 			return false
 		}
 	}

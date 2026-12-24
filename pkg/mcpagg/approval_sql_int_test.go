@@ -28,7 +28,7 @@ func TestApprovedRealSQL(t *testing.T) {
 		_, err := pool.Exec(context.Background(), `DELETE FROM tool_policies WHERE org_id IN ($1,$2)`, fx.orgA, fx.orgB)
 		require.NoError(t, err)
 	})
-	p := NewProxy(NewStore(pool), testConfig(), loopbackAllow(t), nil, nil).
+	p := NewProxy(NewStore(pool), approvalTestConfig(up), loopbackAllow(t), nil, nil).
 		WithToolGuard(toolpolicy.NewEngine(toolpolicy.NewStore(pool), time.Hour)).WithCredsSource(approvedTestCred())
 	req := InvokeRequest{Server: fx.alpha, Tool: "search"}
 	idA, idB := Identity{AgentID: fx.childA}, Identity{AgentID: fx.rootForeign}
@@ -104,7 +104,7 @@ func verifyApprovalSnapshot(t *testing.T, pool *pgxpool.Pool, fx *auth02ChainFix
 			approvalSQLExec(t, pool, `UPDATE tool_policies SET enabled=false WHERE org_id=$1`, fx.orgA)
 		}
 	}}
-	p := NewProxy(NewStore(db), testConfig(), loopbackAllow(t), nil, nil).
+	p := NewProxy(NewStore(db), approvalTestConfig(up), loopbackAllow(t), nil, nil).
 		WithToolGuard(toolpolicy.NewEngine(toolpolicy.NewStore(pool), time.Hour)).WithCredsSource(approvedTestCred())
 	binding := approvalSQLBinding(t, p, fx.orgA, id, req)
 	_, err := p.InvokeApproved(t.Context(), fx.orgA, id, req, binding)

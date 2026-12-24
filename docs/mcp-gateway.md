@@ -387,6 +387,15 @@ means the binding no longer matches, including revocation, disappearance, or rew
 `mcp_approval_denied` means the binding is incomplete or authorization could
 not be established. Neither sends the tool call. Other proxy errors still apply.
 
+Protected arguments use RFC 8259 JSON with valid UTF-8, Unicode scalar values,
+and unique decoded object names at every depth. Invalid escapes, lone
+surrogates and duplicate names are rejected. Schema checks compare numbers by
+exact mathematical value, not binary floating-point rounding. A number token
+may contain at most 1,024 bytes and its exponent must be within ±1,024 to bound
+exact evaluation. Equivalent number spellings can pass the same schema but
+require a new binding. The recipient must honor those JSON semantics; Core
+cannot make a recipient with lossy numeric parsing interpret values exactly.
+
 The primitive Core adapter requires the built-in `*toolpolicy.Engine` guard.
 It uses the approved policy snapshot to guard the result. If credentials are
 wired, the effective mode must pin an explicit layer and the resolver must
@@ -394,7 +403,11 @@ verify that layer; a separate credential-mode selector must use the same
 engine. Protected dispatch ignores injected `Config.HTTP` clients and proxy
 environment settings. It uses direct, guarded HTTP/1.1 with a fresh connection,
 refuses redirects, rejects credential-supplied replay and framing headers,
-and sends a non-rewindable body. There is no automatic credential fallback or
+and sends a non-rewindable body. TLS verifies the host against system roots by
+default. Non-positive protected timeouts use 10 seconds for dial and TLS and
+60 seconds for response headers and the overall HTTP exchange; the overall
+timeout and any earlier caller deadline also bound reading the response body.
+There is no automatic credential fallback or
 tool POST retry. A lost response does not prove the tool had no effect.
 
 The binding compares state; it does not authenticate the caller, approver,

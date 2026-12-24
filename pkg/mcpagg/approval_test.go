@@ -90,7 +90,7 @@ func newScopedApprovalFixture(t *testing.T, org, agent string) *approvalFixture 
 		f.loader.rows[i].OrgID = org
 	}
 	f.loader.rows[0].Subject = agent
-	f.proxy = NewProxy(NewStore(&approvalDB{&mcpMockDB{queryRowFn: f.queryRow}}), testConfig(), loopbackAllow(t), nil,
+	f.proxy = NewProxy(NewStore(&approvalDB{&mcpMockDB{queryRowFn: f.queryRow}}), approvalTestConfig(up), loopbackAllow(t), nil,
 		&recordingAudit{events: &f.audit}).WithToolGuard(toolpolicy.NewEngine(f.loader, time.Hour))
 	return f
 }
