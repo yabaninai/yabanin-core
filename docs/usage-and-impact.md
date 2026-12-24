@@ -52,14 +52,18 @@ the numerator is the stored actual-cost sum, not a reconstruction of upstream
 attempt costs.
 
 Each rate gives its denominator definition, unscaled count, scale and coverage
-out of the report's non-shadow request rows. A rate is unknown when any actual
-cost is unusable or the denominator is missing or zero. Rows with missing usage
-or negative input or output counts are uncovered for the token rate. Any such
-row makes the token denominator null without affecting the request denominator
-or the legacy totals. Legacy costs and priced costs
-based on estimated usage carry estimated fidelity into both rates. Estimated
-usage with independently known cost (such as a cache hit) affects only the token
-rate. Successful tasks
+out of the report's non-shadow request rows. The formula is
+`(sum of recorded USD / denominator count) × scale`, with scale 1 for request
+rows and 1,000 for tokens. The API computes the rate in `float64` without
+rounding to cents; the dashboard displays up to ten significant digits.
+
+A rate is unknown when any actual cost is unusable or the denominator is
+missing or zero. Rows with missing usage or negative input or output counts
+are uncovered for the token rate. Any such row makes the token denominator
+null without affecting the request denominator
+or the legacy totals. Legacy costs and priced costs based on estimated usage
+carry estimated fidelity into both rates. Estimated usage with independently
+known cost (such as a cache hit) affects only the token rate. Successful tasks
 are always unknown: Core request logs have task tags, not task outcomes.
 These rates are not additive. Compare only like denominators, methods and
 scope boundaries over comparable periods; never average rates across groups.
