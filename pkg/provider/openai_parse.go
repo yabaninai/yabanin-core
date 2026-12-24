@@ -1,45 +1,93 @@
 package provider
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"math"
+)
 
-// openAIParseUsage extracts token counts from an OpenAI-shaped (or any
-// OpenAI-compatible: Sakana/Sarvam/Mistral/...) non-streaming response body.
-// Shared by all OpenAI-compat adapters — sovereign and local — so usage
-// parsing stays in one place and every adapter parses back the same fields
-// the provider actually sends (billing must follow real usage).
-//
-// Cache-read sources, mirroring the SSE parser (stream.go RM-03):
-//   - prompt_tokens_details.cached_tokens — OpenAI, DeepSeek (current),
-//     GLM/Z.ai, vLLM automatic prefix caching;
-//   - prompt_cache_hit_tokens — the legacy DeepSeek field, used only when
-//     prompt_tokens_details is absent so a provider reporting both is never
-//     double-counted.
+// openAIParseUsage validates usage shared by OpenAI-compatible adapters and SSE.
 func openAIParseUsage(respBody []byte) Usage {
 	var resp struct {
-		Usage *struct {
-			PromptTokens        int64 `json:"prompt_tokens"`
-			CompletionTokens    int64 `json:"completion_tokens"`
-			TotalTokens         int64 `json:"total_tokens"`
-			PromptTokensDetails *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-			PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
-		} `json:"usage"`
+		Usage *openAIUsage `json:"usage"`
 	}
-	_ = json.Unmarshal(respBody, &resp)
-	var u Usage
-	if resp.Usage != nil {
-		u.PromptTokens = resp.Usage.PromptTokens
-		u.CompletionTokens = resp.Usage.CompletionTokens
-		u.TotalTokens = resp.Usage.TotalTokens
-		u.Source = UsageSourceProvider
-		if resp.Usage.PromptTokensDetails != nil {
-			u.CacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
-		} else if resp.Usage.PromptCacheHitTokens > 0 {
-			u.CacheReadTokens = resp.Usage.PromptCacheHitTokens
-		}
-	} else {
-		u.Source = UsageSourceNone
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return Usage{Source: UsageSourceNone}
+	}
+	return resp.Usage.toUsage()
+}
+
+type openAIUsage struct {
+	PromptTokens         *int32          `json:"prompt_tokens"`
+	CompletionTokens     *int32          `json:"completion_tokens"`
+	TotalTokens          int64           `json:"total_tokens"`
+	PromptTokensDetails  json.RawMessage `json:"prompt_tokens_details"`
+	PromptCacheHitTokens json.RawMessage `json:"prompt_cache_hit_tokens"`
+}
+
+func (u *openAIUsage) toUsage() Usage {
+	if u == nil || !validTokenCount(u.PromptTokens) || !validTokenCount(u.CompletionTokens) || u.TotalTokens < 0 {
+		return Usage{Source: UsageSourceNone}
+	}
+	read, creation := u.cacheCounts()
+	return Usage{PromptTokens: int64(*u.PromptTokens), CompletionTokens: int64(*u.CompletionTokens),
+		TotalTokens: u.TotalTokens, CacheReadTokens: read, CacheCreationTokens: creation, Source: UsageSourceProvider}
+}
+
+// Optional cache details must not turn validated base counts into missing usage.
+func (u *openAIUsage) cacheCounts() (read, creation int64) {
+	var details *struct {
+		CachedTokens        json.RawMessage `json:"cached_tokens"`
+		CacheCreationTokens json.RawMessage `json:"cache_creation_input_tokens"`
+	}
+	if err := json.Unmarshal(u.PromptTokensDetails, &details); err == nil && details != nil {
+		return optionalTokenCount(details.CachedTokens), optionalTokenCount(details.CacheCreationTokens)
+	}
+	if len(u.PromptTokensDetails) != 0 && string(u.PromptTokensDetails) != "null" {
+		return 0, 0
+	}
+	return optionalTokenCount(u.PromptCacheHitTokens), 0
+}
+
+func optionalTokenCount(raw json.RawMessage) int64 {
+	var count int32
+	if err := json.Unmarshal(raw, &count); err == nil && count >= 0 {
+		return int64(count)
+	}
+	return 0
+}
+
+// Request logs store each input and output count as a PostgreSQL integer.
+func validTokenCount(count *int32) bool {
+	return count != nil && *count >= 0
+}
+
+func foldedTokenUsage(input, output, read, creation int32, total int64) Usage {
+	prompt := int64(input) + int64(read) + int64(creation)
+	if input < 0 || read < 0 || creation < 0 || prompt > math.MaxInt32 {
+		return Usage{Source: UsageSourceNone}
+	}
+	return withTokenTotal(Usage{PromptTokens: prompt, CompletionTokens: int64(output), TotalTokens: total,
+		CacheReadTokens: int64(read), CacheCreationTokens: int64(creation), Source: UsageSourceProvider})
+}
+
+func withTokenTotal(u Usage) Usage {
+	if u.TotalTokens == 0 {
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
 	return u
+}
+
+func translatedTokenUsage(u Usage) map[string]any {
+	out := map[string]any{"prompt_tokens": u.PromptTokens, "completion_tokens": u.CompletionTokens, "total_tokens": u.TotalTokens}
+	if u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 {
+		details := map[string]any{}
+		if u.CacheReadTokens > 0 {
+			details["cached_tokens"] = u.CacheReadTokens
+		}
+		if u.CacheCreationTokens > 0 {
+			details["cache_creation_input_tokens"] = u.CacheCreationTokens
+		}
+		out["prompt_tokens_details"] = details
+	}
+	return out
 }

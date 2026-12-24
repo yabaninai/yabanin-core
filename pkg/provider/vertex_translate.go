@@ -195,28 +195,19 @@ func (p vertexRespPart) kind() string {
 // vertexUsageMetadata is the Gemini usage object, shared by the non-streaming
 // response translation, the stream translator and ParseUsage.
 type vertexUsageMetadata struct {
-	PromptTokenCount        int64 `json:"promptTokenCount"`
-	CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
-	TotalTokenCount         int64 `json:"totalTokenCount"`
-	CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
+	PromptTokenCount        *int32 `json:"promptTokenCount"`
+	CandidatesTokenCount    *int32 `json:"candidatesTokenCount"`
+	TotalTokenCount         int64  `json:"totalTokenCount"`
+	CachedContentTokenCount int32  `json:"cachedContentTokenCount"`
 }
 
-// toUsage applies the canonical fold: PromptTokens is promptTokenCount
-// (Vertex reports it inclusive of cached content, matching the canonical
-// Usage semantics), CacheReadTokens is cachedContentTokenCount,
-// CompletionTokens is candidatesTokenCount.
 func (m *vertexUsageMetadata) toUsage() Usage {
-	u := Usage{
-		PromptTokens:     m.PromptTokenCount,
-		CompletionTokens: m.CandidatesTokenCount,
-		TotalTokens:      m.TotalTokenCount,
-		CacheReadTokens:  m.CachedContentTokenCount,
-		Source:           UsageSourceProvider,
+	if m == nil || !validTokenCount(m.PromptTokenCount) || !validTokenCount(m.CandidatesTokenCount) ||
+		m.TotalTokenCount < 0 || m.CachedContentTokenCount < 0 {
+		return Usage{Source: UsageSourceNone}
 	}
-	if u.TotalTokens == 0 {
-		u.TotalTokens = u.PromptTokens + u.CompletionTokens
-	}
-	return u
+	return withTokenTotal(Usage{PromptTokens: int64(*m.PromptTokenCount), CompletionTokens: int64(*m.CandidatesTokenCount),
+		TotalTokens: m.TotalTokenCount, CacheReadTokens: int64(m.CachedContentTokenCount), Source: UsageSourceProvider})
 }
 
 // TranslateRequest converts an OpenAI ChatCompletionRequest into the
@@ -682,59 +673,11 @@ func vertexToChatResponse(body []byte) ([]byte, error) {
 
 	choices := make([]any, 0, len(out.Candidates))
 	for i, cand := range out.Candidates {
-		index := int(cand.Index)
-		if cand.Index == 0 {
-			index = i
-		}
-		var (
-			text      strings.Builder
-			reasoning strings.Builder
-			toolCalls []any
-		)
-		if cand.Content != nil {
-			for _, part := range cand.Content.Parts {
-				switch part.kind() {
-				case "text":
-					if part.Thought {
-						reasoning.WriteString(*part.Text)
-					} else {
-						text.WriteString(*part.Text)
-					}
-				case "functionCall":
-					toolCalls = append(toolCalls, map[string]any{
-						"id":   "call_" + vertexRandomHex(8),
-						"type": "function",
-						"function": map[string]any{
-							"name":      part.FunctionCall.Name,
-							"arguments": vertexArgsString(part.FunctionCall.Args),
-						},
-					})
-				case "":
-					// Empty part object: nothing to map.
-				default:
-					return nil, fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
-				}
-			}
-		}
-		finish, err := vertexFinishReason(cand.FinishReason, len(toolCalls) > 0)
+		choice, err := vertexChatChoice(cand, i)
 		if err != nil {
 			return nil, err
 		}
-		msg := map[string]any{
-			"role":    "assistant",
-			"content": any(text.String()),
-		}
-		if reasoning.Len() > 0 {
-			msg["reasoning_content"] = reasoning.String()
-		}
-		if len(toolCalls) > 0 {
-			msg["tool_calls"] = toolCalls
-		}
-		choices = append(choices, map[string]any{
-			"index":         index,
-			"message":       msg,
-			"finish_reason": finish,
-		})
+		choices = append(choices, choice)
 	}
 
 	resp := map[string]any{
@@ -747,19 +690,74 @@ func vertexToChatResponse(body []byte) ([]byte, error) {
 	// Omit the usage block when Vertex reported none: a zero usage object
 	// would masquerade as provider-reported metering downstream
 	// (ParseUsage shape-sniffs and would read prompt_tokens=0 as real).
-	if out.UsageMetadata != nil {
-		u := out.UsageMetadata.toUsage()
-		usage := map[string]any{
-			"prompt_tokens":     u.PromptTokens,
-			"completion_tokens": u.CompletionTokens,
-			"total_tokens":      u.TotalTokens,
-		}
-		if u.CacheReadTokens > 0 {
-			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
-		}
-		resp["usage"] = usage
+	if u := out.UsageMetadata.toUsage(); u.Source == UsageSourceProvider {
+		resp["usage"] = translatedTokenUsage(u)
 	}
 	return json.Marshal(resp)
+}
+
+func vertexChatChoice(cand vertexCandidate, i int) (map[string]any, error) {
+	index := int(cand.Index)
+	if cand.Index == 0 {
+		index = i
+	}
+	var parts []vertexRespPart
+	if cand.Content != nil {
+		parts = cand.Content.Parts
+	}
+	msg, toolCalls, err := vertexChatMessage(parts)
+	if err != nil {
+		return nil, err
+	}
+	finish, err := vertexFinishReason(cand.FinishReason, len(toolCalls) > 0)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"index":         index,
+		"message":       msg,
+		"finish_reason": finish,
+	}, nil
+}
+
+func vertexChatMessage(parts []vertexRespPart) (map[string]any, []any, error) {
+	var (
+		text      strings.Builder
+		reasoning strings.Builder
+		toolCalls []any
+	)
+	for _, part := range parts {
+		switch part.kind() {
+		case "text":
+			if part.Thought {
+				reasoning.WriteString(*part.Text)
+			} else {
+				text.WriteString(*part.Text)
+			}
+		case "functionCall":
+			toolCalls = append(toolCalls, map[string]any{
+				"id":   "call_" + vertexRandomHex(8),
+				"type": "function",
+				"function": map[string]any{
+					"name":      part.FunctionCall.Name,
+					"arguments": vertexArgsString(part.FunctionCall.Args),
+				},
+			})
+		case "":
+			// Empty part object: nothing to map.
+		default:
+			return nil, nil, fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
+		}
+	}
+	msg := map[string]any{"role": "assistant", "content": text.String()}
+	if reasoning.Len() > 0 {
+		msg["reasoning_content"] = reasoning.String()
+	}
+	if len(toolCalls) > 0 {
+		msg["tool_calls"] = toolCalls
+	}
+	return msg, toolCalls, nil
 }
 
 // vertexFinishReason maps Gemini finishReason values to OpenAI

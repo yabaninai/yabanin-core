@@ -111,7 +111,7 @@ func TestOpenAIStreamTerminalAtReadFailure(t *testing.T) {
 }
 
 func TestOpenAIStreamPreservesProviderErrorWithUsage(t *testing.T) {
-	const frame = "data:{\"error\":{\"message\":\"quota\"},\"usage\":{\"total_tokens\":7}}\n\n"
+	const frame = "data:{\"error\":{\"message\":\"quota\"},\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n"
 	const terminal = "data: [DONE]\n\n"
 	w := NewStreamHandlerWithOptions("openai", "m", StreamOptions{SuppressUsageOnlyChunk: true})
 	usage, out, err := h3HandleStream(t, w, []byte(frame+terminal))
@@ -142,7 +142,7 @@ func TestOpenAIStreamCancellationInTrailingFlush(t *testing.T) {
 }
 
 func TestOpenAIStreamSuppressesUsageWithNullError(t *testing.T) {
-	const frame = "data: {\"choices\":[],\"usage\":{\"total_tokens\":7},\"error\":null}\n\n"
+	const frame = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7},\"error\":null}\n\n"
 	const terminal = "data: [DONE]\n\n"
 	h := NewStreamHandlerWithOptions("openai", "m", StreamOptions{SuppressUsageOnlyChunk: true})
 	u, out, err := h3HandleStream(t, h, []byte(frame+terminal))

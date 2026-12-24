@@ -31,12 +31,7 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
-		Usage struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		} `json:"usage"`
+		Usage *anthropicMessageUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode anthropic response: %w", err)
@@ -90,26 +85,6 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 	if refusal.Len() > 0 {
 		message["refusal"] = refusal.String()
 	}
-	prompt := resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens
-	usage := map[string]any{
-		"prompt_tokens":     prompt,
-		"completion_tokens": resp.Usage.OutputTokens,
-		"total_tokens":      prompt + resp.Usage.OutputTokens,
-	}
-	if resp.Usage.CacheReadInputTokens > 0 || resp.Usage.CacheCreationInputTokens > 0 {
-		// round-trip — they bill at their own rates (CacheReadPerM /
-		// CacheWritePerM) and feed the x-yabanin-prompt-cache header. The
-		// detail fields are additive: OpenAI clients ignore unknown
-		// prompt_tokens_details members.
-		details := map[string]any{}
-		if resp.Usage.CacheReadInputTokens > 0 {
-			details["cached_tokens"] = resp.Usage.CacheReadInputTokens
-		}
-		if resp.Usage.CacheCreationInputTokens > 0 {
-			details["cache_creation_input_tokens"] = resp.Usage.CacheCreationInputTokens
-		}
-		usage["prompt_tokens_details"] = details
-	}
 	out := map[string]any{
 		"id":      resp.ID,
 		"object":  "chat.completion",
@@ -120,7 +95,9 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 			"message":       message,
 			"finish_reason": mapAnthropicStop(resp.StopReason),
 		}},
-		"usage": usage,
+	}
+	if u := resp.Usage.toUsage(); u.Source == UsageSourceProvider {
+		out["usage"] = translatedTokenUsage(u)
 	}
 	return json.Marshal(out)
 }

@@ -276,40 +276,11 @@ func (*Vertex) ParseUsage(respBody []byte) Usage {
 	var native struct {
 		UsageMetadata *vertexUsageMetadata `json:"usageMetadata"`
 	}
-	if err := json.Unmarshal(respBody, &native); err == nil && native.UsageMetadata != nil {
-		return native.UsageMetadata.toUsage()
-	}
-	var translated struct {
-		Usage *struct {
-			PromptTokens     *int64 `json:"prompt_tokens"`
-			CompletionTokens *int64 `json:"completion_tokens"`
-			OpenAITotal      *int64 `json:"total_tokens"`
-			Details          *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(respBody, &translated); err != nil || translated.Usage == nil || translated.Usage.PromptTokens == nil {
+	if err := json.Unmarshal(respBody, &native); err != nil {
 		return Usage{Source: UsageSourceNone}
 	}
-	u := translated.Usage
-	prompt := *u.PromptTokens
-	completion := int64(0)
-	if u.CompletionTokens != nil {
-		completion = *u.CompletionTokens
+	if native.UsageMetadata != nil {
+		return native.UsageMetadata.toUsage()
 	}
-	total := prompt + completion
-	if u.OpenAITotal != nil {
-		total = *u.OpenAITotal
-	}
-	usage := Usage{
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
-		TotalTokens:      total,
-		Source:           UsageSourceProvider,
-	}
-	if u.Details != nil {
-		usage.CacheReadTokens = u.Details.CachedTokens
-	}
-	return usage
+	return withTokenTotal(openAIParseUsage(respBody))
 }
