@@ -155,7 +155,7 @@ type spendUsage struct {
 	exactTokens, estimatedTokens, unknownRows, legacyRows, requests int64
 	estimatedRows, unknownCostRows, unknownCounterfactualRows       int64
 	failedRequests, retriedRequests                                 int64
-	estimatedCostRows                                               int64
+	estimatedCostRows, invalidTokenRows                             int64
 	knownCost, knownCounterfactual                                  float64
 }
 
@@ -164,8 +164,8 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 	// Missing usage or an unknown actual can leave a placeholder zero baseline.
 	err := s.db.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'provider'), 0),
-			COALESCE(SUM(l.tokens_in + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'estimated'), 0),
+			COALESCE(SUM(l.tokens_in::bigint + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'provider'), 0),
+			COALESCE(SUM(l.tokens_in::bigint + l.tokens_out) FILTER (WHERE COALESCE(l.usage_source, 'provider') = 'estimated'), 0),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') NOT IN ('provider', 'estimated')),
 			COUNT(*) FILTER (WHERE l.cost_status = 'legacy'),
 			COUNT(*),
@@ -176,11 +176,16 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0),
 			COUNT(*) FILTER (WHERE l.status_code >= 400),
 			COUNT(*) FILTER (WHERE l.retry_count > 0),
-			COUNT(*) FILTER (WHERE l.cost_status = 'priced' AND l.usage_source = 'estimated')
+			COUNT(*) FILTER (WHERE l.cost_status = 'priced' AND l.usage_source = 'estimated'),
+			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')
+				AND (l.tokens_in < 0 OR l.tokens_out < 0))
 		FROM request_logs l
 		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
 		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
-		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests, &usage.estimatedCostRows)
+		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows,
+		&usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost,
+		&usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests,
+		&usage.estimatedCostRows, &usage.invalidTokenRows)
 	if err != nil {
 		return usage, fmt.Errorf("unit spend: tokens: %w", err)
 	}
@@ -302,8 +307,8 @@ func (s *Store) carbonWindowAggregates(ctx context.Context, orgID string, from, 
 	from, to = dbTimeGrid(from), dbTimeGrid(to)
 	err := s.db.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
-			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND NOT cf.verified), 0),
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in::bigint + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated')), 0),
+			COALESCE(SUM(cf.gco2e_per_1m * (l.tokens_in::bigint + l.tokens_out) / 1000000.0) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND NOT cf.verified), 0),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NULL),
 			COUNT(*) FILTER (WHERE COALESCE(l.usage_source, 'provider') IN ('provider', 'estimated') AND cf.model_name IS NOT NULL AND NOT cf.verified),
 			COUNT(*) FILTER (WHERE cf.model_name IS NOT NULL AND l.usage_source = 'estimated'),

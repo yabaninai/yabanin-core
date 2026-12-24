@@ -263,9 +263,14 @@ test('units spend keeps the numerator, scale and unknown task denominator on the
   const body = { ...unitSpendBody(), requests: 2, efficiency }
   installFetch(() => ({ status: 200, body }))
   assert.deepEqual((await getUnitSpendRollup('org-4')).efficiency, efficiency)
+  const incompleteTokenRate = { ...efficiency.per_1000_tokens, amount: null, fidelity: 'unknown',
+    denominator_count: null, denominator_covered_request_rows: 1 }
+  installFetch(() => ({ status: 200, body: { ...body, efficiency: { ...efficiency, per_1000_tokens: incompleteTokenRate } } }))
+  assert.deepEqual((await getUnitSpendRollup('org-4')).efficiency?.per_1000_tokens, incompleteTokenRate)
   for (const patch of [
     { per_request: { ...efficiency.per_request, denominator_count: 42 } },
     { per_1000_tokens: { ...efficiency.per_1000_tokens, denominator_count: 0 } },
+    { per_1000_tokens: { ...incompleteTokenRate, denominator_count: 1500 } },
     { per_successful_task: { ...efficiency.per_successful_task, amount: 0 } },
   ]) {
     installFetch(() => ({ status: 200, body: { ...body, efficiency: { ...efficiency, ...patch } } }))

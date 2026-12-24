@@ -49,8 +49,10 @@ stored actual-cost sum, not a reconstruction of upstream attempt costs.
 
 Each rate gives its denominator definition, unscaled count, scale and coverage
 out of the report's non-shadow request rows. A rate is unknown when any actual
-cost is unusable or the denominator is missing or zero. Unknown token usage
-does not invalidate the request-row denominator. Legacy costs and priced costs
+cost is unusable or the denominator is missing or zero. Rows with missing usage
+or negative input or output counts are uncovered for the token rate. Any such
+row makes the token denominator null without affecting the request denominator
+or the legacy totals. Legacy costs and priced costs
 based on estimated usage carry estimated fidelity into both rates. Estimated
 usage with independently known cost (such as a cache hit) affects only the token
 rate. Successful tasks

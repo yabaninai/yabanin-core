@@ -179,7 +179,7 @@ func TestUnitSpendRollup_HalfOpenWindow(t *testing.T) {
 
 	wantArgs := []interface{}{"org-1", from, to}
 	for _, boundary := range []struct{ name, marker string }{
-		{"tokens rollup", "SUM(l.tokens_in + l.tokens_out)"},
+		{"tokens rollup", "SUM(l.tokens_in::bigint + l.tokens_out)"},
 		{"credits spend", "credit_transactions"},
 		{"carbon rollup", "carbon_factors"},
 	} {

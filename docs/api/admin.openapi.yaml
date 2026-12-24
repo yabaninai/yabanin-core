@@ -4212,7 +4212,7 @@ paths:
                         description: One request-log row is one unit; includes failed and retried rows without counting each attempt as a request.
                         allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                       per_1000_tokens:
-                        description: USD per 1000 input plus output tokens; count is the unscaled total and is null for missing usage or an invalid total.
+                        description: USD per 1000 input plus output tokens. Coverage excludes rows with missing usage or a negative input or output count. The unscaled count is null if any row is uncovered or the total cannot fit in int64.
                         allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                       per_successful_task:
                         description: Unknown; request logs do not record task outcomes. Denominator count and amount are null and coverage is zero.

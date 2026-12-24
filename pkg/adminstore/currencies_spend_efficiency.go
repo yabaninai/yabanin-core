@@ -1,5 +1,7 @@
 package adminstore
 
+import "math"
+
 // SpendEfficiency uses the parent rollup's organization, window and request population.
 type SpendEfficiency struct {
 	NumeratorUnit               string    `json:"numerator_unit"`
@@ -22,21 +24,20 @@ type SpendRate struct {
 }
 
 func spendEfficiency(usage spendUsage, actual, tokens UnitSpendLine) SpendEfficiency {
+	tokenCoverage := usage.requests - usage.unknownRows - usage.invalidTokenRows
 	result := SpendEfficiency{
 		NumeratorUnit: UnitUSD, NumeratorCoveredRequestRows: usage.requests - usage.unknownCostRows,
 		FailedRequestRows: usage.failedRequests, RetriedRequestRows: usage.retriedRequests,
 		PerRequest: SpendRate{DenominatorDefinition: "request_log_rows", DenominatorCount: &usage.requests,
 			Scale: 1, DenominatorCoveredRequestRows: usage.requests},
 		PerThousandTokens: SpendRate{DenominatorDefinition: "input_plus_output_tokens", Scale: 1000,
-			DenominatorCoveredRequestRows: usage.requests - usage.unknownRows},
+			DenominatorCoveredRequestRows: tokenCoverage},
 		// A task tag or a successful HTTP response is not a task outcome.
 		PerSuccessfulTask: SpendRate{DenominatorDefinition: "successful_tasks", Scale: 1, Fidelity: FidelityUnknown},
 	}
-	if usage.unknownRows == 0 && tokens.Amount != nil {
+	if tokenCoverage == usage.requests && usage.exactTokens <= math.MaxInt64-usage.estimatedTokens {
 		count := usage.exactTokens + usage.estimatedTokens
-		if count >= 0 {
-			result.PerThousandTokens.DenominatorCount = &count
-		}
+		result.PerThousandTokens.DenominatorCount = &count
 	}
 	if usage.unknownCostRows > 0 {
 		actual.Amount = nil

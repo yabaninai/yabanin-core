@@ -436,12 +436,17 @@ function validPopulationCount(value: unknown, population: number): boolean {
 }
 
 function validSpendRate(
-  value: unknown, definition: string, scale: number, covered: number, population: number, completeCost: boolean,
+  value: unknown, definition: string, scale: number, maxCovered: number, population: number, completeCost: boolean,
 ): boolean {
   if (!isObject(value) || value.denominator_definition !== definition || value.scale !== scale) return false
-  if (value.denominator_covered_request_rows !== covered || covered < 0) return false
+  const covered = value.denominator_covered_request_rows
+  if (!validRateCoverage(covered, definition, maxCovered)) return false
   if (!validDenominatorCount(value.denominator_count, definition, covered, population)) return false
   return validRateAmount(value, completeCost)
+}
+
+function validRateCoverage(covered: unknown, definition: string, maxCovered: number): covered is number {
+  return isNonnegativeCount(covered) && (definition === 'input_plus_output_tokens' ? covered <= maxCovered : covered === maxCovered)
 }
 
 function validDenominatorCount(count: unknown, definition: string, covered: number, population: number): boolean {

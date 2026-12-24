@@ -41,6 +41,7 @@ type spendFixtures struct {
 	legacy         int64 // rows with cost_status legacy
 	estRows        int64
 	estCostRows    int64
+	invalidTok     int64
 	unknownCost    int64
 	unknownCF      int64
 	grams          float64
@@ -106,7 +107,7 @@ func (fx spendFixtures) usageRow() pgx.Row {
 	if fx.estTok != 0 && estRows == 0 {
 		estRows = 1
 	}
-	return &mockPGXRow{data: [][]interface{}{{fx.exactTok, fx.estTok, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried, fx.estCostRows}}}
+	return &mockPGXRow{data: [][]interface{}{{fx.exactTok, fx.estTok, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried, fx.estCostRows, fx.invalidTok}}}
 }
 
 func runSpendRollup(t *testing.T, fx spendFixtures) *UnitSpendRollup {

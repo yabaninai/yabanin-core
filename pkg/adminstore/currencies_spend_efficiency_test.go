@@ -2,6 +2,7 @@ package adminstore
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -62,6 +63,20 @@ func TestSpendEfficiencyRejectsIncompletePopulation(t *testing.T) {
 		require.EqualValues(t, 2, *e.PerRequest.DenominatorCount)
 		require.Nil(t, e.PerRequest.Amount)
 		require.EqualValues(t, 1000, *e.PerThousandTokens.DenominatorCount)
+		require.Nil(t, e.PerThousandTokens.Amount)
+	})
+	t.Run("invalid row cannot be offset by positive tokens", func(t *testing.T) {
+		r := runSpendRollup(t, spendFixtures{requests: 2, totalUSD: 0.5, exactTok: 900, invalidTok: 1})
+		requireAmount(t, r.Lines[3].Measure, 900)
+		require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+		require.EqualValues(t, 1, r.Efficiency.PerThousandTokens.DenominatorCoveredRequestRows)
+		require.Nil(t, r.Efficiency.PerThousandTokens.DenominatorCount)
+		require.Nil(t, r.Efficiency.PerThousandTokens.Amount)
+	})
+	t.Run("combined count outside int64 cannot be represented", func(t *testing.T) {
+		e := runSpendRollup(t, spendFixtures{requests: 2, totalUSD: 0.5, exactTok: math.MaxInt64, estTok: 1}).Efficiency
+		require.EqualValues(t, 2, e.PerThousandTokens.DenominatorCoveredRequestRows)
+		require.Nil(t, e.PerThousandTokens.DenominatorCount)
 		require.Nil(t, e.PerThousandTokens.Amount)
 	})
 	t.Run("recorded zero cost stays zero only with a denominator", func(t *testing.T) {
