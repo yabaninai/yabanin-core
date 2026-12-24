@@ -283,6 +283,20 @@ test('wire-validated pricing status renders exclusive notices and independent su
   const partial = await validatedFixture('partial')
   const unknown = await validatedFixture('unknown')
   const completeAtValue = module.exports.renderSpend(complete)
+  const efficiencyHTML = module.exports.renderSpend({ ...complete, efficiency: {
+    numerator_unit: 'USD', numerator_covered_request_rows: 9, failed_request_rows: 1, retried_request_rows: 2,
+    per_request: { amount: 0.25, fidelity: 'exact', denominator_definition: 'request_log_rows',
+      denominator_count: 9, scale: 1, denominator_covered_request_rows: 9 },
+    per_1000_tokens: { amount: null, fidelity: 'unknown', denominator_definition: 'input_plus_output_tokens',
+      denominator_count: 0, scale: 1000, denominator_covered_request_rows: 9 },
+    per_successful_task: { amount: null, fidelity: 'unknown', denominator_definition: 'successful_tasks',
+      denominator_count: null, scale: 1, denominator_covered_request_rows: 0 },
+  } })
+  assert.match(efficiencyHTML, /9 of 9 non-shadow request rows\. Of all rows, 1 failed \(HTTP 400\+\) and 2 had recorded retries/)
+  assert.match(efficiencyHTML, /0\.25 USD per request-log row \(Exact\)\. Denominator count: 9; coverage: 9 of 9 request rows/)
+  assert.match(efficiencyHTML, /unknown USD per 1,000 input plus output tokens \(Unknown\)\. Denominator count: 0/)
+  assert.match(efficiencyHTML, /unknown USD per successful task \(Unknown\)\. Denominator count: unknown/)
+  assert.doesNotMatch(completeAtValue, /Recorded cost efficiency/)
   const partialAtValue = module.exports.renderSpend(partial)
   const unknownAtValue = module.exports.renderSpend(unknown)
   const completeNotice = 'Pricing covers all requests in this window.'

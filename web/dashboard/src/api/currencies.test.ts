@@ -250,6 +250,29 @@ const mutation = (call: Call): boolean => {
   return true
 }
 
+test('units spend keeps the numerator, scale and unknown task denominator on the wire', async () => {
+  const efficiency = {
+    numerator_unit: 'USD', numerator_covered_request_rows: 2, failed_request_rows: 1, retried_request_rows: 1,
+    per_request: { amount: 0.375, fidelity: 'exact', denominator_definition: 'request_log_rows',
+      denominator_count: 2, scale: 1, denominator_covered_request_rows: 2 },
+    per_1000_tokens: { amount: 0.5, fidelity: 'estimated', denominator_definition: 'input_plus_output_tokens',
+      denominator_count: 1500, scale: 1000, denominator_covered_request_rows: 2 },
+    per_successful_task: { amount: null, fidelity: 'unknown', denominator_definition: 'successful_tasks',
+      denominator_count: null, scale: 1, denominator_covered_request_rows: 0 },
+  }
+  const body = { ...unitSpendBody(), requests: 2, efficiency }
+  installFetch(() => ({ status: 200, body }))
+  assert.deepEqual((await getUnitSpendRollup('org-4')).efficiency, efficiency)
+  for (const patch of [
+    { per_request: { ...efficiency.per_request, denominator_count: 42 } },
+    { per_1000_tokens: { ...efficiency.per_1000_tokens, denominator_count: 0 } },
+    { per_successful_task: { ...efficiency.per_successful_task, amount: 0 } },
+  ]) {
+    installFetch(() => ({ status: 200, body: { ...body, efficiency: { ...efficiency, ...patch } } }))
+    await assert.rejects(getUnitSpendRollup('org-4'), { status: 502 })
+  }
+})
+
 test('diffRatesPack posts pack+reason as a mutation', async () => {
   installFetch(call => {
     if (call.url === '/auth/csrf') return { status: 200, body: { csrf_token: 'tok-18f' } }

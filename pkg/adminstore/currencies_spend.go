@@ -67,7 +67,8 @@ type UnitSpendRollup struct {
 	UnmodeledCarbonRows int64 `json:"unmodeled_carbon_rows"`
 	// LegacyCostRows counts rows priced by the pre-exact-accounting
 	// estimator; their presence degrades the USD fidelity to estimated.
-	LegacyCostRows int64 `json:"legacy_cost_rows"`
+	LegacyCostRows int64           `json:"legacy_cost_rows"`
+	Efficiency     SpendEfficiency `json:"efficiency"`
 }
 
 // GetUnitSpendRollup builds the slice-1 per-unit rollup for one org window.
@@ -125,6 +126,7 @@ func (s *Store) GetUnitSpendRollup(ctx context.Context, orgID string, from, to t
 		return nil, err
 	}
 	rollup.Lines = append(rollup.Lines, tokensLine, carbonSpendLine(carbon))
+	rollup.Efficiency = spendEfficiency(usage, rollup.Lines[0], tokensLine)
 	if err := validateSpendLines(rollup.Lines); err != nil {
 		return nil, err
 	}
@@ -152,6 +154,7 @@ func (s *Store) creditsWindowSpendLine(ctx context.Context, orgID string, from, 
 type spendUsage struct {
 	exactTokens, estimatedTokens, unknownRows, legacyRows, requests int64
 	estimatedRows, unknownCostRows, unknownCounterfactualRows       int64
+	failedRequests, retriedRequests                                 int64
 	knownCost, knownCounterfactual                                  float64
 }
 
@@ -169,11 +172,13 @@ func (s *Store) spendUsageAggregates(ctx context.Context, orgID string, from, to
 			COUNT(*) FILTER (WHERE l.cost_status IN ('unknown_price', 'no_usage') OR l.cost_in_usd IS NULL OR l.cost_in_usd::text IN ('NaN', 'Infinity', '-Infinity')),
 			COALESCE(SUM(l.cost_in_usd) FILTER (WHERE l.cost_status NOT IN ('unknown_price', 'no_usage') AND l.cost_in_usd IS NOT NULL AND l.cost_in_usd::text NOT IN ('NaN', 'Infinity', '-Infinity')), 0),
 			COUNT(*) FILTER (WHERE l.counterfactual_cost_usd IS NULL OR l.counterfactual_cost_usd::text IN ('NaN', 'Infinity', '-Infinity') OR ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)),
-			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0)
+			COALESCE(SUM(l.counterfactual_cost_usd) FILTER (WHERE l.counterfactual_cost_usd IS NOT NULL AND l.counterfactual_cost_usd::text NOT IN ('NaN', 'Infinity', '-Infinity') AND NOT ((COALESCE(l.cost_status, '') IN ('unknown_price', 'no_usage') OR COALESCE(l.usage_source, 'provider') = 'none') AND l.counterfactual_cost_usd = 0)), 0),
+			COUNT(*) FILTER (WHERE l.status_code >= 400),
+			COUNT(*) FILTER (WHERE l.retry_count > 0)
 		FROM request_logs l
 		WHERE l.org_id = $1 AND l.created_at >= $2 AND l.created_at < $3
 		  AND COALESCE(l.ab_group, '') <> 'shadow'`,
-		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual)
+		orgID, from, to).Scan(&usage.exactTokens, &usage.estimatedTokens, &usage.unknownRows, &usage.legacyRows, &usage.requests, &usage.estimatedRows, &usage.unknownCostRows, &usage.knownCost, &usage.unknownCounterfactualRows, &usage.knownCounterfactual, &usage.failedRequests, &usage.retriedRequests)
 	if err != nil {
 		return usage, fmt.Errorf("unit spend: tokens: %w", err)
 	}

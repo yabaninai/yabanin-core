@@ -37,6 +37,25 @@ Monetary prices remain USD-based. Organization presentation settings do not
 perform currency conversion. Credits, tokens and CO₂e are separate accounting
 units, not exchangeable currencies or a universal resource meter.
 
+## Recorded cost efficiency
+
+The Units & spend view and its endpoint's `efficiency` object report recorded
+USD per request-log row and per 1,000 input plus output tokens. These rates use
+the same organization and effective window as the recorded USD and token
+totals. A request row counts once, including failed rows (HTTP 400+) and rows
+with positive recorded retry counts. Those two counts can overlap. Retries do
+not add denominator rows or imply a separate charge; the numerator is the
+stored actual-cost sum, not a reconstruction of upstream attempt costs.
+
+Each rate gives its denominator definition, unscaled count, scale and coverage
+out of the report's non-shadow request rows. A rate is unknown when any actual
+cost is unusable or the denominator is missing or zero. Unknown token usage
+does not invalidate the request-row denominator. Legacy costs and estimated
+tokens carry estimated fidelity into the applicable rates. Successful tasks
+are always unknown: Core request logs have task tags, not task outcomes.
+These rates are not additive. Compare only like denominators, methods and
+scope boundaries over comparable periods; never average rates across groups.
+
 ## Carbon calculation and coverage
 
 For each non-shadow request with recorded token usage and a matching model

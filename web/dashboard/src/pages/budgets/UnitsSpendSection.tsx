@@ -8,6 +8,7 @@ import { MetricStrip, type Metric } from '../../components/astra/MetricStrip'
 import { StateNotice } from '../../components/astra/StateNotice'
 import { formatNumber, uiLocale } from '../../i18n/format'
 import { formatUnitAmount, isEmptyPricingWhatIf, labelSpendLines } from '../../lib/unitSpend'
+import { SpendEfficiencyDetails } from './SpendEfficiencyDetails'
 
 // Currencies UI slice 5 (brief 2026-11-02 §6.1): the units & spend rollup —
 // GET /api/units/spend, one line per measured unit (USD, credits, tokens,
@@ -198,6 +199,7 @@ export function SpendResults({ rollup }: { rollup: UnitSpendRollup }) {
   return (
     <>
       <SpendSummary rollup={rollup} metrics={metrics} />
+      <SpendEfficiencyDetails rollup={rollup} />
       {rollup.lines.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

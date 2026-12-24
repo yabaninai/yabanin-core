@@ -53,6 +53,8 @@ type spendFixtures struct {
 	usageCount     int64
 	hasWallet      bool
 	balance        int64
+	failed         int64
+	retried        int64
 }
 
 // newSpendStore builds a mock-backed store whose QueryRow hook routes by
@@ -103,7 +105,7 @@ func (fx spendFixtures) usageRow() pgx.Row {
 	if fx.estTok != 0 && estRows == 0 {
 		estRows = 1
 	}
-	return &mockPGXRow{data: [][]interface{}{{fx.exactTok, fx.estTok, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF}}}
+	return &mockPGXRow{data: [][]interface{}{{fx.exactTok, fx.estTok, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried}}}
 }
 
 func runSpendRollup(t *testing.T, fx spendFixtures) *UnitSpendRollup {
@@ -386,7 +388,7 @@ func TestUnitSpendRollup_UnknownCoverageIsNotNullZero(t *testing.T) {
 		assert.NotEmpty(t, line.Note, "unknown lines explain why")
 	}
 	// Wire shape tooth: JSON carries null, never a collapsed 0.
-	raw, err := json.Marshal(rollup)
+	raw, err := json.Marshal(rollup.Lines)
 	require.NoError(t, err)
 	assert.Equal(t, 2, strings.Count(string(raw), `"amount":null`),
 		"both USD lines must serialize amount:null, got %s", raw)
