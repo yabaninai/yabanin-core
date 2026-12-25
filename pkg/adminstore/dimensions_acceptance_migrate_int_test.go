@@ -6,8 +6,9 @@ package adminstore
 // database driven by the real runner: upgrade to the head, store through the
 // real store, downgrade one step, re-upgrade, and read back through a fresh
 // store. The columns version 0035 does not carry — the lineage binding, the
-// CSV identity and the method input binding — are the only ones absent at
-// the down version; every other column of every row, and the monetary data,
+// CSV identity, the method input binding and the 0045 integer second image —
+// are the only ones absent at the down version; every other column of every
+// row, and the monetary data,
 // survive bit-for-bit, and the single-candidate backfill — never a guess —
 // restores lineage.
 
@@ -143,7 +144,7 @@ func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr st
 	ctx := context.Background()
 	// Only the columns version 0035 does not carry are excluded; each one
 	// keeps its own NULL assertion at the head.
-	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id", "method_inputs"}
+	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id", "method_inputs", "event_time_unix_i"}
 	rowsAWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, columnsAbsentAtDownVersion)
 	rowsBWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, columnsAbsentAtDownVersion)
 
@@ -161,7 +162,7 @@ func cycleReupgradeBindsAndFreshStoreReadsBack(t *testing.T, world *acceptanceWo
 	t.Helper()
 	ctx := context.Background()
 
-	requireUpgradeTo(t, ctx, connStr, 44)
+	requireUpgradeTo(t, ctx, connStr, 45)
 	requireLineageColumnPresent(t, ctx, world.pool)
 	world.requireCSVIdentityNull(t, ctx)
 	world.requireMethodInputsNull(t, ctx)
@@ -186,7 +187,7 @@ func cycleEraAmbiguityFailsClosed(t *testing.T, world *acceptanceWorld, connStr 
 	// predecessor id leaves the reference ambiguous for the 0036 backfill.
 	requireDowngradeTo(t, ctx, connStr, 35)
 	acceptanceSeedRaw(t, ctx, world.pool, world.orgA, primary, "evt-1002b", world.ids.comp("cost.usd.chain"), "usage.cost", "USD", "0.11")
-	requireUpgradeTo(t, ctx, connStr, 44)
+	requireUpgradeTo(t, ctx, connStr, 45)
 	world.requireCSVIdentityNull(t, ctx)
 	require.Nil(t, world.boundEvent(t, ctx, world.orgA, primary, world.ids.comp("cost.usd.v2")), "an ambiguous reference is never guessed")
 	require.Equal(t, world.ids.event("1003"), world.mustBoundEvent(t, ctx, world.ids.comp("cost.usd.v3")))

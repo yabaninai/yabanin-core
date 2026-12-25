@@ -156,6 +156,15 @@ var dimensionalSecondsPerWrap = new(big.Int).Lsh(big.NewInt(1), 64)
 // int64 exactly; anything Before it aliases mod 2^64 in time.Time.Unix.
 var dimensionalSecondFloor = time.Unix(math.MinInt64, 0).UTC()
 
+// dimensionalSecondCeiling is the newest instant whose Unix second still fits
+// int64 exactly. 62135596800 is the year-1-to-1970 second offset (the time
+// package's unexported unixToInternal), which time.Time stores inside its own
+// int64 second field, so no representable instant reaches above it and the
+// Unix image never wraps at the top — unlike the floor, where it wraps. The
+// ceiling keeps the window-bound check symmetric instead of relying on that
+// headroom.
+var dimensionalSecondCeiling = time.Unix(math.MaxInt64-62135596800, 0).UTC()
+
 // dimensionalFractionNanos narrows the time package's nanosecond fraction
 // onto the stored int32 carrier. Nanosecond() is documented to return the
 // sub-second fraction in [0, 999999999] — inside int32 for every instant —

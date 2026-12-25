@@ -10,6 +10,7 @@ import {
   getUnitSpendRollup, diffRatesPack, promoteRatesPack, parseRatesRefusal,
 } from './currencies.ts'
 import { resetCsrf } from './transport.ts'
+import { fetchDimensionalReport } from './dimensionalReport.ts'
 
 interface Call { url: string; init: RequestInit }
 type Handler = (call: Call) => { status: number; body: unknown }
@@ -57,6 +58,64 @@ function installFetch(handler: Handler): void {
 afterEach(() => {
   globalThis.fetch = realFetch
   resetCsrf()
+})
+
+function dimensionalReportFixture() {
+  return {
+    org_id: 'org-4', tenant_id: 'tenant-4', meter: 'energy.grid', unit: 'Wh', slice: 'request', pool: 'node-pool',
+    from: '2026-12-21T00:00:00.000000001Z', to: '2026-12-22T00:00:00Z', page: 2, page_size: 1, total_groups: 2,
+    groups: [{ key: 'req-missing', quantity: null, coverage: 'unknown', unit: 'Wh' }],
+    allocation: {
+      total: { quantity: '10.25', coverage: 'exact', unit: 'Wh' },
+      shares: [{ key: 'req-a', quantity: '3.1', coverage: 'exact', unit: 'Wh' },
+        { key: 'req-b', quantity: '4.15', coverage: 'exact', unit: 'Wh' }],
+      unallocated: { quantity: '3', coverage: 'exact', unit: 'Wh' },
+    },
+  }
+}
+
+function dimensionalReportParams() {
+  return new URLSearchParams('org_id=org-4&tenant_id=tenant-4&meter=energy.grid&unit=Wh&slice=request&pool=node-pool' +
+    '&from=2026-12-21T01%3A00%3A00.000000001%2B01%3A00&to=2026-12-22T00%3A00%3A00Z&page=2&page_size=1')
+}
+
+test('dimensional report preserves canonical decimal strings, unknown and scope', async () => {
+  const params = dimensionalReportParams()
+  const fixture = dimensionalReportFixture()
+  installFetch(call => {
+    assert.equal(call.url, `/api/admin/dimensions/report?${params}`)
+    assert.equal(call.init.cache, 'no-store')
+    return { status: 200, body: fixture }
+  })
+  assert.deepEqual(await fetchDimensionalReport(params, new AbortController().signal), fixture)
+})
+
+test('dimensional report preserves an unknown remainder and reports history correlation', async () => {
+  const params = dimensionalReportParams()
+  params.set('slice', 'provider')
+  const fixture = dimensionalReportFixture()
+  const body = { ...fixture, slice: 'provider', attribution_basis: 'visible_history_correlation', allocation: {
+    ...fixture.allocation,
+    shares: [fixture.allocation.shares[0], { key: 'req-b', quantity: null, coverage: 'unknown', unit: 'Wh' }],
+    unallocated: { quantity: null, coverage: 'unknown', unit: 'Wh' },
+  } }
+  installFetch(() => ({ status: 200, body }))
+  assert.deepEqual(await fetchDimensionalReport(params, new AbortController().signal), body)
+  installFetch(() => ({ status: 200, body: { ...body, attribution_basis: undefined } }))
+  await assert.rejects(fetchDimensionalReport(params, new AbortController().signal), /Invalid dimensional report attribution basis/)
+})
+
+test('dimensional report refuses stale scope and mixed-unit shares', async () => {
+  const params = dimensionalReportParams()
+  const signal = new AbortController().signal
+  const fixture = dimensionalReportFixture()
+  installFetch(() => ({ status: 200, body: { ...fixture, from: '2026-12-21T00:00:00Z' } }))
+  await assert.rejects(fetchDimensionalReport(params, signal), /Invalid dimensional report scope/)
+  installFetch(() => ({ status: 200, body: { ...fixture, org_id: 'org-5' } }))
+  await assert.rejects(fetchDimensionalReport(params, signal), /Invalid dimensional report scope/)
+  fixture.allocation.shares[0].unit = 'kWh'
+  installFetch(() => ({ status: 200, body: fixture }))
+  await assert.rejects(fetchDimensionalReport(params, signal), /Invalid dimensional report quantities/)
 })
 
 test('getBudgetCaps targets the flat budgets route with org_id', async () => {

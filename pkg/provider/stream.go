@@ -130,7 +130,7 @@ func (h *openAIStreamHandler) HandleStream(ctx context.Context, w http.ResponseW
 			break
 		}
 		if err := ctx.Err(); err != nil {
-			return h.withByteEstimate(run.usage, run.completionBytes), err
+			return h.withByteEstimate(run.usage.usage(), run.completionBytes), err
 		}
 		line := scanner.Bytes()
 		if first {
@@ -138,11 +138,11 @@ func (h *openAIStreamHandler) HandleStream(ctx context.Context, w http.ResponseW
 			first = false
 		}
 		if err := run.line(line, w, flusher, h.suppressUsageOnlyChunk); err != nil {
-			return h.withByteEstimate(run.usage, run.completionBytes), err
+			return h.withByteEstimate(run.usage.usage(), run.completionBytes), err
 		}
 	}
 	err := run.finish(ctx, scanner.Err(), w, flusher, h.suppressUsageOnlyChunk, h.recoverLegacyLine && !lines.unterminated)
-	return h.withByteEstimate(run.usage, run.completionBytes), err
+	return h.withByteEstimate(run.usage.usage(), run.completionBytes), err
 }
 
 func (r *openAIStreamRun) finish(ctx context.Context, readErr error, w io.Writer, flusher http.Flusher, suppressUsage, recoverLegacyLine bool) error {
@@ -209,7 +209,7 @@ func (s *streamLineSplitter) split(data []byte, atEOF bool) (int, []byte, error)
 
 type openAIStreamRun struct {
 	frame           []byte
-	usage           Usage
+	usage           tokenSample
 	completionBytes int
 	sawDone         bool
 }
@@ -279,12 +279,8 @@ func FrameEndsWithDoneLine(frame []byte) bool {
 	return isDoneDataLine(f[bytes.LastIndexByte(f, '\n')+1:])
 }
 
-// compactSingleDataLine reports whether the frame is exactly one
-// no-space "data:" line. The RM-03 suppression and usage parsers
-// deliberately do not recognize the usage chunk in this compact form:
-// it relays verbatim and usage falls back to estimated (documented
-// accuracy boundary, N03P1T07-CS-05). Error frames carrying usage and
-// every other shape still parse normally.
+// Compact usage-only chunks are relayed verbatim and cannot establish a
+// measurement; other shapes, including errors, parse normally.
 func compactSingleDataLine(frame []byte) bool {
 	f := bytes.TrimSuffix(frame, []byte("\n"))
 	return bytes.HasPrefix(f, []byte("data:")) && !bytes.HasPrefix(f, []byte("data: ")) && !bytes.ContainsRune(f, '\n')
@@ -318,8 +314,9 @@ func (r *openAIStreamRun) emit(w io.Writer, flusher http.Flusher, suppressUsage,
 		return nil
 	}
 	compact := compactSingleDataLine(r.frame)
-	if suppressUsage && !compact && isUsageOnlyChunk(data) {
-		r.usage = parseOpenAIChunkUsage(data, r.usage)
+	usageOnly := (compact || suppressUsage) && isUsageOnlyChunk(data)
+	if suppressUsage && !compact && usageOnly {
+		parseOpenAIChunkUsage(data, &r.usage, true)
 		r.frame = r.frame[:0]
 		return nil
 	}
@@ -328,9 +325,7 @@ func (r *openAIStreamRun) emit(w io.Writer, flusher http.Flusher, suppressUsage,
 	}
 	r.sawDone = r.sawDone || done
 	r.completionBytes += streamDeltaBytes(data)
-	if !compact || !isUsageOnlyChunk(data) {
-		r.usage = parseOpenAIChunkUsage(data, r.usage)
-	}
+	parseOpenAIChunkUsage(data, &r.usage, !compact || !usageOnly)
 	return nil
 }
 
@@ -353,7 +348,7 @@ func (r *openAIStreamRun) write(w io.Writer, flusher http.Flusher) error {
 // §8.2 "estimate over what actually streamed" contract holds uniformly,
 // independent of which exit (cancel, write failure, read error, EOF) fired.
 func (h *openAIStreamHandler) withByteEstimate(usage Usage, completionBytes int) Usage {
-	if usage.Source == "" {
+	if usage.Source != UsageSourceProvider {
 		return estimatedStreamUsage(h.requestBytes, completionBytes)
 	}
 	return usage
@@ -394,53 +389,6 @@ func isUsageOnlyChunk(line []byte) bool {
 		return false
 	}
 	return chunk.Choices != nil && len(chunk.Choices) == 0 && chunk.Error == nil && len(chunk.Usage) > 0 && !equal(chunk.Usage, []byte("null"))
-}
-
-// parseOpenAIChunkUsage updates usage in-place when the line is a data: line
-// carrying a top-level usage object (only the final chunk in OpenAI streams).
-// Errors are silently ignored — malformed lines fall through to passthrough.
-func parseOpenAIChunkUsage(line []byte, prev Usage) Usage {
-	const prefix = "data: "
-	if !startsWith(line, prefix) {
-		return prev
-	}
-	payload := line[len(prefix):]
-	if equal(payload, []byte("[DONE]")) {
-		return prev
-	}
-	var chunk struct {
-		Usage *struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-			TotalTokens      int64 `json:"total_tokens"`
-			// OpenAI-compatible upstreams report cached prompt tokens
-			// in prompt_tokens_details.cached_tokens; DeepSeek instead uses
-			// the top-level-in-usage prompt_cache_hit_tokens. Both feed
-			// CacheReadTokens so streaming cache hits are priced correctly.
-			PromptTokensDetails *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-			PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(payload, &chunk); err != nil {
-		return prev
-	}
-	if chunk.Usage == nil {
-		return prev
-	}
-	out := Usage{
-		PromptTokens:     chunk.Usage.PromptTokens,
-		CompletionTokens: chunk.Usage.CompletionTokens,
-		TotalTokens:      chunk.Usage.TotalTokens,
-		Source:           UsageSourceProvider,
-	}
-	if chunk.Usage.PromptTokensDetails != nil {
-		out.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-	} else if chunk.Usage.PromptCacheHitTokens > 0 {
-		out.CacheReadTokens = chunk.Usage.PromptCacheHitTokens
-	}
-	return out
 }
 
 func streamDeltaBytes(line []byte) int {
@@ -506,85 +454,21 @@ type anthropicStreamHandler struct {
 }
 
 func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, resp *http.Response) (usage Usage, err error) {
-	// PromptTokens holds raw Anthropic input_tokens until return. Cache
-	// fields are merged in as they arrive; canonical prompt is applied once.
-	defer func() {
-		usage = canonicalAnthropicStreamUsage(usage)
-	}()
+	tr := NewAnthropicStreamTranslator(h.model)
+	tr.SetEmitUsage(h.emitUsage)
+	defer func() { usage = tr.usage.Usage() }()
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLineBytes)
-
-	tr := NewAnthropicStreamTranslator(h.model)
-	tr.SetEmitUsage(h.emitUsage)
-	var pendingEventType string // Anthropic SSE: "event: X\n data: Y"
+	relay := anthropicStreamRelay{tr: tr}
 
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return usage, err
 		}
-
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			// Blank line is the frame separator; the event/data pair for this
-			// frame is complete. Reset pending event type.
-			pendingEventType = ""
-			continue
-		}
-
-		// Anthropic SSE format: "event: message_start\ndata: {...}\n\n"
-		// Scanner reads one line at a time, so we accumulate the event type
-		// then translate when we hit the data: line.
-		if startsWith(line, "event: ") {
-			pendingEventType = string(line[len("event: "):])
-			continue
-		}
-		if startsWith(line, "id:") || startsWith(line, ":") {
-			// Ignore ids and comments — not used by Anthropic Messages API.
-			continue
-		}
-
-		if !startsWith(line, "data: ") {
-			// Unexpected line format — skip silently rather than fail the stream.
-			continue
-		}
-		payload := string(line[len("data: "):])
-		if payload == "[DONE]" {
-			// Anthropic doesn't send [DONE] but be defensive: terminate cleanly.
-			if err := writeDone(w, flusher); err != nil {
-				return usage, err
-			}
-			return usage, nil
-		}
-
-		// message_start carries input and cache usage; message_delta carries
-		// the final output count (and cache fields when the upstream repeats
-		// them). The translator ignores both for token accounting.
-		switch pendingEventType {
-		case "message_start":
-			usage = mergeUsage(usage, parseAnthropicMessageStartUsage([]byte(payload)))
-		case "message_delta":
-			usage = mergeUsage(usage, parseAnthropicMessageDeltaUsage([]byte(payload)))
-		}
-
-		chunk, done, terr := tr.Translate(pendingEventType, payload)
-		if terr != nil {
-			// Don't abort the whole stream on one bad event — log via returned
-			// error only if no chunks were flushed yet. For now skip silently;
-			// callers can't easily distinguish recoverable vs fatal anyway.
-			return usage, fmt.Errorf("translate anthropic event %q: %w", pendingEventType, terr)
-		}
-		if chunk != "" {
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
-				return usage, fmt.Errorf("stream write failed: %w", err)
-			}
-			flusher.Flush()
-		}
-		if done {
-			if err := writeDone(w, flusher); err != nil {
-				return usage, err
-			}
-			return usage, nil
+		terminated, err := relay.relayLine(w, flusher, scanner.Bytes())
+		if terminated || err != nil {
+			return usage, err
 		}
 	}
 
@@ -593,7 +477,7 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 	}
 
 	// Stream ended without an explicit message_stop — the upstream truncated
-	// the run (H3 saw-terminal contract). Emit [DONE] so OpenAI clients
+	// the run (saw-terminal contract). Emit [DONE] so OpenAI clients
 	// terminate cleanly (the client already saw stream frames; a dangling
 	// stream is worse than a synthesized terminator), but report the run as
 	// incomplete: the gateway must not cache the prefix and must not account
@@ -604,88 +488,55 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 	return usage, fmt.Errorf("anthropic stream ended without message_stop: %w", ErrStreamIncomplete)
 }
 
-// parseAnthropicMessageDeltaUsage extracts usage from a message_delta event.
-// Anthropic emits both cumulative input_tokens and the running output_tokens
-// count here. Returns zero Usage on malformed payload.
-func parseAnthropicMessageStartUsage(payload []byte) Usage {
-	var ms struct {
-		Message struct {
-			Usage anthropicRawUsage `json:"usage"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(payload, &ms); err != nil {
-		return Usage{}
-	}
-	return anthropicRawToUsage(ms.Message.Usage)
+// anthropicStreamRelay carries the state shared by the lines of one SSE
+// frame: the translator and the event: line seen before the data: payload.
+type anthropicStreamRelay struct {
+	tr               *AnthropicStreamTranslator
+	pendingEventType string // Anthropic SSE frame: "event: X\ndata: Y"
 }
 
-func parseAnthropicMessageDeltaUsage(payload []byte) Usage {
-	var md struct {
-		Usage anthropicRawUsage `json:"usage"`
+// relayLine processes one SSE line: it tracks the frame's event type,
+// translates data payloads and forwards the resulting chunk. It writes the
+// client [DONE] for both an upstream in-band [DONE] and a translated
+// message_stop; terminated reports a complete client stream.
+func (r *anthropicStreamRelay) relayLine(w http.ResponseWriter, flusher http.Flusher, line []byte) (terminated bool, err error) {
+	if len(line) == 0 {
+		r.pendingEventType = "" // blank line completes the frame's event/data pair
+		return false, nil
 	}
-	if err := json.Unmarshal(payload, &md); err != nil {
-		return Usage{}
+	if startsWith(line, "event: ") {
+		r.pendingEventType = string(line[len("event: "):])
+		return false, nil
 	}
-	return anthropicRawToUsage(md.Usage)
+	if !startsWith(line, "data: ") {
+		// Unexpected line format — skip silently rather than fail the stream.
+		return false, nil
+	}
+	payload := string(line[len("data: "):])
+	if payload == "[DONE]" {
+		// Anthropic doesn't send [DONE] but be defensive: terminate cleanly.
+		return true, writeDone(w, flusher)
+	}
+	return r.relayEvent(w, flusher, payload)
 }
 
-// anthropicRawUsage is the provider's native usage object. input_tokens does
-// not include cache read or cache creation.
-type anthropicRawUsage struct {
-	InputTokens              int64 `json:"input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-}
-
-// anthropicRawToUsage keeps PromptTokens as raw input_tokens. Call
-// canonicalAnthropicStreamUsage once, after the stream is fully merged.
-func anthropicRawToUsage(raw anthropicRawUsage) Usage {
-	return Usage{
-		PromptTokens:        raw.InputTokens,
-		CompletionTokens:    raw.OutputTokens,
-		TotalTokens:         raw.InputTokens + raw.OutputTokens,
-		CacheReadTokens:     raw.CacheReadInputTokens,
-		CacheCreationTokens: raw.CacheCreationInputTokens,
-		Source:              UsageSourceProvider,
+// relayEvent translates one data payload and forwards the chunk it produces,
+// emitting [DONE] on the translated terminal event.
+func (r *anthropicStreamRelay) relayEvent(w http.ResponseWriter, flusher http.Flusher, payload string) (terminated bool, err error) {
+	chunk, done, terr := r.tr.Translate(r.pendingEventType, payload)
+	if terr != nil {
+		return false, fmt.Errorf("translate anthropic event %q: %w", r.pendingEventType, terr)
 	}
-}
-
-// canonicalAnthropicStreamUsage folds cache tokens into PromptTokens.
-// PromptTokens must still be the raw input_tokens count.
-func canonicalAnthropicStreamUsage(u Usage) Usage {
-	u.PromptTokens += u.CacheReadTokens + u.CacheCreationTokens
-	u.TotalTokens = u.PromptTokens + u.CompletionTokens
-	if u.Source == "" {
-		u.Source = UsageSourceNone
+	if chunk != "" {
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+			return false, fmt.Errorf("stream write failed: %w", err)
+		}
+		flusher.Flush()
 	}
-	return u
-}
-
-// mergeUsage prefers non-zero fields from incoming. Anthropic streams send
-// input usage on message_start and output usage on message_delta, so a
-// partial update must not wipe cache fields already recorded.
-func mergeUsage(prev, next Usage) Usage {
-	out := prev
-	if next.PromptTokens != 0 {
-		out.PromptTokens = next.PromptTokens
+	if !done {
+		return false, nil
 	}
-	if next.CompletionTokens != 0 {
-		out.CompletionTokens = next.CompletionTokens
-	}
-	if next.TotalTokens != 0 {
-		out.TotalTokens = next.TotalTokens
-	}
-	if next.CacheReadTokens != 0 {
-		out.CacheReadTokens = next.CacheReadTokens
-	}
-	if next.CacheCreationTokens != 0 {
-		out.CacheCreationTokens = next.CacheCreationTokens
-	}
-	if next.Source != "" {
-		out.Source = next.Source
-	}
-	return out
+	return true, writeDone(w, flusher)
 }
 
 // writeDone emits the OpenAI stream terminator. Returns the underlying write

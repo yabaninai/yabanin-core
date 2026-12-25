@@ -646,7 +646,7 @@ func (rl *anthStreamRelay) settle(tail *ssePassthroughTail) (provider.Usage, err
 	if !rl.lifecycle.terminal() {
 		closeOpenAnthropicBlocks(rl.w, rl.flusher, rl.lifecycle.open)
 	}
-	return rl.acc.usage(), rl.werr
+	return rl.acc.Usage(), rl.werr
 }
 
 func relayAnthropicSSE(w http.ResponseWriter, body io.Reader) (usage provider.Usage, err error) {
@@ -694,71 +694,10 @@ func closeOpenAnthropicBlocks(w http.ResponseWriter, flusher http.Flusher, open 
 	}
 }
 
-type anthStreamUsage struct {
-	input, output, cacheRead, cacheCreate int64
-	seen                                  bool
-}
+type anthStreamUsage struct{ provider.AnthropicStreamUsage }
 
 func (u *anthStreamUsage) note(ev apiformat.SSEEvent) {
-	name := nativeEventName(ev)
-	if name != "message_start" && name != "message_delta" {
-		return
-	}
-	var doc struct {
-		Message struct {
-			Usage *anthRawUsage `json:"usage"`
-		} `json:"message"`
-		Usage *anthRawUsage `json:"usage"`
-	}
-	if json.Unmarshal([]byte(ev.Data), &doc) != nil {
-		return
-	}
-	raw := doc.Usage
-	if raw == nil {
-		raw = doc.Message.Usage
-	}
-	u.merge(raw)
-}
-
-func (u *anthStreamUsage) merge(raw *anthRawUsage) {
-	if raw == nil {
-		return
-	}
-	u.seen = true
-	if raw.Input != nil {
-		u.input = *raw.Input
-	}
-	if raw.Output != nil {
-		u.output = *raw.Output
-	}
-	if raw.CacheRead != nil {
-		u.cacheRead = *raw.CacheRead
-	}
-	if raw.CacheCreate != nil {
-		u.cacheCreate = *raw.CacheCreate
-	}
-}
-
-func (u anthStreamUsage) usage() provider.Usage {
-	if !u.seen {
-		return provider.Usage{Source: provider.UsageSourceNone}
-	}
-	raw, _ := json.Marshal(map[string]any{
-		"usage": map[string]int64{
-			"input_tokens":                u.input,
-			"output_tokens":               u.output,
-			"cache_read_input_tokens":     u.cacheRead,
-			"cache_creation_input_tokens": u.cacheCreate,
-		},
-	})
-	return provider.Anthropic{}.ParseUsage(raw)
-}
-
-type anthRawUsage struct {
-	Input       *int64 `json:"input_tokens"`
-	Output      *int64 `json:"output_tokens"`
-	CacheRead   *int64 `json:"cache_read_input_tokens"`
-	CacheCreate *int64 `json:"cache_creation_input_tokens"`
+	u.NoteEvent(nativeEventName(ev), ev.Data)
 }
 
 func (gw *gateway) forwardAnthropicError(w http.ResponseWriter, ctx context.Context, admitted admitted, resp *http.Response, body []byte, upstreamURL string, started time.Time) {

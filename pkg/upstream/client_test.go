@@ -840,3 +840,24 @@ func TestForwardJSONAdmitsOnlyPreparedRequests(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, arrivals.Load())
 }
+
+func TestForwardJSONMalformedUsagePreservesContent(t *testing.T) {
+	for _, usage := range []string{
+		`{"input_tokens":0.5,"output_tokens":7}`,
+		`{"input_tokens":2147483648,"output_tokens":7}`,
+		`{"input_tokens":3,"output_tokens":7,"cache_read_input_tokens":9223372036854775808}`,
+	} {
+		t.Run(usage, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"canary"}],"usage":`+usage+`}`)
+			}))
+			t.Cleanup(server.Close)
+			client, err := newTestClientWithAdapter(Options{BaseURL: server.URL, ProviderName: "anthropic"})
+			require.NoError(t, err)
+			body, err := client.ForwardJSON(t.Context(), []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), "m", "k")
+			require.NoError(t, err)
+			require.Contains(t, string(body), `"content":"canary"`)
+			require.Equal(t, provider.Usage{Source: provider.UsageSourceNone}, client.Adapter().ParseUsage(body))
+		})
+	}
+}

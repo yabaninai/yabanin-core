@@ -23,15 +23,12 @@ const (
 // chat.completion.chunk payloads. It keeps per-stream state: message id,
 // tool-call indexes, and usage for the optional trailing usage chunk.
 type AnthropicStreamTranslator struct {
-	model        string
-	msgID        string
-	toolIdx      int
-	blockTool    map[int]int
-	inputTokens  int64
-	outputTokens int64
-	cacheRead    int64
-	cacheCreate  int64
-	emitUsage    bool
+	model     string
+	msgID     string
+	toolIdx   int
+	blockTool map[int]int
+	usage     AnthropicStreamUsage
+	emitUsage bool
 }
 
 // NewAnthropicStreamTranslator returns a translator bound to the given model
@@ -60,7 +57,7 @@ func (t *AnthropicStreamTranslator) Translate(eventType, data string) (chunk str
 		return t.onMessageDelta(data)
 	case anthropicEventMessageStop:
 		if t.emitUsage {
-			return t.usageChunk(), true, nil
+			return t.usageChunk(t.usage.Usage()), true, nil
 		}
 		return "", true, nil
 	case anthropicEventError:
@@ -72,23 +69,15 @@ func (t *AnthropicStreamTranslator) Translate(eventType, data string) (chunk str
 func (t *AnthropicStreamTranslator) onMessageStart(data string) (string, bool, error) {
 	var ms struct {
 		Message struct {
-			ID    string `json:"id"`
-			Usage struct {
-				InputTokens              int64 `json:"input_tokens"`
-				OutputTokens             int64 `json:"output_tokens"`
-				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-			} `json:"usage"`
+			ID    string          `json:"id"`
+			Usage json.RawMessage `json:"usage"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(data), &ms); err != nil {
 		return "", false, fmt.Errorf("decode message_start: %w", err)
 	}
 	t.msgID = ms.Message.ID
-	t.inputTokens = ms.Message.Usage.InputTokens
-	t.outputTokens = ms.Message.Usage.OutputTokens
-	t.cacheRead = ms.Message.Usage.CacheReadInputTokens
-	t.cacheCreate = ms.Message.Usage.CacheCreationInputTokens
+	t.usage.note(ms.Message.Usage)
 	return t.deltaChunk(map[string]any{"role": "assistant"}, nil), false, nil
 }
 
@@ -166,28 +155,12 @@ func (t *AnthropicStreamTranslator) onMessageDelta(data string) (string, bool, e
 		Delta struct {
 			StopReason string `json:"stop_reason"`
 		} `json:"delta"`
-		Usage struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		} `json:"usage"`
+		Usage json.RawMessage `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(data), &md); err != nil {
 		return "", false, fmt.Errorf("decode message_delta: %w", err)
 	}
-	if md.Usage.InputTokens != 0 {
-		t.inputTokens = md.Usage.InputTokens
-	}
-	if md.Usage.OutputTokens != 0 {
-		t.outputTokens = md.Usage.OutputTokens
-	}
-	if md.Usage.CacheReadInputTokens != 0 {
-		t.cacheRead = md.Usage.CacheReadInputTokens
-	}
-	if md.Usage.CacheCreationInputTokens != 0 {
-		t.cacheCreate = md.Usage.CacheCreationInputTokens
-	}
+	t.usage.note(md.Usage)
 	if md.Delta.StopReason == "" {
 		return "", false, nil
 	}
@@ -195,25 +168,54 @@ func (t *AnthropicStreamTranslator) onMessageDelta(data string) (string, bool, e
 	return t.deltaChunk(map[string]any{}, &reason), false, nil
 }
 
-func (t *AnthropicStreamTranslator) usageChunk() string {
-	prompt := t.inputTokens + t.cacheRead + t.cacheCreate
-	usage := map[string]any{
-		"prompt_tokens":     prompt,
-		"completion_tokens": t.outputTokens,
-		"total_tokens":      prompt + t.outputTokens,
-	}
-	if t.cacheRead > 0 {
-		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": t.cacheRead}
-	}
+func (t *AnthropicStreamTranslator) usageChunk(u Usage) string {
+	// Streaming has historically exposed cache reads only.
+	u.CacheCreationTokens = 0
 	chunk := map[string]any{
 		"id":      t.chunkID(),
 		"object":  "chat.completion.chunk",
 		"model":   t.model,
 		"choices": []any{},
-		"usage":   usage,
+		"usage":   nil,
 	}
+	addChatTokenUsage(chunk, u)
 	b, _ := json.Marshal(chunk)
 	return string(b)
+}
+
+// AnthropicStreamUsage is the metering state shared by native and translated SSE.
+type AnthropicStreamUsage struct{ sample tokenSample }
+
+// NoteEvent extracts usage from a native message_start or message_delta event.
+func (u *AnthropicStreamUsage) NoteEvent(eventType, data string) {
+	switch AnthropicEventType(eventType) {
+	case anthropicEventMessageStart, anthropicEventMessageDelta:
+	default:
+		return
+	}
+	var ev struct {
+		usageEnvelope
+		Message usageEnvelope `json:"message"`
+	}
+	if json.Unmarshal([]byte(data), &ev) != nil {
+		u.sample = tokenSample{}
+		return
+	}
+	if len(ev.Usage) == 0 {
+		ev.Usage = ev.Message.Usage
+	}
+	u.note(ev.Usage)
+}
+
+func (u *AnthropicStreamUsage) note(raw json.RawMessage) {
+	if len(raw) != 0 {
+		u.sample.merge(decodeAnthropicUsage(raw))
+	}
+}
+
+// Usage returns a measurement only when both counts have been observed.
+func (u AnthropicStreamUsage) Usage() Usage {
+	return withComputedTotal(u.sample.foldedUsage())
 }
 
 func (t *AnthropicStreamTranslator) deltaChunk(delta map[string]any, finishReason *string) string {

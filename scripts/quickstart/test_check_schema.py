@@ -28,23 +28,23 @@ class SchemaPreflight(unittest.TestCase):
             self.assertIn(reason, result.stderr)
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Schema preflight passed for pinned head 44", result.stdout)
+            self.assertIn("Schema preflight passed for pinned head 45", result.stdout)
 
     def test_checked_in_contract(self):
         self.check()
 
     def test_missing_down(self):
-        next(self.embedded.glob("0044_*.down.sql")).unlink()
+        next(self.embedded.glob("0045_*.down.sql")).unlink()
         self.check("migration set differs")
 
     def test_both_trees_missing_last_version(self):
         for tree in (self.root / "migrations", self.embedded):
-            for path in tree.glob("0044_*.sql"):
+            for path in tree.glob("0045_*.sql"):
                 path.unlink()
         self.check("migration set differs")
 
     def test_reserved_and_extra_version(self):
-        for version in ("0023", "0045"):
+        for version in ("0023", "0046"):
             with self.subTest(version=version):
                 extra = self.embedded / f"{version}_extra.up.sql"
                 extra.touch()
@@ -56,10 +56,10 @@ class SchemaPreflight(unittest.TestCase):
         self.check("migration mirror mismatch")
 
     def test_duplicate(self):
-        (self.embedded / "0044_other.up.sql").touch()
+        (self.embedded / "0045_other.up.sql").touch()
         self.check("duplicate migration")
 
     def test_renamed_down(self):
         source = self.root / "migrations"
-        next(source.glob("0044_*.down.sql")).rename(source / "0044_wrong.down.sql")
+        next(source.glob("0045_*.down.sql")).rename(source / "0045_wrong.down.sql")
         self.check("unpaired migration")

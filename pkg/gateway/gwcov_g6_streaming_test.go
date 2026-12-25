@@ -751,7 +751,7 @@ func TestGWCovG6_AnthStreamRelay_DirectUnits(t *testing.T) {
 	t.Run("bad usage json yields no source", func(t *testing.T) {
 		var u anthStreamUsage
 		u.note(apiformat.SSEEvent{Event: "message_start", Data: "{bad json"})
-		require.Equal(t, provider.UsageSourceNone, u.usage().Source)
+		require.Equal(t, provider.UsageSourceNone, u.Usage().Source)
 	})
 }
 
