@@ -4524,13 +4524,12 @@ paths:
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
   /api/admin/dimensions/report-presets:
-    parameters:
-      - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
     get:
       summary: Reauthorize and run the caller's saved dimensional report
       operationId: runDimensionalReport
       x-permission: session
       parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
         - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }, description: Page of up to 50 observations }
       responses:
         "200":
@@ -4558,6 +4557,8 @@ paths:
       summary: Save or replace the caller's private dimensional report definition
       operationId: saveDimensionalReport
       x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
       requestBody:
         required: true
         content:
