@@ -96,8 +96,9 @@ FROM generate_series(-40001, 12000) g`, org, q.TenantID, q.Meter, q.From.Unix(),
 	require.NoError(t, err)
 	seedDimensionalPlanRequests(t, pool, org)
 	// Recycled stands and -count reruns seed into the dead rows and bloated
-	// B-tree pages of the previous iteration's cleanup. ANALYZE refreshes
-	// estimates but not relpages, so planner index choices flip between
+	// B-tree pages of the previous iteration's cleanup. Plain ANALYZE only
+	// blesses the recycled page counts while the planner reads the live
+	// B-tree descent cost, so near-tied index candidates flip between
 	// iterations. VACUUM FULL rewrites the heap and rebuilds every index at
 	// virgin page counts, and the bundled ANALYZE pins estimates and MCVs,
 	// making a recycled run planner-identical to a fresh database. One
@@ -125,11 +126,23 @@ func reportPlanComponentShapes(t *testing.T, q DimensionalReportQuery) []dimensi
 func seedDimensionalPlanRequests(t *testing.T, pool *pgxpool.Pool, org string) {
 	t.Helper()
 	ctx := t.Context()
+	// The history promotion contract is a near-tie between the three-key
+	// (org_id, request_id, home_region) seek and the single-key request_id
+	// seek: with sampled n_distinct both candidates estimate one row and sit
+	// inside planner fuzz, so recycled-page noise can decide the winner.
+	// Forcing n_distinct to 1 moves the join estimate out of the fuzz zone —
+	// the multi-key index keeps the smaller estimate — so the seek choice
+	// rests on estimate arithmetic instead of physical page layout. RESET
+	// restores the shared stand's sampling posture for later suites.
+	_, err := pool.Exec(ctx, `ALTER TABLE request_logs ALTER COLUMN request_id SET (n_distinct = 1)`)
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, err := pool.Exec(context.WithoutCancel(ctx), `DELETE FROM request_logs WHERE org_id = $1::uuid`, org)
 		require.NoError(t, err)
+		_, err = pool.Exec(context.WithoutCancel(ctx), `ALTER TABLE request_logs ALTER COLUMN request_id RESET (n_distinct)`)
+		require.NoError(t, err)
 	})
-	_, err := pool.Exec(ctx, `INSERT INTO request_logs
+	_, err = pool.Exec(ctx, `INSERT INTO request_logs
 (org_id, request_id, model_requested, model_used, home_region, ab_group, status_code, duration_ms)
 SELECT $1::uuid, CASE WHEN g < 4096 THEN $2::text ELSE $2::text || g::text END,
  'requested', 'plan-model', CASE WHEN g IN (0, 1) OR g >= 4096 THEN 'eu' ELSE 'sg' END,
