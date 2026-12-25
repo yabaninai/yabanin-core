@@ -25,13 +25,13 @@ export function checkRequestSelection(previous: SelectionCheck | null, filtersKe
   match: boolean, carried = true): SelectionCheck | null {
   if (target === undefined) return null
   if (previous?.target !== target) return { filtersKey, target, status: match ? 'matched' : 'deep-link' }
+  if (previous.filtersKey === filtersKey) {
+    return match && previous.status !== 'matched' ? { ...previous, status: 'matched' } : previous
+  }
   // The first page alone cannot disprove a fresh deep link, but a carried
   // selection must be checked against the new results before showing detail.
-  if (previous.filtersKey !== filtersKey) {
-    if (!carried) return { filtersKey, target, status: 'deep-link' }
-    return { filtersKey, target, status: match ? 'matched' : 'pending' }
-  }
-  return match && previous.status !== 'matched' ? { ...previous, status: 'matched' } : previous
+  if (!carried) return { filtersKey, target, status: 'deep-link' }
+  return { filtersKey, target, status: match ? 'matched' : 'pending' }
 }
 
 export function selectionIsMissing(check: SelectionCheck | null, hasResult: boolean, match: boolean): boolean {
