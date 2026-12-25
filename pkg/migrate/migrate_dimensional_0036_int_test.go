@@ -60,7 +60,7 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 44, up1.Version)
+	require.EqualValues(t, 45, up1.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	requireLineageColumnPresent(t, ctx, connStr, true,
 		"the 0036 up must add the resolved-binding column")
@@ -97,7 +97,7 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 	// unambiguous, pair-compatible reference — never the ambiguous one.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 44, up2.Version)
+	require.EqualValues(t, 45, up2.Version)
 	requireCSVIdentityNullRows(t, ctx, p)
 	requireMethodInputsNullRows(t, ctx, p)
 	requireLineageColumnPresent(t, ctx, connStr, true,
@@ -312,7 +312,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "the fresh install must apply the full schema")
-	require.EqualValues(t, 44, up1.Version)
+	require.EqualValues(t, 45, up1.Version)
 	p := mustPool(t, connStr)
 	seedLineageRows(t, ctx, p)
 
@@ -371,7 +371,7 @@ func TestRun_DimensionalLineageBackfillFailsClosedUnderRLS(t *testing.T) {
 	require.EqualValues(t, 35, down1.Version)
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 44, up2.Version)
+	require.EqualValues(t, 45, up2.Version)
 	requireBackfillBinding(t, ctx, p, true, "comp-cycle-c", "evt-cycle-p0",
 		"the actual 0036 backfill binds the single pair-compatible candidate")
 	requireBackfillBinding(t, ctx, p, false, "comp-cycle-c2", "",

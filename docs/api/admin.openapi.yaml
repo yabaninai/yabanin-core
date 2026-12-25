@@ -4523,6 +4523,76 @@ paths:
         "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); meter or unit is missing when the other is supplied, repeated, or violates the stored-value rules above; or page is above 1000000" }
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
+  /api/admin/dimensions/report:
+    get:
+      summary: Bounded dimensional measurement totals and optional shared-pool reconciliation
+      operationId: queryDimensionalReport
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string }, description: "Organization UUID; requires analytics.read or root" }
+        - { name: tenant_id, in: query, schema: { type: string }, description: "Defaults to the organization UUID. Authorized organization readers can name any tenant label in the organization; labels are logical subnamespaces, not permission boundaries" }
+        - { name: meter, in: query, required: true, schema: { type: string } }
+        - { name: unit, in: query, required: true, schema: { type: string }, description: "Exactly one native unit; no conversion or unit list" }
+        - { name: slice, in: query, required: true, schema: { type: string, enum: [request, model, provider, day, meter] } }
+        - { name: group_key, in: query, schema: { type: string }, description: "Optional named request, model or provider cell, even if it has no rows" }
+        - { name: pool, in: query, schema: { type: string }, description: "Optional source_ref for the measurement and allocation observations of one pool" }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time }, description: "Inclusive event time; window must not exceed 31 days" }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time }, description: "Exclusive event time" }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: "Applied scope and sorted group page; optional allocation is for the entire window, independent of page and group_key"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org_id, tenant_id, meter, unit, slice, from, to, page, page_size, total_groups, groups]
+                properties:
+                  org_id: { type: string }
+                  tenant_id: { type: string }
+                  meter: { type: string }
+                  unit: { type: string }
+                  slice: { type: string, enum: [request, model, provider, day, meter] }
+                  group_key: { type: string }
+                  pool: { type: string }
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  page: { type: integer }
+                  page_size: { type: integer }
+                  total_groups: { type: integer }
+                  attribution_basis:
+                    type: string
+                    enum: [visible_history_correlation]
+                    description: "Present on model/provider slices; visible regional history is matched by client correlation ID, not by invocation identity"
+                  groups:
+                    type: array
+                    items: &dimensionalReportGroup
+                      allOf:
+                        - &dimensionalReportAmount
+                          type: object
+                          required: [unit, quantity, coverage]
+                          properties:
+                            unit: { type: string }
+                            quantity: { type: string, nullable: true, description: "Canonical decimal string; null means unknown, never zero" }
+                            coverage: { type: string, enum: [exact, estimated, unknown] }
+                        - type: object
+                          required: [key]
+                          properties:
+                            key: { type: string, nullable: true, description: "Null means missing attribution or no known cell key" }
+                  allocation:
+                    type: object
+                    required: [total, shares, unallocated]
+                    properties:
+                      total: *dimensionalReportAmount
+                      shares: { type: array, items: *dimensionalReportGroup }
+                      unallocated: *dimensionalReportAmount
+        "400": { description: "Invalid scope, window, pagination, slice or query parameters, including a request for multiple units" }
+        "401": { description: "Admin session is missing or invalid" }
+        "404": { description: "Organization not visible to the caller" }
+        "422": { description: "Observations exceed report limits or cannot produce a single-unit, reconciled report" }
+        "500": { description: "Report read failed" }
+        "501": { description: "Dimensional report not supported by this deployment's store" }
   /api/admin/dimensions/report-presets:
     get:
       summary: Reauthorize and run the caller's saved dimensional report

@@ -52,17 +52,22 @@ func expectOperationTextIntact(t *testing.T, key string, opNode *yaml.Node) {
 	if responses := specChildNode(opNode, "responses"); responses != nil {
 		for i := 0; i+1 < len(responses.Content); i += 2 {
 			status := responses.Content[i].Value
-			allowed := map[string]bool{"description": true}
-			if key == "POST /api/admin/dimensions/import/csv" {
-				// TestDimensionalCSVOpenAPIContract checks these JSON bodies against the wire schema.
-				allowed["content"] = status == "200" || status == "400" || status == "409"
-			}
-			if key == "GET /api/admin/dimensions/report-presets" && status == "200" {
-				allowed["content"] = true
-			}
-			expectSpecObject(t, key+" "+status, responses.Content[i+1], allowed)
+			expectSpecObject(t, key+" "+status, responses.Content[i+1], dimensionalResponseKeys(key, status))
 		}
 	}
+}
+
+func dimensionalResponseKeys(operation, status string) map[string]bool {
+	allowed := map[string]bool{"description": true}
+	switch operation {
+	case "POST /api/admin/dimensions/import/csv":
+		allowed["content"] = status == "200" || status == "400" || status == "409"
+	case "GET /api/admin/dimensions/report":
+		allowed["content"] = status == "200"
+	case "GET /api/admin/dimensions/report-presets":
+		allowed["content"] = status == "200"
+	}
+	return allowed
 }
 
 // expectDimensionalSchemasIntact checks every property object of the three

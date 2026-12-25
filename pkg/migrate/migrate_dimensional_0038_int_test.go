@@ -144,7 +144,7 @@ func requireCSVIdentityVersion(t *testing.T, ctx context.Context, connStr string
 	t.Helper()
 	result, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 44, result.Version)
+	require.EqualValues(t, 45, result.Version)
 }
 
 func createCSVIdentityOrg(t *testing.T, ctx context.Context, p *pgxpool.Pool, name string) string {

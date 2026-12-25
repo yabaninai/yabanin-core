@@ -8,6 +8,7 @@ import { MetricStrip, type Metric } from '../../components/astra/MetricStrip'
 import { StateNotice } from '../../components/astra/StateNotice'
 import { formatNumber, uiLocale } from '../../i18n/format'
 import { formatUnitAmount, isEmptyPricingWhatIf, labelSpendLines } from '../../lib/unitSpend'
+import { DimensionalReportSection } from './DimensionalReportSection'
 import { SpendEfficiencyDetails } from './SpendEfficiencyDetails'
 
 // Currencies UI slice 5 (brief 2026-11-02 §6.1): the units & spend rollup —
@@ -361,4 +362,12 @@ function UnitsSpendSection({ org }: { org: string }) {
   )
 }
 
-export { UnitsSpendSection }
+function BudgetAnalyticsSections({ org }: { org: string }) {
+  return <>
+    <UnitsSpendSection org={org} />
+    <DimensionalReportSection key={org} org={org} />
+  </>
+}
+
+// The budget page mounts both analytics sections under its existing read gate.
+export { BudgetAnalyticsSections as UnitsSpendSection }
