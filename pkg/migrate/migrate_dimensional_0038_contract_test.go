@@ -34,11 +34,17 @@ func TestDimensionalCSVIdentityMigrationContract(t *testing.T) {
 			t.Errorf("baseline up is missing the CSV identity fragment %q", fragment)
 		}
 	}
-	if strings.Contains(upSQL, "NOT VALID") || strings.Contains(upSQL, "VALIDATE CONSTRAINT") {
-		t.Fatal("the CSV-only constraint must not validate or reject legacy/JSON rows")
-	}
-	if strings.Contains(upSQL, "GRANT ") || strings.Contains(upSQL, "REVOKE ") {
-		t.Fatal("the baseline must not broaden database grants")
+	// No evolution staging, no privilege drift: the baseline ships final
+	// shapes only and must not touch the grant surface.
+	for _, banned := range []struct{ fragment, why string }{
+		{"NOT VALID", "the CSV-only constraint must not validate or reject legacy/JSON rows"},
+		{"VALIDATE CONSTRAINT", "the CSV-only constraint must not validate or reject legacy/JSON rows"},
+		{"GRANT ", "the baseline must not broaden database grants"},
+		{"REVOKE ", "the baseline must not broaden database grants"},
+	} {
+		if strings.Contains(upSQL, banned.fragment) {
+			t.Fatal(banned.why)
+		}
 	}
 	down, err := migrationsFS.ReadFile("migrations/0001_init.down.sql")
 	if err != nil {

@@ -79,6 +79,29 @@ func jointEmbeddedSQL(t *testing.T, ver int, direction, stem string) string {
 // renamed, this fails with the re-pin instruction in the same change that
 // moves the set (same posture as the README head pin and the live tests'
 // runtime version pins).
+// scanProbePair walks the embedded set and returns the versions whose up
+// creates and whose down drops the probe table. The live scenario's
+// deleted-data claim needs a probe table with an honest structural reverse,
+// so both lists must equal the pinned single-element pair.
+func scanProbePair(t *testing.T, scan numberingScan, probe string) (creators, droppers []int) {
+	t.Helper()
+	for _, ver := range scan.versions {
+		n, err := strconv.Atoi(ver)
+		if err != nil {
+			t.Fatalf("embedded version %s is not numeric: %v", ver, err)
+		}
+		upSQL := jointEmbeddedSQL(t, n, "up", scan.stems[ver])
+		if slices.Contains(jointTableNames(jointCreateTableRe, upSQL), probe) {
+			creators = append(creators, n)
+		}
+		downSQL := jointEmbeddedSQL(t, n, "down", scan.stems[ver])
+		if slices.Contains(jointTableNames(jointDropTableRe, downSQL), probe) {
+			droppers = append(droppers, n)
+		}
+	}
+	return creators, droppers
+}
+
 func TestJointScenarioAnchorsPresent(t *testing.T) {
 	scan := scanEmbeddedNumbering(t)
 	if len(scan.violations) > 0 {
@@ -105,23 +128,8 @@ func TestJointScenarioAnchorsPresent(t *testing.T) {
 	}
 
 	// Probe pair: exactly one version creates the probe table, exactly one
-	// down drops it, and they are the same version — the live scenario's
-	// deleted-data claim needs a table with an honest structural reverse.
-	var creators, droppers []int
-	for _, ver := range scan.versions {
-		n, err := strconv.Atoi(ver)
-		if err != nil {
-			t.Fatalf("embedded version %s is not numeric: %v", ver, err)
-		}
-		upSQL := jointEmbeddedSQL(t, n, "up", scan.stems[ver])
-		if slices.Contains(jointTableNames(jointCreateTableRe, upSQL), jointScenario.probeTable) {
-			creators = append(creators, n)
-		}
-		downSQL := jointEmbeddedSQL(t, n, "down", scan.stems[ver])
-		if slices.Contains(jointTableNames(jointDropTableRe, downSQL), jointScenario.probeTable) {
-			droppers = append(droppers, n)
-		}
-	}
+	// down drops it, and they are the same version.
+	creators, droppers := scanProbePair(t, scan, jointScenario.probeTable)
 	if !slices.Equal(creators, []int{jointScenario.probeCreateVer}) {
 		t.Fatalf("probe table %s must be created by exactly version %d, got creators %v — "+
 			"re-pin the joint scenario's probe pair", jointScenario.probeTable, jointScenario.probeCreateVer, creators)
