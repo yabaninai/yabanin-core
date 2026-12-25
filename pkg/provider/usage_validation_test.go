@@ -112,6 +112,35 @@ func TestProviderUsageValidationStream(t *testing.T) {
 	}
 }
 
+// TestStreamUsageSnapshotDropsStaleCache pins the documented snapshot rule
+// (docs/providers.md): on a complete-snapshot wire (OpenAI-compatible,
+// Vertex) a later update that re-reports both primary counts is authoritative
+// for the cache counters too, so a cache count observed before the snapshot
+// cannot survive an update that omits it.
+func TestStreamUsageSnapshotDropsStaleCache(t *testing.T) {
+	for _, wire := range []struct {
+		name, input, output, cache string
+		frames                     func(*testing.T, string, string) []byte
+	}{
+		{"openai", "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", openAIUsageFrames},
+		{"vertex", "promptTokenCount", "candidatesTokenCount", "cachedContentTokenCount", vertexUsageFrames},
+	} {
+		t.Run(wire.name, func(t *testing.T) {
+			first := fmt.Sprintf(`{%q:5,%q:2,%q:4}`, wire.input, wire.output, wire.cache)
+			last := fmt.Sprintf(`{%q:7,%q:3}`, wire.input, wire.output)
+			usage, out, err := h3HandleStream(t, NewStreamHandler(wire.name, "test"), wire.frames(t, first, last))
+			require.NoError(t, err)
+			require.Contains(t, out.String(), `"content":"canary"`)
+			require.Contains(t, out.String(), "data: [DONE]\n\n")
+			require.Equal(t, UsageSourceProvider, usage.Source)
+			require.Equal(t, int64(7), usage.PromptTokens, "the complete snapshot re-reports every primary count")
+			require.Equal(t, int64(3), usage.CompletionTokens)
+			require.Equal(t, int64(0), usage.CacheReadTokens,
+				"a complete snapshot is authoritative for the cache counters too: the cache read observed before the snapshot must not survive it")
+		})
+	}
+}
+
 // TestAnthropicStreamUsageCacheSurvivesZeroDelta pins the shared
 // translated/native accumulator: message_start carries input and cache
 // counts, message_delta carries the final output count and may repeat cache

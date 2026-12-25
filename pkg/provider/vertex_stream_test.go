@@ -242,6 +242,56 @@ func TestVertexStreamHandler_EmptyStream(t *testing.T) {
 	assert.Equal(t, Usage{Source: UsageSourceNone}, usage)
 }
 
+// TestVertexStreamHandler_ClientWriteFailureStops mirrors the anthropic pin
+// of the same name on the vertex wire: a failed chunk write ends the stream
+// with the write error, the chunk written before the failure stays
+// delivered, no terminator is sent and usage observed so far stays returned.
+func TestVertexStreamHandler_ClientWriteFailureStops(t *testing.T) {
+	const sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"canary\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}\n\n" +
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"second\"}]}}]}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close()
+	rec, buf := newRecorder()
+	w := &failAfterFirstWriteRecorder{recorderFlusher: rec}
+
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, errClientGone)
+	assert.Contains(t, err.Error(), "stream write failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"role":"assistant"`, "the chunk written before the failure stays delivered")
+	assert.NotContains(t, out, "canary")
+	assert.NotContains(t, out, "data: [DONE]", "a failed chunk write must not reach the terminator")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+// TestVertexStreamHandler_FinalDoneWriteFailure mirrors the anthropic pin of
+// the same name on the vertex wire: a failed [DONE] write on a finished
+// stream surfaces the write error, the chunks written before it stay
+// delivered and usage observed so far stays returned.
+func TestVertexStreamHandler_FinalDoneWriteFailure(t *testing.T) {
+	const sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"canary\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}\n\n" +
+		"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close()
+	rec, buf := newRecorder()
+	w := doneFailRecorder{rec}
+
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, resp)
+	require.ErrorContains(t, err, "write [DONE] failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"content":"canary"`, "chunks written before the failure stay delivered")
+	assert.NotContains(t, out, "data: [DONE]")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
 // TestVertexStreamHandler_UsageChunkWithoutCacheRead: the cached_tokens
 // detail appears only when the provider reported a positive count — zeros
 // are not fabricated.

@@ -350,6 +350,36 @@ func TestAnthropicStreamHandler_FinalDoneWriteFailure(t *testing.T) {
 	}, usage)
 }
 
+func TestAnthropicStreamHandler_MessageStopDoneWriteFailure(t *testing.T) {
+	// On a complete run the translated message_stop terminator still writes
+	// [DONE]; a failed write there surfaces the write error — not
+	// ErrStreamIncomplete, because the provider terminal was seen. The usage
+	// chunk translated from message_stop is delivered before the failure.
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n" +
+		"event: message_delta\n" +
+		"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	rec, buf := newRecorder()
+	w := doneFailRecorder{rec}
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(context.Background(), w, w, resp)
+	require.ErrorContains(t, err, "write [DONE] failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"prompt_tokens":7`,
+		"the usage chunk translated from message_stop is delivered before the failed terminator")
+	assert.NotContains(t, out, "data: [DONE]")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 5, TotalTokens: 12, Source: UsageSourceProvider,
+	}, usage)
+}
+
 func TestAnthropicStreamHandler_PingDoesNotEmitChunk(t *testing.T) {
 	const sse = "event: ping\ndata: {\"type\":\"ping\"}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"

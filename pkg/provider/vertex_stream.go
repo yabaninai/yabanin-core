@@ -47,7 +47,7 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 		if err := ctx.Err(); err != nil {
 			return tr.usage.usageOnError(), err
 		}
-		done, err := tr.relayEvent(w, flusher, scanner.Bytes())
+		done, err := tr.relayLine(w, flusher, scanner.Bytes())
 		if err != nil {
 			return tr.usage.usageOnError(), err
 		}
@@ -64,10 +64,10 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 	return tr.finishStream(w, flusher)
 }
 
-// relayEvent maps one SSE line into client chunks; non-data lines carry no
+// relayLine maps one SSE line into client chunks; non-data lines carry no
 // payload. done reports the finishReason event; the caller then terminates
 // the client stream via finishStream.
-func (t *vertexStreamTranslator) relayEvent(w http.ResponseWriter, flusher http.Flusher, line []byte) (done bool, err error) {
+func (t *vertexStreamTranslator) relayLine(w http.ResponseWriter, flusher http.Flusher, line []byte) (done bool, err error) {
 	payload, ok := vertexDataPayload(line)
 	if !ok {
 		return false, nil
