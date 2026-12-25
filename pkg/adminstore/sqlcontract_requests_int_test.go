@@ -922,7 +922,7 @@ func TestSQLContractRequests_YQLInjection(t *testing.T) {
 // the api-key label write (0014) and its CAS variant.
 // runToolFactDetailContracts holds the tool-fact association detail
 // controls over the shared fixture: r2 is the unique legacy carrier whose
-// pre-0014 fact still attaches, and r1 — seeded twice in orgA (smart +
+// NULL-invocation fact still attaches, and r1 — seeded twice in orgA (smart +
 // shadow mirror) with one NULL-invocation fact — must attribute that fact
 // to neither row (unique-carrier rule: linkage is never guessed).
 func runToolFactDetailContracts(t *testing.T, store *Store, fx *contractFixture) {

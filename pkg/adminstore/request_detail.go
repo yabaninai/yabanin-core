@@ -475,7 +475,7 @@ func loadRequestDetail(ctx context.Context, ex exportQueryRunner, keyWhere, orgI
 
 // uniqueCorrelationCarrier reports whether the org holds exactly one
 // request_logs row carrying this correlation: the precondition for
-// associating NULL-invocation tool facts (legacy rows, or facts a pre-0030
+// associating NULL-invocation tool facts (legacy rows, or facts a legacy
 // writer mode emitted for a minted request) with that row. An empty/NULL
 // correlation can never be unique-carrier (tool facts carry NOT NULL
 // request_ids and cannot reference it at all).
@@ -521,7 +521,7 @@ func requestDetailHidden(access RequestPayloadAccess, payloadDeny, payloadOwner,
 // sourced pre-truncation by loggerd. The bind predicate is the single
 // association rule of this package (toolFactMatchesRow, 0030): invocation-
 // bearing facts bind exactly to their own invocation ($3, NULL = never), and
-// NULL-invocation facts (legacy, or pre-0030 writer mode) bind only when
+// NULL-invocation facts (legacy writer mode) bind only when
 // this row is the org's unique carrier of the correlation ($4). An empty
 // result is a valid "none recorded" state; a transport/scan failure is
 // surfaced, not swallowed.
@@ -548,7 +548,7 @@ func attachRequestChildren(ctx context.Context, ex exportQueryRunner, d *Request
 	}
 	// Per-occurrence invocations with arguments (0014), same org scoping and
 	// association rule as the distinct-name query above. Rows only exist for
-	// post-0014 requests; empty = legacy/sample-only.
+	// invocation-bearing requests; empty = legacy/sample-only.
 	d.ToolCallInvocations = []RequestToolCallInvocation{}
 	invRows, err := ex.Query(ctx, `
 		SELECT seq, call_id, tool_name, arguments FROM tool_call_invocations

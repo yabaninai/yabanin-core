@@ -1,6 +1,6 @@
 package adminstore
 
-// (migration 0027) against a disposable Postgres: upsert/get/delete, unknown
+// against a disposable Postgres: upsert/get/delete, unknown
 // subjects, validation errors, and the per-scope effective resolution the
 // gateway enforcer consumes (enabled rows only, per scope, strictest binds
 // downstream).

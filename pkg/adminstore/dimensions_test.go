@@ -723,8 +723,8 @@ func TestStoreDimensionalComponents_CorrectionLineageResolution(t *testing.T) {
 
 // TestStoreDimensionalComponents_CorrectionPairGateRejects: the single
 // same-tenant predecessor must ALSO pass the value-binding pair contract
-// (dimensions.BindCorrection): a nonempty predecessor event_id (0035's text
-// NOT NULL admits ” — the absence marker is never bindable lineage), the
+// (dimensions.BindCorrection): a nonempty predecessor event_id (the shipped
+// text NOT NULL admits ” — the absence marker is never bindable lineage), the
 // correction's event_id differs from it, and meter and unit match. A
 // pair-incompatible correction is a typed rejection and binds nothing —
 // checked through the store path, not BindCorrection alone.
@@ -813,7 +813,7 @@ func TestStoreDimensionalComponents_LineageBindIsChecked(t *testing.T) {
 
 // TestBindDimensionalCorrectionLineage_EmptyEventRefused: the direct
 // refusal oracle on the bind helper — an empty resolved predecessor event
-// id (the absence marker 0035's text NOT NULL admits) can never be bound
+// id (the absence marker the shipped text NOT NULL admits) can never be bound
 // as lineage. The store path normally rejects the empty event earlier, at
 // the pair gate; this pins the helper's own invariant too.
 func TestBindDimensionalCorrectionLineage_EmptyEventRefused(t *testing.T) {
@@ -830,7 +830,7 @@ func TestBindDimensionalCorrectionLineage_EmptyEventRefused(t *testing.T) {
 
 // TestStoreDimensionalComponents_LegacyCorrectionReplayFailsClosed: a
 // committed winner whose correction reference has NO recorded resolution
-// (a pre-0036 row the single-candidate backfill could not resolve) refuses
+// (a row whose reference no stored predecessor resolves) refuses
 // its exact replay loudly. Lineage is never guessed, and replays never
 // re-resolve: without the stored binding the dedup verdict is unverifiable.
 func TestStoreDimensionalComponents_LegacyCorrectionReplayFailsClosed(t *testing.T) {

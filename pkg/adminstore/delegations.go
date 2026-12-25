@@ -149,7 +149,8 @@ func (s *Store) CreatePrincipalDelegation(ctx context.Context, p PrincipalDelega
 		SubjectType: p.SubjectType, SubjectID: p.SubjectID,
 		Permissions: perms, ExpiresAt: now.Add(p.TTL), CreatedAt: now,
 	}
-	// The id is generated server-side: 0014 declares id uuid PRIMARY KEY
+	// The id is generated server-side: the shipped principal_delegations
+	// table declares id uuid PRIMARY KEY
 	// without the DEFAULT gen_random_uuid() every other table carries, so
 	// the column must be part of the INSERT (caught by the real-DB suite,
 	// N04-P05-T07 — the mirror fakes generated ids and never saw this).

@@ -21,7 +21,8 @@ type dimensionalReportObservation struct {
 // A refused window feeds zero rows to measurement, lineage and attribution
 // work. The window bounds compare the int64 whole-second carrier
 // event_time_unix_i because the numeric operators are not leakproof under
-// row-level security; migration 0045 carries the full rationale.
+// row-level security (the shipped int8 window bounds are the documented
+// consequence).
 const dimensionalReportSQL = `WITH bounded AS MATERIALIZED (
   SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
          d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
@@ -165,8 +166,8 @@ func readDimensionalReport(ctx context.Context, tx auditTx, org string, q Dimens
 }
 
 // dimensionalReportArgs binds the report query. The window seconds bind as
-// int64 so the bounds compare with the leakproof int8 operators (migration
-// 0045 carries that rationale): instants outside the int64 window-second
+// int64 so the bounds compare with the leakproof int8 operators: instants
+// outside the int64 window-second
 // range are refused — their stored rows carry a NULL event_time_unix_i and
 // no int64-bounded window can address them.
 func dimensionalReportArgs(org string, q DimensionalReportQuery) ([]any, error) {

@@ -3,8 +3,8 @@ package adminstore
 // W-BYOK-DB integration tests against the disposable, fully migrated
 // Postgres stand (testcontainers). Covers: CRUD + encryption at rest,
 // ResolveKey routing semantics, key rotation, per-org name uniqueness,
-// up/down migration cleanliness, and org RLS isolation (a foreign org sees
-// nothing — the 0022-era posture with the app.current_org GUC).
+// and org RLS isolation (a foreign org sees
+// nothing — the shipped posture with the app.current_org GUC).
 
 import (
 	"context"

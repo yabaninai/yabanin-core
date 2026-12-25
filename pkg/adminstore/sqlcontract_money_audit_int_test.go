@@ -1,11 +1,11 @@
 package adminstore
 
-// audit (write/read, 0019 snapshot chain + durable outbox), cas (every
+// audit (write/read, hash-chained audit snapshots + durable outbox), cas (every
 // preconditioned mutation family), credits (wallet reads, the grace floor,
-// reserved/remainder columns of 0018/0023), budgets (team/agent budgets, the
-// team_spend_monthly exact-micro projection of 0021), spend alerts and the
-// settlement projections (settlement_jobs 0017/0020, budget_allowances +
-// session_spend + allowance_id of 0023), plus the readable admin methods.
+// reserved/remainder wallet columns), budgets (team/agent budgets, the
+// team_spend_monthly exact-micro projection), spend alerts and the
+// settlement projections (settlement_jobs lifecycle, budget_allowances +
+// session_spend + allowance_id escrow), plus the readable admin methods.
 // harness: contract() fails on any *pgconn.PgError or rows-iteration
 // failure; filter matrices cover every optional sort/page combination and
 // the empty answers. Deliberate CHECK-violation probes use rejectPg: the
@@ -33,10 +33,10 @@ import (
 
 // seedMoneyAuditExtension extends the shared 03a fixture with the money &
 // journal domain rows the harness cannot know about: a team_spend_monthly
-// row carrying the exact 0021 micro accumulator, one settlement_jobs row per
-// 0020 lifecycle status (the pending one linked to a 0023 budget_allowances
+// row carrying the exact team-month micro accumulator, one settlement_jobs row per
+// lifecycle status (the pending one linked to a budget_allowances
 // escrow), a session_spend row, an agent_spend_daily row with the
-// 0020/0023 micro columns and a sub-cent credit_transactions entry (0018).
+// exact micro columns and a sub-cent credit_transactions entry.
 // Cleanup removes exactly the rows the harness teardown cannot reach;
 // org-scoped credit_transactions rows cascade through the fixture cleanup.
 func seedMoneyAuditExtension(t *testing.T, pool *pgxpool.Pool, fx *contractFixture) {
@@ -44,7 +44,7 @@ func seedMoneyAuditExtension(t *testing.T, pool *pgxpool.Pool, fx *contractFixtu
 	ctx := context.Background()
 	period := time.Now().UTC().Format("2006-01")
 
-	// 0021: exact team-month spend next to the rounded spend_usd projection.
+	// Exact team-month spend next to the rounded spend_usd projection.
 	_, err := pool.Exec(ctx, `
 		INSERT INTO team_spend_monthly (team_id, period, spend_usd, request_count,
 			spend_micro_usd, reserved_micro_usd)
@@ -52,7 +52,7 @@ func seedMoneyAuditExtension(t *testing.T, pool *pgxpool.Pool, fx *contractFixtu
 		fx.TeamA1, period)
 	require.NoError(t, err, "seed team_spend_monthly")
 
-	// 0023: one wallet escrow the pending settlement job points at.
+	// One wallet escrow the pending settlement job points at.
 	var allowanceID int64
 	require.NoError(t, pool.QueryRow(ctx, `
 		INSERT INTO budget_allowances (replica_id, scope_kind, scope_key, period, org_id,
@@ -61,7 +61,7 @@ func seedMoneyAuditExtension(t *testing.T, pool *pgxpool.Pool, fx *contractFixtu
 		RETURNING id`,
 		fx.Token+"-replica", fx.OrgA).Scan(&allowanceID), "seed budget_allowances")
 
-	// 0017/0018/0020/0023: one settlement job per lifecycle status; the
+	// One settlement job per lifecycle status; the
 	// processing row holds a lease, the pending row links the escrow.
 	jobs := []struct {
 		kind, status string
@@ -87,20 +87,20 @@ func seedMoneyAuditExtension(t *testing.T, pool *pgxpool.Pool, fx *contractFixtu
 		require.NoError(t, err, "seed settlement_jobs %s", j.status)
 	}
 
-	// 0023: session-key spend/reserve area.
+	// Session-key spend/reserve area.
 	_, err = pool.Exec(ctx, `
 		INSERT INTO session_spend (session_key_id, spent_micro_usd, reserved_micro_usd)
 		VALUES ($1::uuid, 7777, 1000)`, fx.SessionKeyA)
 	require.NoError(t, err, "seed session_spend")
 
-	// 0020/0023: agent-day exact accumulator plus its reserve.
+	// Agent-day exact accumulator plus its reserve.
 	_, err = pool.Exec(ctx, `
 		INSERT INTO agent_spend_daily (agent_id, day, cost_cents, cost_micro_usd,
 			tokens_in, tokens_out, reserved_micro_usd)
 		VALUES ($1::uuid, current_date, 0, 9876, 100, 50, 111)`, fx.AgentKeyA)
 	require.NoError(t, err, "seed agent_spend_daily")
 
-	// 0018: a sub-cent ledger charge — cents round to 0, the signed micro
+	// A sub-cent ledger charge — cents round to 0, the signed micro
 	// amount keeps the exact residue (negative = charge).
 	_, err = pool.Exec(ctx, `
 		INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type,
@@ -139,7 +139,7 @@ func rejectPg(t *testing.T, name string, fn func(ctx context.Context) error) {
 
 // TestSQLContractMoney_Audit covers the journal write/read contract:
 // InsertAuditLog (hash_version 1), InsertAuditLogEntry with snapshots/reason
-// (hash_version 2, the 0019 chain linking every row onto the committed
+// (hash_version 2, the hash chain linking every row onto the committed
 // predecessor), ListAuditLogEntries over every allowlisted sort column in
 // both directions across pages plus the default page size, the outbox
 // enqueue idempotency, the drain delivery, the failed-delivery backoff row
@@ -157,7 +157,7 @@ func TestSQLContractMoney_Audit(t *testing.T) {
 			"organization/"+fx.OrgA, "{}", "seed-admin", "seed", "127.0.0.1")
 	})
 
-	// v2 append with the full sanitized snapshot set (0019 columns).
+	// v2 append with the full sanitized snapshot set (chain columns).
 	v2ID := fx.Token + "-v2"
 	contract(t, "InsertAuditLogEntry", func(ctx context.Context) error {
 		return store.InsertAuditLogEntry(ctx, AuditLogEntryRecord{
@@ -169,7 +169,7 @@ func TestSQLContractMoney_Audit(t *testing.T) {
 		})
 	})
 
-	// The 0019 chain contract: every appended row carries the previous
+	// The audit chain contract: every appended row carries the previous
 	// row's hash, and the snapshot row is hash_version 2 while the plain
 	// row stays v1 (the explicit payload version — no silent formula drift).
 	contract(t, "audit.chain-and-versions", func(ctx context.Context) error {
@@ -211,7 +211,7 @@ func TestSQLContractMoney_Audit(t *testing.T) {
 			t.Errorf("chain fork: row %q prev_hash %q != predecessor row_hash %q", got[1].id, got[1].prev, got[0].hash)
 		}
 		if got[1].before == "" || got[1].after == "" || got[1].reason == "" {
-			t.Errorf("snapshot row lost its 0019 payload: %+v", got[1])
+			t.Errorf("snapshot row lost its audit-chain payload: %+v", got[1])
 		}
 		return nil
 	})
@@ -520,7 +520,7 @@ func TestSQLContractMoney_CAS(t *testing.T) {
 // wallet absent, unknown and non-UUID orgs), UpdateOrgGraceFloor (set 0, set
 // negative, clear, create-on-demand, unknown org), UpdateOrgReservationsMode
 // (off/shadow/enforce round-trip, invalid mode without SQL), the output cap,
-// and the 0018/0023 org_credits columns: the sub-cent remainder and the
+// and the org_credits wallet columns: the sub-cent remainder and the
 // escrow reserve hold their exact durable values, and the CHECK bounds
 // (remainder < 10000, reserve >= 0, grace <= 0) are enforced by the database.
 func TestSQLContractMoney_Wallet(t *testing.T) {
@@ -618,7 +618,7 @@ func TestSQLContractMoney_Wallet(t *testing.T) {
 	_, err = store.GetOrgBudgetSettings(ctx, "not-a-uuid")
 	require.ErrorIs(t, err, ErrNotFound)
 
-	// 0023 wallet columns hold exact durable values.
+	// The wallet columns hold exact durable values.
 	_, err = pool.Exec(ctx, `
 		UPDATE org_credits SET remainder_micro_usd = 9999, reserved_micro_usd = 5000
 		WHERE org_id::text = $1`, fx.OrgA)
@@ -650,7 +650,7 @@ func TestSQLContractMoney_Wallet(t *testing.T) {
 
 // TestSQLContractMoney_Budgets covers the plain budget CRUD and the exact
 // team-month projection: GetTeamSpendSummary and ListTeamBudgetsByOrg read
-// the seeded 0021 row (rounded spend_usd for the admin surface while the
+// the seeded team-month row (rounded spend_usd for the admin surface while the
 // exact spend_micro_usd/reserved_micro_usd accumulators stay untouched —
 // sub-cent spend is never collapsed to the rounded zero), the agent budget
 // lifecycle, and the org/no-row/unknown answers.
@@ -669,7 +669,7 @@ func TestSQLContractMoney_Budgets(t *testing.T) {
 	require.Equal(t, int64(3), summary.RequestCount)
 	require.InDelta(t, 100.0, summary.MonthlyLimitUSD, 1e-9, "the fixture budget must join")
 	require.True(t, summary.HardLimit)
-	// The exact 0021 accumulators are read-only for this store method: the
+	// The exact team-month accumulators are read-only for this store method: the
 	// admin read must not rewrite them (spend micro stays exact, not the
 	// rounded cents).
 	var micro, reservedMicro int64
@@ -848,8 +848,8 @@ func TestSQLContractMoney_SpendAlerts(t *testing.T) {
 
 // TestSQLContractMoney_SettlementProjections pins the settlement projection
 // schema the writers (services/loggerd consumer, pkg/budget batch worker)
-// rely on: settlement_jobs across every 0020 lifecycle status with the 0018
-// exact amount, the 0020 scheduling/lease columns and the 0023 allowance
+// rely on: settlement_jobs across every lifecycle status with the exact
+// amount, the scheduling/lease columns and the allowance
 // link; budget_allowances escrow rows; session_spend; agent_spend_daily
 // micro accumulators; the signed sub-cent credit_transactions entry. CHECK
 // and unique-identity rejections are the expected contract answers.
@@ -915,7 +915,7 @@ func TestSQLContractMoney_SettlementProjections(t *testing.T) {
 	for i, j := range jobs {
 		seen[j.status] = true
 		require.Equal(t, int64(1), j.amount, "cents compatibility projection")
-		require.Equal(t, int64(12345), j.micro, "the exact 0018 amount must survive")
+		require.Equal(t, int64(12345), j.micro, "the exact amount must survive")
 		require.Equal(t, i, j.attempts)
 		require.Equal(t, "imp03d", j.payloadKey, "the jsonb payload must round-trip")
 		if j.status == "processing" {
@@ -943,7 +943,7 @@ func TestSQLContractMoney_SettlementProjections(t *testing.T) {
 		return err
 	})
 
-	// session_spend (0023): exact spent/reserved micro, non-negative reserve.
+	// session_spend: exact spent/reserved micro, non-negative reserve.
 	var spent, sessionReserved int64
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT spent_micro_usd, reserved_micro_usd FROM session_spend
@@ -957,7 +957,7 @@ func TestSQLContractMoney_SettlementProjections(t *testing.T) {
 	require.ErrorAs(t, err, &pgErr, "a negative session reserve must be rejected")
 	require.Equal(t, "23514", pgErr.Code, "the rejection must be the reserved CHECK violation")
 
-	// agent_spend_daily (0020/0023): exact micro accumulator beside the
+	// agent_spend_daily: exact micro accumulator beside the
 	// rounded cents projection.
 	var costCents, costMicro, agentReserved int64
 	require.NoError(t, pool.QueryRow(ctx, `
@@ -968,7 +968,7 @@ func TestSQLContractMoney_SettlementProjections(t *testing.T) {
 	require.Equal(t, int64(9876), costMicro, "the exact agent micro must survive")
 	require.Equal(t, int64(111), agentReserved)
 
-	// credit_transactions (0018): the signed sub-cent ledger entry.
+	// credit_transactions: the signed sub-cent ledger entry.
 	var txMicro *int64
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT amount_micro_usd FROM credit_transactions

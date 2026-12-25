@@ -389,7 +389,8 @@ func (e *DimensionalCorrectionTargetError) Error() string {
 // compatibility pattern; the org scope is a bound argument, never caller
 // data in the payload).
 // The list ends with corrects_event_id: the replay classifier reads the
-// stored lineage binding (NULL until 0036-style admission bound it) so an
+// stored lineage binding (NULL when the delivery admitted no correction
+// reference) so an
 // unresolvable legacy correction replays fail-closed instead of deduping on
 // an unverifiable reference.
 const dimensionalIdentitySelectSQL = `SELECT tenant_id, event_id, component_id, request_id, task_id,
@@ -639,7 +640,7 @@ func storeDimensionalComponent(ctx context.Context, tx auditTx, orgID string, c 
 	}
 	// Bind by lifecycle, never by the resolved event: an empty predEvent on
 	// a corrected row is a refusal (DimensionalLineageBindError), not a
-	// silent "not a correction" — 0035's text NOT NULL admits an empty
+	// silent "not a correction" — the shipped text NOT NULL admits an empty
 	// predecessor event_id, and committing such a correction unbound would
 	// turn its exact replay into the legacy fail-closed refusal.
 	if c.Lifecycle != dimensions.LifecycleCorrected {
@@ -688,8 +689,8 @@ func classifyDimensionalReplay(ctx context.Context, tx auditTx, orgID string, ca
 }
 
 // DimensionalLegacyCorrectionError refuses the replay of a correction row
-// whose stored lineage binding is missing (a pre-0036 row that 0036's
-// single-candidate backfill could not resolve). The declared payload may be
+// whose stored lineage binding is missing (a row whose reference no stored
+// predecessor resolves). The declared payload may be
 // byte-identical, but without the recorded binding the store cannot verify
 // what the original delivery corrected without fabricating lineage — so the
 // replay fails closed rather than deduplicating.
@@ -707,8 +708,8 @@ func (e *DimensionalLegacyCorrectionError) Error() string {
 
 // bindDimensionalCorrectionLineage records the resolved predecessor's
 // event_id on the just-inserted correction row. Binding is fail-closed: an
-// empty resolved event id is the predecessor-absence marker (0035's text
-// NOT NULL admits ” as an event_id) and can never be bound as lineage,
+// empty resolved event id is the predecessor-absence marker (the shipped
+// text NOT NULL admits ” as an event_id) and can never be bound as lineage,
 // and the UPDATE must touch exactly the one row this admission wrote — a
 // RowsAffected 0 would otherwise read as a bound correction while the row
 // stays unbound and its exact replay hits the legacy refusal. Any refusal

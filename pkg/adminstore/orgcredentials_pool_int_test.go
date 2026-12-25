@@ -4,7 +4,7 @@ package adminstore
 // against the disposable, fully migrated Postgres stand: pool listing and
 // pinned resolution, version-scoped quarantine semantics (expiry, rotation
 // return), frozen-contract preservation, and the org_credential_pool_state
-// RLS posture (migration 0003).
+// RLS posture.
 
 import (
 	"context"

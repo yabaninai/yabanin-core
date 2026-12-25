@@ -65,7 +65,7 @@ var _ OrgCredentialStore = (*Store)(nil)
 // scan cannot leak it even by accident.
 const orgCredentialColumns = `id::text, org_id::text, name, provider, base_url, key_last4, enabled, key_version, created_at, updated_at` //nolint:gosec // SQL column list; "credential" names the table, not a secret
 
-// orgCredentialTable is the backing table (migration 0002).
+// orgCredentialTable is the backing table.
 const orgCredentialTable = `org_provider_credentials` //nolint:gosec // SQL table name, not a credential value
 
 // versionedCredPrefix frames a text-safe versioned envelope in api_key_ct:
@@ -102,7 +102,7 @@ func decodeVersionedCredentialEnvelope(stored string) ([]byte, bool) {
 
 // withOrgTx runs fn inside one transaction whose app.current_org GUC is
 // pinned to orgID — the org_isolation contract of the org_provider_credentials
-// RLS policy (migration 0002, ENABLE+FORCE). Every operation MUST go through
+// RLS policy (ENABLE+FORCE). Every operation MUST go through
 // this helper so the store stays correct under the least-privilege application
 // role (yabanin_app, NOBYPASSRLS): without the GUC the FORCE policy denies
 // every row (fail-closed).

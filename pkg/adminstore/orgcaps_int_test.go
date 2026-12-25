@@ -1,6 +1,6 @@
 package adminstore
 
-// W-CAPS DB round-trip for the org caps surface (migration 0004): defaults
+// W-CAPS DB round-trip for the org caps surface: defaults
 // merge, per-org override isolation (org B never sees org A's caps), clear-
 // to-default, unknown-org semantics, and the month-spend accounting window.
 

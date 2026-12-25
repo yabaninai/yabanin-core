@@ -8,7 +8,7 @@ package adminstore
 // Concurrency/RLS contract (orgcredentials.go parity):
 //   - every operation runs inside withPolicyTx: one transaction with the
 //     app.current_org GUC pinned to the org — the org_isolation contract of
-//     the policy_* RLS policies (migration 0008, ENABLE+FORCE). Without the
+//     the policy_* RLS policies (ENABLE+FORCE). Without the
 //     GUC the FORCE policy denies every row (fail-closed); a cross-org
 //     resource id therefore reads as ErrNotFound, never as a leak.
 //   - version-key invalidation: after every successful mutation the store
@@ -35,7 +35,7 @@ const (
 	PolicyLabelCanary = "canary"
 )
 
-// PolicyPipeline is one org-scoped named policy pipeline (migration 0008).
+// PolicyPipeline is one org-scoped named policy pipeline.
 type PolicyPipeline struct {
 	ID string `json:"id"`
 	// OrgID is immutable: pipelines never move between orgs.

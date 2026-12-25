@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// W-INV: org member invitations (migration 0004, table member_invites).
+// W-INV: org member invitations (table member_invites).
 //
 // A member invite is a one-time, 72h capability: the inviter receives the raw
 // token once (POST .../members/invite response) and hands it over out of

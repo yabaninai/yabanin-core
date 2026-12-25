@@ -1,10 +1,10 @@
 package adminstore
 
 // Read-side invocation identity for retained tool facts against a real
-// PostgreSQL (disposable testcontainers stand). Migration 0030 gives
+// PostgreSQL (disposable testcontainers stand). The shipped schema gives
 // tool_calls and tool_call_invocations a nullable invocation_id bound to the
-// delivery's own invocation identity; migration 0028 lets two legitimate
-// invocations from one org share a client request id. These oracles pin the
+// delivery's own invocation identity, and two legitimate
+// invocations from one org may share a client request id. These oracles pin the
 // reader contract on top of both:
 //
 //   - detail children bind by invocation identity: invocation A's row sees
@@ -14,7 +14,7 @@ package adminstore
 //     whose correlation it uniquely carries;
 //   - one consistent association rule everywhere (list projection, YQL
 //     positive/negated/is-empty, detail names/occurrences, report count):
-//     a NULL-invocation fact emitted by a pre-0030 writer mode for a minted
+//     a NULL-invocation fact emitted by a legacy writer mode for a minted
 //     request attaches to that request's sole carrier, and a correlation
 //     carried by two rows attaches its NULL facts to neither;
 //   - the same correlation string in another org never steals facts
@@ -170,7 +170,7 @@ func TestToolFacts_DetailBindsByInvocation(t *testing.T) {
 
 // TestToolFacts_LegacyCorrelationStillAttaches pins the legacy-safe
 // fallback: rows and facts with no invocation identity keep exactly the
-// pre-0030 behavior — a unique legacy correlation attaches its facts, a
+// legacy behavior — a unique correlation attaches its facts, a
 // shared legacy correlation attributes to neither row.
 func TestToolFacts_LegacyCorrelationStillAttaches(t *testing.T) {
 	pool := openAdminTestPool(t)
@@ -303,7 +303,7 @@ func TestToolFacts_ReportCountsRequestIdentities(t *testing.T) {
 	assert.Equal(t, 4, rep.DistinctTools, "alpha, beta, gamma, epsilon")
 	assert.Equal(t, 4, rep.RequestsUsing, "A, B, legacy and the orphaned correlation each count once")
 
-	// The distinction from the pre-0030 correlation count is real and
+	// The distinction from the legacy correlation count is real and
 	// asserted, not assumed: the same org under the old semantics would
 	// report three request ids.
 	var naiveCorrelations int
@@ -333,14 +333,14 @@ func TestToolFacts_ReportAmbiguousLegacyAttributedToNone(t *testing.T) {
 	assert.Equal(t, 0, rep.RequestsUsing, "an ambiguous legacy fact counts no request")
 }
 
-// TestToolFacts_MintedSoleCarrierKeepsPre0030Facts is the positive control
-// for the first independently-reported failing branch: a pre-0030 writer
+// TestToolFacts_MintedSoleCarrierKeepsLegacyNullFacts is the positive control
+// for the first independently-reported failing branch: a legacy writer
 // mode emits NULL-invocation facts for a MINTED request (request_logs row
 // carries invocation identity). When that row is the org's sole carrier of
 // the correlation, the facts are unambiguous and must associate — in the
 // detail children, the list column, the YQL filter and the report count.
 // The earlier NOT DISTINCT FROM predicate dropped these facts outright.
-func TestToolFacts_MintedSoleCarrierKeepsPre0030Facts(t *testing.T) {
+func TestToolFacts_MintedSoleCarrierKeepsLegacyNullFacts(t *testing.T) {
 	pool := openAdminTestPool(t)
 	orgID := newToolFactsReaderOrg(t, pool)
 	stamp := time.Now().UTC().Add(-time.Hour)
@@ -348,10 +348,10 @@ func TestToolFacts_MintedSoleCarrierKeepsPre0030Facts(t *testing.T) {
 	corr := "minted-sole-carrier"
 	inv := "88888888-8888-4888-8888-888888888888"
 	insertReaderRow(t, pool, orgID, &corr, &inv, 11, stamp)
-	insertReaderFact(t, pool, orgID, corr, &inv, "minted-tool") // post-0030 fact
-	insertReaderFact(t, pool, orgID, corr, nil, "pre0030-tool") // NULL fact, minted parent
+	insertReaderFact(t, pool, orgID, corr, &inv, "minted-tool")     // invocation-bound fact
+	insertReaderFact(t, pool, orgID, corr, nil, "legacy-null-tool") // NULL fact, minted parent
 	insertReaderOccurrence(t, pool, orgID, corr, &inv, 1, "cm-1", "minted-tool", `{"mode":"post"}`)
-	insertReaderOccurrence(t, pool, orgID, corr, nil, 1, "cp-1", "pre0030-tool", `{"mode":"pre"}`)
+	insertReaderOccurrence(t, pool, orgID, corr, nil, 1, "cp-1", "legacy-null-tool", `{"mode":"pre"}`)
 
 	store := New(pool, slog.Default(), nil)
 
@@ -359,8 +359,8 @@ func TestToolFacts_MintedSoleCarrierKeepsPre0030Facts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
 	require.Len(t, details, 1)
-	assert.ElementsMatch(t, []string{"minted-tool", "pre0030-tool"}, toolNames(details[0].ToolCalls),
-		"the sole carrier keeps both its invocation-bound and its pre-0030 NULL facts")
+	assert.ElementsMatch(t, []string{"minted-tool", "legacy-null-tool"}, toolNames(details[0].ToolCalls),
+		"the sole carrier keeps both its invocation-bound and its legacy NULL facts")
 	require.Len(t, details[0].ToolCallInvocations, 2)
 	gotArgs := map[string]map[string]any{}
 	for _, occ := range details[0].ToolCallInvocations {
@@ -370,14 +370,14 @@ func TestToolFacts_MintedSoleCarrierKeepsPre0030Facts(t *testing.T) {
 	assert.Equal(t, map[string]any{"mode": "post"}, gotArgs["cm-1"],
 		"the invocation-bound occurrence keeps its own decoded argument")
 	assert.Equal(t, map[string]any{"mode": "pre"}, gotArgs["cp-1"],
-		"the pre-0030 NULL occurrence keeps its own decoded argument")
+		"the legacy NULL occurrence keeps its own decoded argument")
 
 	rows, _, err := store.ListRequests(context.Background(), RequestListFilters{OrgID: orgID, PageSize: 10})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.ElementsMatch(t, []string{"minted-tool", "pre0030-tool"}, rows[0].ToolCalls, "list column carries the same association")
+	assert.ElementsMatch(t, []string{"minted-tool", "legacy-null-tool"}, rows[0].ToolCalls, "list column carries the same association")
 
-	for _, q := range []string{"tool = pre0030-tool", "tool = minted-tool"} {
+	for _, q := range []string{"tool = legacy-null-tool", "tool = minted-tool"} {
 		hit, _, err := store.ListRequests(context.Background(), RequestListFilters{OrgID: orgID, Query: mustParseYQL(t, q)})
 		require.NoError(t, err)
 		require.Len(t, hit, 1, "%s matches the sole carrier", q)
@@ -483,7 +483,7 @@ func TestToolFacts_CrossOrgCorrelationShadowing(t *testing.T) {
 
 // TestToolFacts_ReportMintedOrphanCountsPerInvocation pins retention
 // semantics for minted facts whose request_logs rows are gone: the count
-// must not drop them (the pre-0030 form only counted NULL orphans). Each
+// must not drop them (the legacy count form only counted NULL orphans). Each
 // surviving invocation identity counts once, regardless of how many facts
 // it retained.
 func TestToolFacts_ReportMintedOrphanCountsPerInvocation(t *testing.T) {

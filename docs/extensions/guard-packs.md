@@ -365,8 +365,8 @@ sends this value. A changed manifest, even a formatting change, returns 409
 before staging. Repeat validation and review the new hash. Existing clients
 omitting the field retain the previous version-only request behavior.
 
-With migration 0040 each activation stores a revision and the SHA-256 of
-the exact manifest. The manifest binds the detector file. A set of packs
+Each activation stores a revision and the SHA-256 of
+the exact manifest (shipped in the `0001_init` baseline). The manifest binds the detector file. A set of packs
 uses one hash over the individual manifest hashes in pack ID order.
 Each pack ID must be unique. A replica with different bytes keeps its last working rules and retries. A cold start
 with a mismatched selection fails. Restore the reviewed files, or publish
@@ -374,10 +374,9 @@ changed content under a new version and activate it explicitly.
 
 Revision zero denotes an old selection without a recorded hash. Review and
 activate a new version to pin it. Rollback cannot promote an unpinned
-predecessor, even on the first start after migration. Review and explicitly
+predecessor, even on the first start. Review and explicitly
 activate those files if needed. Upgrade all readers before relying on this
-check. Before removing migration 0040, return to the built-in chain.
-Downgrading discards revision and rollback hashes.
+check. The baseline down migration discards revision and rollback hashes.
 
 GET `/api/guard-packs/status` reports the requested `revision` and any
 stored `active_manifest_sha256` and `previous_manifest_sha256`. The local

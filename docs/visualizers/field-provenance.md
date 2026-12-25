@@ -165,10 +165,10 @@ Each control states the exhaustive search that established the absence.
 
 1. **NC1 — no per-attempt storage exists.**
    `grep -rni attempt migrations/*.sql` returns only the request summary
-   columns (`attempt_count`/`retry_count`, migrations/0001_init.up.sql:1734-1735)
+   columns (`attempt_count`/`retry_count`, migrations/0001_init.up.sql:1833-1834)
    and delivery-queue counters on unrelated job tables (`attempts` on
-   `admin_audit_outbox` :195, `settlement_jobs` :1930,
-   `webhook_deliveries` :2149, `batch_jobs` migrations/0006_batch_files.up.sql:46);
+   `admin_audit_outbox` :286, `settlement_jobs` :2030,
+   `webhook_deliveries` :2252, `batch_jobs` :2388);
    no `INSERT INTO` statement in the Go tree targets any attempt journal.
    The gateway emits only the two totals (§a). Per-attempt identifiers,
    ordinals, timings, outcomes and provider-per-attempt do not exist in the

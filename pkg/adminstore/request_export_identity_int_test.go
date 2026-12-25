@@ -2,7 +2,7 @@ package adminstore
 
 // Exact-row export identity against a real PostgreSQL (disposable
 // testcontainers stand). The client-supplied request id is a correlation
-// field only (migration 0028): two legitimate invocations may share it, bill
+// field only: two legitimate invocations may share it, bill
 // independently and log as two physical request_logs rows. The export must
 // therefore emit each physical row exactly once, load each detail by the
 // immutable row key, and never attach another invocation's correlation-keyed

@@ -15,7 +15,7 @@ import (
 // the list projection, the YQL tool filters and the request-count aggregate
 // (0028/0030): an invocation-bearing fact binds exactly to the row carrying
 // the same invocation identity; a NULL-invocation fact (legacy, or emitted
-// by a pre-0030 writer mode for a minted request) associates only when rl
+// by a legacy writer mode for a minted request) associates only when rl
 // is the org's unique carrier of the correlation — a correlation carried by
 // multiple rows associates its NULL facts to none of them. The carrier
 // count stays org-scoped, so the same correlation string in another org

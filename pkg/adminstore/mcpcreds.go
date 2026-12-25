@@ -4,7 +4,7 @@ package adminstore
 // credentials — the server-level credential (one per registered server,
 // admin-managed) and the per-user credential (lazy per-(server, agent)
 // authorization), both encrypted at rest with the enc:-prefixed envelope of
-// pkg/encryption (org_provider_credentials parity, migration 0002).
+// pkg/encryption (org_provider_credentials parity).
 //
 // Invariants (fixed contract for the whole feature):
 //   - Plaintext secret material exists only as a call argument into
@@ -36,13 +36,13 @@ import (
 	"github.com/reireirei/yabanin/pkg/encryption"
 )
 
-// Credential kinds (migration 0007 CHECK).
+// Credential kinds (shipped CHECK constraint).
 const (
 	MCPCredKindHeaders = "headers"
 	MCPCredKindOAuth   = "oauth"
 )
 
-// Per-user credential statuses (migration 0007 CHECK).
+// Per-user credential statuses (shipped CHECK constraint).
 const (
 	MCPUserCredStatusPending     = "pending"
 	MCPUserCredStatusActive      = "active"
@@ -359,7 +359,7 @@ func (s *Store) ResolveMCPServerSecret(ctx context.Context, orgID, serverName st
 }
 
 // MCPServerCredentialMode returns the server's credential mode and
-// configuration version (migration 0016, I54): the gateway consults it on
+// configuration version (I54): the gateway consults it on
 // every probe resolve so the delegated mode can refuse the silent fallback
 // to the service credential. ok=false when the server row is absent.
 func (s *Store) MCPServerCredentialMode(ctx context.Context, orgID, serverName string) (mode string, configVersion int64, ok bool, err error) {
@@ -388,7 +388,7 @@ func (s *Store) MCPServerCredentialMode(ctx context.Context, orgID, serverName s
 }
 
 // StoreMCPUserCredVerifier persists the encrypted PKCE code_verifier (RFC
-// 7636, migration 0017) on the agent's credential row. The gateway is the
+// 7636) on the agent's credential row. The gateway is the
 // confidential client: the verifier never leaves the server except as the
 // S256 challenge inside the authorize URL. Requires the row to exist
 // (the flow creates it before the verifier is planted) — ErrNotFound otherwise.
@@ -422,7 +422,7 @@ func (s *Store) StoreMCPUserCredVerifier(ctx context.Context, orgID, serverName,
 
 // ConsumeMCPUserCredVerifier reads and clears the pending PKCE code_verifier
 // in one statement (single use per RFC 7636). ok=false when the row carries
-// no verifier (pre-0017 row, already consumed, or downgraded schema) — the
+// no verifier (already consumed, or a verifier-less legacy row) — the
 // exchange then runs without code_verifier. The plaintext never leaves the
 // store unencrypted: the ct is decrypted here and the column is cleared
 // even if the caller aborts afterwards.

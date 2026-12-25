@@ -62,6 +62,6 @@ edition string, so an experimental capability can never run unmarked.
    Resumption after approval is a fresh run with full rechecks — approval
    never carries permissions forward.
 6. **Per-grant action enforcement**: the MCP grant check consults the
-   per-grant `allowed_actions` column (migration 0020). Column default `["invoke","list"]` preserves pre-0020 behavior;
+   per-grant `allowed_actions` column (shipped in the `0001_init` baseline). Column default `["invoke","list"]` preserves the behavior of services that predate the column;
    an explicit empty list denies both actions. The delegation-chain path is
    tools-only — chain allowances never assert actions.

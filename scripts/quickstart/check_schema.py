@@ -18,7 +18,7 @@ def inventory(directory):
 
 
 def check_schema(root, head, versions):
-    if not versions or versions[-1] != f"{head:04d}" or "0023" in versions:
+    if not versions or versions[-1] != f"{head:04d}":
         raise ValueError("inconsistent quickstart schema pin")
     source = inventory(root / "migrations")
     embedded = inventory(root / "pkg/migrate/migrations")

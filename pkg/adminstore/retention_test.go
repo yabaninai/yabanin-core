@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Unit contract: the validation helpers mirror the migration 0026
+// Unit contract: the validation helpers mirror the shipped
 // CHECK constraints exactly — these tests pin the boundary so the admin API
 // cannot accept what the schema would reject (and vice versa).
 

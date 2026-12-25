@@ -212,7 +212,7 @@ func TestPrincipalDelegationsRealSQLLifecycle_Int(t *testing.T) {
 	t.Run("expiry is a real timestamp comparison with a strict boundary", func(t *testing.T) {
 		subject := delegationIntSubject(ctx, t, w, "expiry")
 		d := delegationIntCreateFor(ctx, t, w, subject, []string{string(PermRequestsRead)})
-		// The 0014 CHECK pins expires_at > created_at, so expiry is staged by
+		// The shipped CHECK pins expires_at > created_at, so expiry is staged by
 		// moving the whole lifetime window (both columns in one statement).
 		backdate := func(expiresAt time.Time) {
 			t.Helper()
@@ -374,8 +374,8 @@ func TestPrincipalDelegationsRealSQLLifecycle_Int(t *testing.T) {
 }
 
 // TestPrincipalDelegationsRealDBTTLSchemaBound_Int pins the two schema-side
-// lifetime constraints on the migrated stand: 0014's (expires_at >
-// created_at) and 0015's TTL ceiling (expires_at <= created_at + 30 days).
+// lifetime constraints on the shipped baseline: the (expires_at >
+// created_at) CHECK and the TTL ceiling (expires_at <= created_at + 30 days).
 // The Go-side bound (MaxPrincipalDelegationTTL) is the primary gate; the
 // CHECK makes the bound durable against writers that bypass the store.
 func TestPrincipalDelegationsRealDBTTLSchemaBound_Int(t *testing.T) {
@@ -383,13 +383,13 @@ func TestPrincipalDelegationsRealDBTTLSchemaBound_Int(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
-	// The 0015 constraint must exist under its explicit name.
+	// The TTL ceiling must exist under its explicit name.
 	var conname string
 	require.NoError(t, w.pool.QueryRow(ctx, `
 		SELECT conname FROM pg_constraint
 		WHERE conrelid = 'principal_delegations'::regclass
 		  AND contype = 'c' AND conname = 'principal_delegations_ttl_bound_check'`).
-		Scan(&conname), "0015 must add the named TTL bound CHECK")
+		Scan(&conname), "the baseline must carry the named TTL bound CHECK")
 
 	insertRaw := func(expiresAt time.Time) error {
 		_, err := w.pool.Exec(ctx, `
@@ -409,13 +409,13 @@ func TestPrincipalDelegationsRealDBTTLSchemaBound_Int(t *testing.T) {
 
 	// 30 days exactly: allowed (the bound is inclusive).
 	require.NoError(t, insertRaw(boundary), "a 30-day TTL is inside the schema bound")
-	// One microsecond past the boundary: the 0015 CHECK must reject the row.
+	// One microsecond past the boundary: the TTL CHECK must reject the row.
 	err := insertRaw(boundary.Add(time.Microsecond))
 	require.Error(t, err, "the TTL CHECK must reject a >30d row written behind the store's back")
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "23514", pgErr.Code, "check_violation expected, got %s (%s)", pgErr.Code, pgErr.Message)
-	// Zero lifetime: 0014's (expires_at > created_at) rejects it.
+	// Zero lifetime: the (expires_at > created_at) CHECK rejects it.
 	err = insertRaw(now)
 	require.Error(t, err, "a zero-lifetime delegation must violate expires_at > created_at")
 	require.ErrorAs(t, err, &pgErr)

@@ -13,7 +13,7 @@ import (
 // ---------------------------------------------------------------------------
 // NEXT-21: per-team retention policies — hot-storage windows per table
 // family, the redaction flag and the cold-storage export destination.
-// Migration 0026 owns the schema; this file owns the admin API surface and
+// The baseline owns the schema; this file owns the admin API surface and
 // the effective-resolution rules the retention worker consumes.
 // ---------------------------------------------------------------------------
 
@@ -45,7 +45,7 @@ const (
 
 // ValidColdDestination reports whether dest is a storable destination URI:
 // ” (none) or file:///abs/path or s3://bucket[/prefix]. Mirrors the DB
-// CHECK in migration 0026 ('file:///%' / 's3://%' need at least one more
+// CHECK in the baseline ('file:///%' / 's3://%' need at least one more
 // character), which stays the last line of defense.
 func ValidColdDestination(dest string) bool {
 	switch {
@@ -59,8 +59,8 @@ func ValidColdDestination(dest string) bool {
 	return false
 }
 
-// TeamRetentionPolicy is the per-team retention configuration (migration
-// 0026). Every *Days nil = no window for that table family.
+// TeamRetentionPolicy is the per-team retention configuration (shipped in
+// the baseline). Every *Days nil = no window for that table family.
 type TeamRetentionPolicy struct {
 	TeamID string `json:"team_id"`
 	// Hot-storage windows in days per table family.

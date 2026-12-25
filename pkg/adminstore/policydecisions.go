@@ -9,7 +9,7 @@ package adminstore
 // RLS contract (orgcredentials.go / policystore.go parity): every operation
 // runs inside withPolicyTx — one transaction with the app.current_org GUC
 // pinned to the org, the org_isolation contract of the policy_decisions RLS
-// policy (migration 0009, ENABLE+FORCE). Without the GUC the FORCE policy
+// policy (ENABLE+FORCE). Without the GUC the FORCE policy
 // denies every row (fail-closed); a foreign org id therefore reads as an
 // empty list, never a leak.
 

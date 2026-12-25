@@ -45,7 +45,8 @@ against the current key set.
    **existing active admin user**. SSO never provisions accounts.
 4. Group reconciliation — when the ID token carries a `groups` claim, every
    org the user **already belongs to** applies its org-declared
-   group→role rules (`sso_group_role_rules`, migration 0012): deny-wins (a
+   group→role rules (`sso_group_role_rules`, shipped in the `0001_init`
+   baseline): deny-wins (a
    matching deny rule or conflicting grants give nothing), exact
    byte-equality group matching, grants recorded with provenance. The
    mapping never creates an account or a first membership and never adopts

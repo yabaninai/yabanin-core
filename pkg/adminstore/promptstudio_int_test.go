@@ -1,6 +1,6 @@
 package adminstore
 
-// stand (testcontainers). Covers: the 0010 up/down pair, prompt CRUD
+// stand (testcontainers). Covers: prompt CRUD
 // round-trip (versions, draft-follows-latest, label promotion, resolution by
 // name+label), per-org name uniqueness, partials (create/update/upsert/
 // delete), org RLS isolation across ALL FOUR tables under the yabanin_app

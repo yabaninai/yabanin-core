@@ -43,7 +43,7 @@ feature in the stated version.
 ## History original-retention compatibility matrix
 
 The org original-text retention toggle (`organizations.retain_original_text`,
-migration 0008; fail-closed platform default `false`) crossed with the real
+shipped in the `0001_init` baseline; fail-closed platform default `false`) crossed with the real
 supported consumers. `OFF` = processed text only; originals
 (`upstream_request` / `upstream_response` captures) are withheld. Read-side
 statuses: `tested` = pinned by `TestOriginalRetentionCompatibilityMatrix` /
@@ -54,7 +54,7 @@ Redis publisher; their evidence is cited per row.
 
 | Retention configuration | History list | History detail | History export | Archive search | loggerd writer / publisher | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| Pre-toggle row (NULL override — organizations predating migration 0008; also restore-from-backup state) | 200, metadata + own/grant payload per the authz matrix; never originals | originals grant **not** honored (fail-closed OFF); payload.read works | `scope=read` 200 (processed payload); `scope=originals` → 403 `original payload retention is disabled`, audited `original_retention_disabled`, grant not consumed | 200, hot-source metadata only | producer pre-XADD capture strip + history row/DLQ envelope strip (fail-closed OFF) | tested |
+| Pre-toggle row (NULL override — also restore-from-backup state) | 200, metadata + own/grant payload per the authz matrix; never originals | originals grant **not** honored (fail-closed OFF); payload.read works | `scope=read` 200 (processed payload); `scope=originals` → 403 `original payload retention is disabled`, audited `original_retention_disabled`, grant not consumed | 200, hot-source metadata only | producer pre-XADD capture strip + history row/DLQ envelope strip (fail-closed OFF) | tested |
 | Explicit `false` (opt-out) | identical to pre-toggle | identical | identical | identical | identical | tested |
 | Explicit `true` (opt-in) | identical to pre-toggle (the toggle never widens the list) | originals grant honored — `upstream_request` served to `payload.read_originals` holders | `scope=originals` 200 with original captures; `scope=read` still never unlocks originals | identical to pre-toggle (no originals in list rows) | byte-identical pre-toggle capture behavior (opt-in parity; joint PG+Redis toggle/read matrix) | tested |
 | Retention store error / unwired store / empty org (any config) | — | — | `scope=originals` → 503, audited `retention_unavailable`, grant not consumed | — | resolver answers OFF, never caches the error answer | tested |

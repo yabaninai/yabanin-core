@@ -23,7 +23,7 @@ import (
 // 200k TPM and a hard $50/month budget (virtual credits, USD cents). NULL
 // means "beta default" — never "unlimited" — so clearing an override always
 // lands the org back on the safe beta limits. Overrides live in the
-// org_caps table (migration 0004); a missing row is all-defaults.
+// org_caps table; a missing row is all-defaults.
 //
 // The budget-exceeded webhook reuses the spend-alert delivery infra
 // (SpendAlertChecker's SSRF-guarded dialer lives in this package; the
@@ -69,8 +69,8 @@ const (
 	OrgCapsMonthSpendMaxCents = int64(math.MaxInt64 / 2)
 )
 
-// OrgCaps is one stored org_caps row (migration 0004; split-token + per-key
-// columns added in 0014). Every field nil = beta default for that dimension
+// OrgCaps is one stored org_caps row (shipped in the baseline, with its
+// split-token and per-key columns). Every field nil = beta default for that dimension
 type OrgCaps struct {
 	OrgID string `json:"org_id"`
 	// RPM overrides the beta requests-per-minute default (nil = default).

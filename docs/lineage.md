@@ -98,7 +98,8 @@ Lineage integrates with the following deployment components; their presence alon
   tamper-evident hash-chained rows (the admin
   write path appends through the shared protocol `auditlog.AppendInTx` —
   `pkg/adminstore.InsertAuditLogEntry` — with persisted before/after/reason
-  snapshots and an explicit `hash_version`, migration `0019`; the chain is
+  snapshots and an explicit `hash_version`, shipped in the `0001_init`
+  baseline; the chain is
   verified end-to-end against a real Postgres by integration tests, including
   concurrency and tamper detection). The JIT-access package (`pkg/jitaccess`)
   exists in-tree but is **not wired** into the admin write path; do not

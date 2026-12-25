@@ -50,7 +50,7 @@ Section 4 gives a worked example for the raw reader at
   (`pkg/eventpublisher/redis_publisher.go:254-260`), so publisher
   retries may redeliver it. The unique index that makes a redelivery
   insert no second row is on `invocation_id`, not on the request ID
-  (`migrations/0028_request_invocations.up.sql:108-115`). One client
+  (`pkg/migrate/migrations/0001_init.up.sql:5963-5968`). One client
   request can therefore leave more than one row.
 - `model_used` is stored as the producer reported it. The chat and stream
   producers of `request.completed` put the final model in the field
@@ -229,8 +229,8 @@ Section 4 gives a worked example for the raw reader at
   group for a missing key.
 - No provider dimension exists (`analytics_query_sql.go:42-51`,
   `:224-231`); `request_logs` has no provider column in the schema
-  (`migrations/0001_init.up.sql:1698-1747`; the only later column added is
-  `invocation_id`, `migrations/0028_request_invocations.up.sql:112`). The
+  (`pkg/migrate/migrations/0001_init.up.sql:1797-1847`, where
+  `invocation_id` is also part of the table body, `:1844`). The
   cost report reads a closed `BETWEEN` window (`cost_analytics.go:51`) and
   joins the current `models_registry` at query time (`:44-55`, `:166-174`),
   so refiling a model changes historical attribution.

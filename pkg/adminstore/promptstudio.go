@@ -1,13 +1,14 @@
 package adminstore
 
 // prompts, named label bindings (draft|active|canary|custom) and partials,
-// backed by migration 0010 (RLS posture identical to 0008/0009).
+// backed by the prompt tables shipped in the 0001_init baseline
+// (ENABLE+FORCE RLS posture).
 //
 // Concurrency/RLS contract (policystore.go / orgcredentials.go parity):
 //   - every operation runs inside withPolicyTx: one transaction with the
 //     app.current_org GUC pinned to the org — the org_isolation contract of
 //     the prompts/prompt_versions/prompt_labels/partials RLS policies
-//     (migration 0010, ENABLE+FORCE). Without the GUC the FORCE policy denies
+//     (shipped ENABLE+FORCE). Without the GUC the FORCE policy denies
 //     every row (fail-closed); a cross-org resource id therefore reads as
 //     ErrNotFound, never as a leak.
 //   - versions are immutable: an edit APPENDS the next version (max+1 per
@@ -54,7 +55,7 @@ const (
 	PromptLabelCustom = "custom"
 )
 
-// promptLabels is the closed label set (mirrors the 0010 CHECK constraint).
+// promptLabels is the closed label set (mirrors the shipped CHECK constraint).
 var promptLabels = map[string]bool{
 	PromptLabelDraft: true, PromptLabelActive: true, PromptLabelCanary: true, PromptLabelCustom: true,
 }
@@ -64,7 +65,7 @@ var promptLabels = map[string]bool{
 // "judges/<name>@<version>" grammar.
 const OrgPromptRefPrefix = "org:"
 
-// Prompt is one org-scoped named prompt (migration 0010).
+// Prompt is one org-scoped named prompt (shipped in the baseline).
 type Prompt struct {
 	ID string `json:"id"`
 	// OrgID is immutable: prompts never move between orgs.

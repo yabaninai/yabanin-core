@@ -28,7 +28,8 @@ pkg/pipeline/callout  external HTTP detector/mutator steps (SSRF-guarded).
 pkg/pipeline/llmjudge LLM-judge step through the gateway's own upstream pool.
 pkg/pipeline/script   `when` condition engines: expr (default), lua, starlark.
 pkg/pipeline/streaming SSE primitives: prefix gate, chunk carry, final check.
-pkg/policystore       versioned policy storage + attachments (migration 0008).
+pkg/policystore       versioned policy storage + attachments (shipped in the
+                      `0001_init` baseline).
 gateway middleware    the single integration point: compiles org policies per
                       version, runs attached pipelines on each hook.
 ```
@@ -482,7 +483,7 @@ and policy-store availability still matters.
 
 ## 9. Policystore and admin API
 
-The policystore (migration `0008`) versions policies immutably and keeps
+The policystore (shipped in the `0001_init` baseline) versions policies immutably and keeps
 per-org attachments (`key_label`, `model_pattern`, `endpoint`, `priority` —
 smaller priority runs earlier; default 100). Admin surface, gated by the
 `policies.manage` org permission:

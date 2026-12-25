@@ -256,7 +256,7 @@ left unchanged.
   - `GET /api/organizations/{org_id}/fleet/installations`
   - `GET /api/organizations/{org_id}/fleet/installations/{deployment_id}`
 - Change: new read-only endpoints over the fleet registry
-  (migration 0024, RLS org isolation). `org_id` is the LICENSE org
+  (RLS org isolation shipped in the `0001_init` baseline). `org_id` is the LICENSE org
   coordinate — the TEXT identity enrollments and heartbeats are signed
   for — carried verbatim in the path; it is not an
   adminstore uuid and no uuid parsing happens. Rows return the stored

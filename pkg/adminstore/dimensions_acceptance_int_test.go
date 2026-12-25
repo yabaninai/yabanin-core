@@ -669,7 +669,7 @@ func (w *acceptanceWorld) mustBoundEvent(t *testing.T, ctx context.Context, comp
 }
 
 // setBinding rewrites one chain link's recorded binding by raw SQL: nil
-// reproduces a pre-0036 row the backfill could not resolve.
+// reproduces a row whose correction reference no stored predecessor resolves.
 func (w *acceptanceWorld) setBinding(t *testing.T, ctx context.Context, comp string, event *string) {
 	t.Helper()
 	_, err := w.pool.Exec(ctx,
