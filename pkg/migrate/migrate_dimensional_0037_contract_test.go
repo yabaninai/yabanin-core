@@ -18,7 +18,7 @@ func TestDimensionalMetersSQLContract(t *testing.T) {
 	for _, clause := range []string{
 		"CREATE TABLE public.dimensional_meters (",
 		"CONSTRAINT dimensional_meters_org_id_fkey FOREIGN KEY (org_id)",
-		"REFERENCES public.organizations (id) ON DELETE CASCADE",
+		"REFERENCES public.organizations(id) ON DELETE CASCADE",
 		"CONSTRAINT dimensional_meters_boundary_check",
 		"CHECK (boundary = ANY (ARRAY['measurement'::text, 'allocation'::text]))",
 		"CONSTRAINT dimensional_meters_version_check",

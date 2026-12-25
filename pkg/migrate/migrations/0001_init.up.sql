@@ -4,7 +4,10 @@
 -- chain. This file carries the FINAL shape of every object directly: column
 -- additions are folded into their CREATE TABLE bodies, and added constraints,
 -- indexes, triggers, policies and row-level security appear once, in final
--- form. There are no ALTER TABLE ADD/DROP/ALTER COLUMN evolution steps, no
+-- form. Every foreign key is declared out of line, after all referenced
+-- tables and their primary-key, unique and index definitions exist, so a
+-- fresh apply never points at a constraint that does not exist yet. There
+-- are no ALTER TABLE ADD/DROP/ALTER COLUMN evolution steps, no
 -- expand-contract staging, and no legacy-row backfills (the 0010
 -- partial_versions and 0036 dimensional lineage backfills touched only rows a
 -- fresh install can never have). All security posture — RLS ENABLE/FORCE,
@@ -2343,9 +2346,7 @@ CREATE TABLE public.org_credential_pool_state (
     quarantined_until timestamp with time zone NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT org_credential_pool_state_pkey PRIMARY KEY (credential_id),
-    CONSTRAINT org_credential_pool_state_key_version_check CHECK ((key_version >= 1)),
-    CONSTRAINT org_credential_pool_state_credential_id_fkey FOREIGN KEY (credential_id) REFERENCES public.org_provider_credentials(id) ON DELETE CASCADE,
-    CONSTRAINT org_credential_pool_state_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE
+    CONSTRAINT org_credential_pool_state_key_version_check CHECK ((key_version >= 1))
 );
 
 --
@@ -2413,8 +2414,7 @@ CREATE TABLE public.batch_lines (
     response_body jsonb,
     error text,
     CONSTRAINT batch_lines_pkey PRIMARY KEY (batch_id, line_no),
-    CONSTRAINT batch_lines_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'done'::text, 'failed'::text]))),
-    CONSTRAINT batch_lines_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batch_jobs(id) ON DELETE CASCADE
+    CONSTRAINT batch_lines_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'done'::text, 'failed'::text])))
 );
 
 --
@@ -2434,9 +2434,9 @@ CREATE TABLE public.revoked_admin_sessions (
 CREATE TABLE public.request_payload_grants (
     id uuid PRIMARY KEY,
     token_hash bytea NOT NULL UNIQUE,
-    grantor_root uuid NOT NULL REFERENCES admin_users(id),
-    grantee uuid NOT NULL REFERENCES admin_users(id),
-    org_id uuid NOT NULL REFERENCES organizations(id),
+    grantor_root uuid NOT NULL,
+    grantee uuid NOT NULL,
+    org_id uuid NOT NULL,
     request_id text,
     scope text NOT NULL CHECK (scope IN ('payload.read', 'payload.read_originals')),
     expires_at timestamptz NOT NULL,
@@ -2453,8 +2453,8 @@ CREATE TABLE public.request_payload_grants (
 
 CREATE TABLE public.partial_versions (
     id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-    org_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
-    partial_id uuid NOT NULL REFERENCES public.partials(id) ON DELETE CASCADE,
+    org_id uuid NOT NULL,
+    partial_id uuid NOT NULL,
     version integer NOT NULL CHECK (version >= 1),
     body text NOT NULL CHECK (body <> ''),
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -2473,9 +2473,7 @@ CREATE TABLE public.policy_prompt_pins (
     prompt_version text NOT NULL,
     body text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (org_id, policy_id, policy_version, ref),
-    FOREIGN KEY (policy_id) REFERENCES policy_pipelines(id) ON DELETE CASCADE,
-    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+    PRIMARY KEY (org_id, policy_id, policy_version, ref)
 );
 
 --
@@ -2496,8 +2494,7 @@ CREATE TABLE public.sso_group_role_rules (
     ),
 
 
-    CONSTRAINT sso_group_role_rules_org_group_effect_key UNIQUE (org_id, group_name, effect),
-    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+    CONSTRAINT sso_group_role_rules_org_group_effect_key UNIQUE (org_id, group_name, effect)
 );
 
 --
@@ -2509,9 +2506,7 @@ CREATE TABLE public.sso_role_grants (
     user_id uuid NOT NULL,
     role text NOT NULL,
     granted_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (org_id, user_id),
-    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE CASCADE
+    PRIMARY KEY (org_id, user_id)
 );
 
 --
@@ -2535,11 +2530,11 @@ CREATE TABLE public.guard_pack_state (
 
 CREATE TABLE public.principal_delegations (
     id uuid PRIMARY KEY,
-    org_id uuid NOT NULL REFERENCES organizations(id),
+    org_id uuid NOT NULL,
     grantor_type text NOT NULL CHECK (grantor_type IN ('admin', 'root')),
-    grantor_id uuid NOT NULL REFERENCES admin_users(id),
+    grantor_id uuid NOT NULL,
     subject_type text NOT NULL CHECK (subject_type IN ('agent', 'ci')),
-    subject_id uuid NOT NULL REFERENCES agent_keys(id),
+    subject_id uuid NOT NULL,
     permissions text[] NOT NULL,
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -2554,7 +2549,7 @@ CREATE TABLE public.principal_delegations (
 CREATE TABLE public.approval_operations (
     id uuid PRIMARY KEY,
     operation_id text NOT NULL,
-    org_id uuid NOT NULL REFERENCES organizations(id),
+    org_id uuid NOT NULL,
     project_id text NOT NULL DEFAULT '',
     step_index integer NOT NULL DEFAULT 0,
     turn_id text NOT NULL DEFAULT '',
@@ -2689,7 +2684,6 @@ CREATE TABLE public.security_inbox (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT security_inbox_pkey PRIMARY KEY (id),
-    CONSTRAINT security_inbox_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE,
     CONSTRAINT security_inbox_org_group_key_key UNIQUE (org_id, group_key),
     CONSTRAINT security_inbox_severity_dict CHECK (severity = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text])),
     CONSTRAINT security_inbox_confidence_range CHECK ((confidence >= (0)::double precision) AND (confidence <= (1)::double precision)),
@@ -2731,9 +2725,6 @@ CREATE TABLE public.request_terminal_facts (
     event jsonb NOT NULL,
     committed_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT request_terminal_facts_pkey PRIMARY KEY (invocation_id),
-    CONSTRAINT request_terminal_facts_invocation_fkey
-        FOREIGN KEY (invocation_id, org_id)
-        REFERENCES public.request_admissions (invocation_id, org_id),
     CONSTRAINT request_terminal_facts_kind_check
         CHECK (kind IN ('chat', 'stream', 'judge', 'shadow'))
 );
@@ -2781,8 +2772,6 @@ CREATE TABLE public.dimensional_components (
         END
     ) STORED,
     PRIMARY KEY (org_id, tenant_id, event_id, component_id),
-    CONSTRAINT dimensional_components_org_id_fkey FOREIGN KEY (org_id)
-        REFERENCES public.organizations (id) ON DELETE CASCADE,
     CONSTRAINT dimensional_components_precision_check
         CHECK (precision_kind = ANY (ARRAY['exact'::text, 'estimated'::text, 'unknown'::text])),
     CONSTRAINT dimensional_components_boundary_check
@@ -2806,8 +2795,6 @@ CREATE TABLE public.dimensional_meters (
     boundary     text        NOT NULL,
     created_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, meter, version),
-    CONSTRAINT dimensional_meters_org_id_fkey FOREIGN KEY (org_id)
-        REFERENCES public.organizations (id) ON DELETE CASCADE,
     CONSTRAINT dimensional_meters_boundary_check
         CHECK (boundary = ANY (ARRAY['measurement'::text, 'allocation'::text])),
     CONSTRAINT dimensional_meters_version_check
@@ -2827,9 +2814,7 @@ CREATE TABLE public.request_attempt_sets (
     coverage text NOT NULL CHECK (coverage IN ('complete','partial')),
     sealed_at timestamptz NOT NULL DEFAULT now(),
     seal_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
-    UNIQUE (org_id, invocation_id),
-    FOREIGN KEY (row_key, org_id, invocation_id) REFERENCES public.request_logs (id, org_id, invocation_id) ON DELETE CASCADE,
-    FOREIGN KEY (invocation_id, admission_org) REFERENCES public.request_admissions (invocation_id, org_id)
+    UNIQUE (org_id, invocation_id)
 );
 
 --
@@ -2856,9 +2841,7 @@ CREATE TABLE public.request_attempts (
     CHECK (start_ms <= end_ms AND start_ms <= first_byte_ms AND first_byte_ms <= end_ms),
     continuation uuid NOT NULL DEFAULT gen_random_uuid(),
     PRIMARY KEY (org_id, invocation_id, ordinal),
-    UNIQUE (org_id, invocation_id, continuation),
-    FOREIGN KEY (org_id, invocation_id) REFERENCES public.request_attempt_sets (org_id, invocation_id)
-        ON DELETE CASCADE
+    UNIQUE (org_id, invocation_id, continuation)
 );
 
 --
@@ -2871,9 +2854,7 @@ CREATE TABLE public.dimensional_methods (
     version integer NOT NULL CHECK (version > 0),
     document bytea NOT NULL CHECK (octet_length(document) BETWEEN 1 AND 8192),
     digest text GENERATED ALWAYS AS (encode(sha256(document), 'hex')) STORED,
-    PRIMARY KEY (org_id, method_id, version),
-    CONSTRAINT dimensional_methods_org_id_fkey FOREIGN KEY (org_id)
-        REFERENCES public.organizations (id) ON DELETE CASCADE
+    PRIMARY KEY (org_id, method_id, version)
 );
 
 --
@@ -2892,8 +2873,6 @@ CREATE TABLE public.eco_units (
     uncertainty_class  text        NOT NULL,
     created_at         timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, unit, version),
-    CONSTRAINT eco_units_org_id_fkey FOREIGN KEY (org_id)
-        REFERENCES public.organizations (id) ON DELETE CASCADE,
     CONSTRAINT eco_units_version_check CHECK (version > 0),
     CONSTRAINT eco_units_co2e_unit_check CHECK (co2e_unit = 'gCO2e'::text),
     CONSTRAINT eco_units_factor_version_check CHECK (factor_version > 0),
@@ -2917,8 +2896,6 @@ CREATE TABLE public.carbon_credit_certificates (
     status                     text        NOT NULL,
     recorded_at                timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, registry_id, serial),
-    CONSTRAINT carbon_credit_certificates_org_id_fkey FOREIGN KEY (org_id)
-        REFERENCES public.organizations (id) ON DELETE CASCADE,
     CONSTRAINT carbon_credit_certificates_vintage_check
         CHECK (vintage BETWEEN 1 AND 9999),
     CONSTRAINT carbon_credit_certificates_status_check
@@ -2939,8 +2916,8 @@ CREATE TABLE public.carbon_credit_certificates (
 --
 
 CREATE TABLE public.dimensional_reports (
-    org_id uuid NOT NULL REFERENCES public.organizations (id) ON DELETE CASCADE,
-    owner_id uuid NOT NULL REFERENCES public.admin_users (id) ON DELETE CASCADE,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
     definition_version integer NOT NULL CHECK (definition_version = 1),
     request_id text NOT NULL CHECK (octet_length(request_id) BETWEEN 1 AND 128),
 
@@ -6295,12 +6272,12 @@ CREATE TRIGGER eco_unit_immutable BEFORE UPDATE OR DELETE ON public.eco_units
 CREATE TRIGGER carbon_credit_certificate_kept BEFORE DELETE ON public.carbon_credit_certificates
     FOR EACH ROW EXECUTE FUNCTION public.protect_carbon_credit_certificate();
 
+--
 -- Name: a2a_agents a2a_agents_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.a2a_agents
     ADD CONSTRAINT a2a_agents_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: ab_assignments ab_assignments_experiment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6309,14 +6286,12 @@ ALTER TABLE ONLY public.a2a_agents
 ALTER TABLE ONLY public.ab_assignments
     ADD CONSTRAINT ab_assignments_experiment_id_fkey FOREIGN KEY (experiment_id) REFERENCES public.ab_experiments(id) ON DELETE CASCADE;
 
-
 --
 -- Name: ab_assignments ab_assignments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.ab_assignments
     ADD CONSTRAINT ab_assignments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: ab_experiments ab_experiments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6325,14 +6300,12 @@ ALTER TABLE ONLY public.ab_assignments
 ALTER TABLE ONLY public.ab_experiments
     ADD CONSTRAINT ab_experiments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
-
 --
 -- Name: admin_org_memberships admin_org_memberships_org_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.admin_org_memberships
     ADD CONSTRAINT admin_org_memberships_org_fk FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: admin_org_memberships admin_org_memberships_user_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6341,14 +6314,12 @@ ALTER TABLE ONLY public.admin_org_memberships
 ALTER TABLE ONLY public.admin_org_memberships
     ADD CONSTRAINT admin_org_memberships_user_fk FOREIGN KEY (user_id) REFERENCES public.admin_users(id) ON DELETE CASCADE;
 
-
 --
 -- Name: analytics_views analytics_views_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.analytics_views
     ADD CONSTRAINT analytics_views_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: api_key_model_whitelist api_key_model_whitelist_api_key_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6357,14 +6328,12 @@ ALTER TABLE ONLY public.analytics_views
 ALTER TABLE ONLY public.api_key_model_whitelist
     ADD CONSTRAINT api_key_model_whitelist_api_key_id_fkey FOREIGN KEY (api_key_id) REFERENCES public.api_keys(id) ON DELETE CASCADE;
 
-
 --
 -- Name: api_keys api_keys_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
 
 --
 -- Name: api_keys api_keys_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6373,7 +6342,6 @@ ALTER TABLE ONLY public.api_keys
 ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id);
 
-
 --
 -- Name: api_keys api_keys_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
@@ -6381,430 +6349,19 @@ ALTER TABLE ONLY public.api_keys
 ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.developer_users(id) ON DELETE SET NULL;
 
-
---
--- Name: classifier_ab_assignments classifier_ab_assignments_experiment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.classifier_ab_assignments
-    ADD CONSTRAINT classifier_ab_assignments_experiment_id_fkey FOREIGN KEY (experiment_id) REFERENCES public.ab_experiments(id) ON DELETE CASCADE;
-
-
---
--- Name: developer_users developer_users_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.developer_users
-    ADD CONSTRAINT developer_users_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: developer_users developer_users_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.developer_users
-    ADD CONSTRAINT developer_users_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id);
-
-
---
--- Name: label_policies label_policies_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.label_policies
-    ADD CONSTRAINT label_policies_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: marketplace_listings marketplace_listings_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.marketplace_listings
-    ADD CONSTRAINT marketplace_listings_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES public.plugins_registry(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_server_credentials mcp_server_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_server_credentials
-    ADD CONSTRAINT mcp_server_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_server_credentials mcp_server_credentials_server_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_server_credentials
-    ADD CONSTRAINT mcp_server_credentials_server_id_fkey FOREIGN KEY (server_id) REFERENCES public.mcp_servers(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_server_grants mcp_server_grants_agent_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_server_grants
-    ADD CONSTRAINT mcp_server_grants_agent_fkey FOREIGN KEY (agent_id) REFERENCES public.agent_keys(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_server_grants mcp_server_grants_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_server_grants
-    ADD CONSTRAINT mcp_server_grants_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_servers mcp_servers_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_servers
-    ADD CONSTRAINT mcp_servers_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_user_credentials mcp_user_credentials_agent_key_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_user_credentials
-    ADD CONSTRAINT mcp_user_credentials_agent_key_id_fkey FOREIGN KEY (agent_key_id) REFERENCES public.agent_keys(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_user_credentials mcp_user_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_user_credentials
-    ADD CONSTRAINT mcp_user_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: mcp_user_credentials mcp_user_credentials_server_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.mcp_user_credentials
-    ADD CONSTRAINT mcp_user_credentials_server_id_fkey FOREIGN KEY (server_id) REFERENCES public.mcp_servers(id) ON DELETE CASCADE;
-
-
---
--- Name: member_invites member_invites_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.member_invites
-    ADD CONSTRAINT member_invites_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.admin_users(id) ON DELETE CASCADE;
-
-
---
--- Name: member_invites member_invites_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.member_invites
-    ADD CONSTRAINT member_invites_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: messages messages_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.messages
-    ADD CONSTRAINT messages_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
-
-
---
--- Name: model_aliases model_aliases_target_model_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.model_aliases
-    ADD CONSTRAINT model_aliases_target_model_fkey FOREIGN KEY (target_model) REFERENCES public.models_registry(model_name);
-
-
---
--- Name: org_caps org_caps_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.org_caps
-    ADD CONSTRAINT org_caps_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: org_custom_models org_custom_models_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.org_custom_models
-    ADD CONSTRAINT org_custom_models_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: org_onboarding org_onboarding_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.org_onboarding
-    ADD CONSTRAINT org_onboarding_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: org_provider_credentials org_provider_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.org_provider_credentials
-    ADD CONSTRAINT org_provider_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: organizations_teams organizations_teams_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.organizations_teams
-    ADD CONSTRAINT organizations_teams_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: organizations_teams organizations_teams_parent_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.organizations_teams
-    ADD CONSTRAINT organizations_teams_parent_team_id_fkey FOREIGN KEY (parent_team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
-
-
---
--- Name: partials partials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.partials
-    ADD CONSTRAINT partials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_attachments policy_attachments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_attachments
-    ADD CONSTRAINT policy_attachments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_attachments policy_attachments_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_attachments
-    ADD CONSTRAINT policy_attachments_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES public.policy_pipelines(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_decisions policy_decisions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_decisions
-    ADD CONSTRAINT policy_decisions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_packs policy_packs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_packs
-    ADD CONSTRAINT policy_packs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_pipelines policy_pipelines_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_pipelines
-    ADD CONSTRAINT policy_pipelines_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_versions policy_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_versions
-    ADD CONSTRAINT policy_versions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: policy_versions policy_versions_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.policy_versions
-    ADD CONSTRAINT policy_versions_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES public.policy_pipelines(id) ON DELETE CASCADE;
-
-
---
--- Name: prompt_labels prompt_labels_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompt_labels
-    ADD CONSTRAINT prompt_labels_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: prompt_labels prompt_labels_prompt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompt_labels
-    ADD CONSTRAINT prompt_labels_prompt_id_fkey FOREIGN KEY (prompt_id) REFERENCES public.prompts(id) ON DELETE CASCADE;
-
-
---
--- Name: prompt_labels prompt_labels_prompt_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompt_labels
-    ADD CONSTRAINT prompt_labels_prompt_version_fkey FOREIGN KEY (prompt_id, version) REFERENCES public.prompt_versions(prompt_id, version) ON DELETE CASCADE;
-
-
---
--- Name: prompt_versions prompt_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompt_versions
-    ADD CONSTRAINT prompt_versions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: prompt_versions prompt_versions_prompt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompt_versions
-    ADD CONSTRAINT prompt_versions_prompt_id_fkey FOREIGN KEY (prompt_id) REFERENCES public.prompts(id) ON DELETE CASCADE;
-
-
---
--- Name: prompts prompts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prompts
-    ADD CONSTRAINT prompts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: request_logs request_logs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.request_logs
-    ADD CONSTRAINT request_logs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
-
---
--- Name: request_logs request_logs_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.request_logs
-    ADD CONSTRAINT request_logs_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id);
-
-
---
--- Name: routing_rules routing_rules_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.routing_rules
-    ADD CONSTRAINT routing_rules_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
-
---
--- Name: scim_identities scim_identities_admin_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.scim_identities
-    ADD CONSTRAINT scim_identities_admin_user_id_fkey FOREIGN KEY (admin_user_id) REFERENCES public.admin_users(id) ON DELETE CASCADE;
-
-
---
--- Name: scim_identities scim_identities_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.scim_identities
-    ADD CONSTRAINT scim_identities_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: scim_tokens scim_tokens_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.scim_tokens
-    ADD CONSTRAINT scim_tokens_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.admin_users(id) ON DELETE CASCADE;
-
-
---
--- Name: scim_tokens scim_tokens_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.scim_tokens
-    ADD CONSTRAINT scim_tokens_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: session_keys session_keys_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.session_keys
-    ADD CONSTRAINT session_keys_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
--- Name: session_keys session_keys_parent_api_key_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.session_keys
-    ADD CONSTRAINT session_keys_parent_api_key_id_fkey FOREIGN KEY (parent_api_key_id) REFERENCES public.api_keys(id) ON DELETE CASCADE;
-
-
---
--- Name: sessions sessions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sessions
-    ADD CONSTRAINT sessions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
-
---
--- Name: team_budgets team_budgets_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_budgets
-    ADD CONSTRAINT team_budgets_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
-
-
 --
--- Name: team_model_whitelist team_model_whitelist_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: approval_operations approval_operations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.team_model_whitelist
-    ADD CONSTRAINT team_model_whitelist_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.approval_operations
+    ADD CONSTRAINT approval_operations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
-
---
--- Name: team_retention_policies team_retention_policies_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_retention_policies
-    ADD CONSTRAINT team_retention_policies_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
-
-
---
--- Name: team_spend_monthly team_spend_monthly_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_spend_monthly
-    ADD CONSTRAINT team_spend_monthly_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
-
-
---
--- Name: tool_policies tool_policies_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tool_policies
-    ADD CONSTRAINT tool_policies_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-
---
 --
--- Name: canary_rollouts canary_rollouts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: batch_lines batch_lines_batch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.canary_rollouts
-    ADD CONSTRAINT canary_rollouts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.batch_lines
+    ADD CONSTRAINT batch_lines_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batch_jobs(id) ON DELETE CASCADE;
 
 --
 -- Name: canary_rollout_versions canary_rollout_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6820,12 +6377,572 @@ ALTER TABLE ONLY public.canary_rollout_versions
 ALTER TABLE ONLY public.canary_rollout_versions
     ADD CONSTRAINT canary_rollout_versions_rollout_id_fkey FOREIGN KEY (rollout_id) REFERENCES public.canary_rollouts(id) ON DELETE CASCADE;
 
+--
+-- Name: canary_rollouts canary_rollouts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.canary_rollouts
+    ADD CONSTRAINT canary_rollouts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: carbon_credit_certificates carbon_credit_certificates_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.carbon_credit_certificates
+    ADD CONSTRAINT carbon_credit_certificates_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: classifier_ab_assignments classifier_ab_assignments_experiment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.classifier_ab_assignments
+    ADD CONSTRAINT classifier_ab_assignments_experiment_id_fkey FOREIGN KEY (experiment_id) REFERENCES public.ab_experiments(id) ON DELETE CASCADE;
+
+--
+-- Name: developer_users developer_users_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.developer_users
+    ADD CONSTRAINT developer_users_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: developer_users developer_users_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.developer_users
+    ADD CONSTRAINT developer_users_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id);
+
+--
+-- Name: dimensional_components dimensional_components_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dimensional_components
+    ADD CONSTRAINT dimensional_components_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: dimensional_meters dimensional_meters_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dimensional_meters
+    ADD CONSTRAINT dimensional_meters_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: dimensional_methods dimensional_methods_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dimensional_methods
+    ADD CONSTRAINT dimensional_methods_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: dimensional_reports dimensional_reports_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dimensional_reports
+    ADD CONSTRAINT dimensional_reports_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: dimensional_reports dimensional_reports_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dimensional_reports
+    ADD CONSTRAINT dimensional_reports_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.admin_users(id) ON DELETE CASCADE;
+
+--
+-- Name: eco_units eco_units_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.eco_units
+    ADD CONSTRAINT eco_units_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: label_policies label_policies_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.label_policies
+    ADD CONSTRAINT label_policies_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: marketplace_listings marketplace_listings_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.marketplace_listings
+    ADD CONSTRAINT marketplace_listings_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES public.plugins_registry(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_server_credentials mcp_server_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_server_credentials
+    ADD CONSTRAINT mcp_server_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_server_credentials mcp_server_credentials_server_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_server_credentials
+    ADD CONSTRAINT mcp_server_credentials_server_id_fkey FOREIGN KEY (server_id) REFERENCES public.mcp_servers(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_server_grants mcp_server_grants_agent_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_server_grants
+    ADD CONSTRAINT mcp_server_grants_agent_fkey FOREIGN KEY (agent_id) REFERENCES public.agent_keys(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_server_grants mcp_server_grants_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_server_grants
+    ADD CONSTRAINT mcp_server_grants_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_servers mcp_servers_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_servers
+    ADD CONSTRAINT mcp_servers_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_user_credentials mcp_user_credentials_agent_key_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_user_credentials
+    ADD CONSTRAINT mcp_user_credentials_agent_key_id_fkey FOREIGN KEY (agent_key_id) REFERENCES public.agent_keys(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_user_credentials mcp_user_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_user_credentials
+    ADD CONSTRAINT mcp_user_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_user_credentials mcp_user_credentials_server_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_user_credentials
+    ADD CONSTRAINT mcp_user_credentials_server_id_fkey FOREIGN KEY (server_id) REFERENCES public.mcp_servers(id) ON DELETE CASCADE;
+
+--
+-- Name: member_invites member_invites_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_invites
+    ADD CONSTRAINT member_invites_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.admin_users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_invites member_invites_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_invites
+    ADD CONSTRAINT member_invites_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: messages messages_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+--
+-- Name: model_aliases model_aliases_target_model_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.model_aliases
+    ADD CONSTRAINT model_aliases_target_model_fkey FOREIGN KEY (target_model) REFERENCES public.models_registry(model_name);
+
+--
+-- Name: org_caps org_caps_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_caps
+    ADD CONSTRAINT org_caps_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: org_credential_pool_state org_credential_pool_state_credential_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_credential_pool_state
+    ADD CONSTRAINT org_credential_pool_state_credential_id_fkey FOREIGN KEY (credential_id) REFERENCES public.org_provider_credentials(id) ON DELETE CASCADE;
+
+--
+-- Name: org_credential_pool_state org_credential_pool_state_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_credential_pool_state
+    ADD CONSTRAINT org_credential_pool_state_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: org_custom_models org_custom_models_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_custom_models
+    ADD CONSTRAINT org_custom_models_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: org_onboarding org_onboarding_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_onboarding
+    ADD CONSTRAINT org_onboarding_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: org_provider_credentials org_provider_credentials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.org_provider_credentials
+    ADD CONSTRAINT org_provider_credentials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: organizations_teams organizations_teams_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organizations_teams
+    ADD CONSTRAINT organizations_teams_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: organizations_teams organizations_teams_parent_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organizations_teams
+    ADD CONSTRAINT organizations_teams_parent_team_id_fkey FOREIGN KEY (parent_team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+
+--
+-- Name: partial_versions partial_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.partial_versions
+    ADD CONSTRAINT partial_versions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: partial_versions partial_versions_partial_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.partial_versions
+    ADD CONSTRAINT partial_versions_partial_id_fkey FOREIGN KEY (partial_id) REFERENCES public.partials(id) ON DELETE CASCADE;
+
+--
+-- Name: partials partials_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.partials
+    ADD CONSTRAINT partials_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_attachments policy_attachments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_attachments
+    ADD CONSTRAINT policy_attachments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_attachments policy_attachments_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_attachments
+    ADD CONSTRAINT policy_attachments_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES public.policy_pipelines(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_decisions policy_decisions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_decisions
+    ADD CONSTRAINT policy_decisions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_packs policy_packs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_packs
+    ADD CONSTRAINT policy_packs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_pipelines policy_pipelines_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_pipelines
+    ADD CONSTRAINT policy_pipelines_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_prompt_pins policy_prompt_pins_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_prompt_pins
+    ADD CONSTRAINT policy_prompt_pins_org_id_fkey FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_prompt_pins policy_prompt_pins_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_prompt_pins
+    ADD CONSTRAINT policy_prompt_pins_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES policy_pipelines(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_versions policy_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_versions
+    ADD CONSTRAINT policy_versions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: policy_versions policy_versions_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.policy_versions
+    ADD CONSTRAINT policy_versions_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES public.policy_pipelines(id) ON DELETE CASCADE;
+
+--
+-- Name: principal_delegations principal_delegations_grantor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.principal_delegations
+    ADD CONSTRAINT principal_delegations_grantor_id_fkey FOREIGN KEY (grantor_id) REFERENCES public.admin_users(id);
+
+--
+-- Name: principal_delegations principal_delegations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.principal_delegations
+    ADD CONSTRAINT principal_delegations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: principal_delegations principal_delegations_subject_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.principal_delegations
+    ADD CONSTRAINT principal_delegations_subject_id_fkey FOREIGN KEY (subject_id) REFERENCES public.agent_keys(id);
+
+--
+-- Name: prompt_labels prompt_labels_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_labels
+    ADD CONSTRAINT prompt_labels_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: prompt_labels prompt_labels_prompt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_labels
+    ADD CONSTRAINT prompt_labels_prompt_id_fkey FOREIGN KEY (prompt_id) REFERENCES public.prompts(id) ON DELETE CASCADE;
+
+--
+-- Name: prompt_labels prompt_labels_prompt_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_labels
+    ADD CONSTRAINT prompt_labels_prompt_version_fkey FOREIGN KEY (prompt_id, version) REFERENCES public.prompt_versions(prompt_id, version) ON DELETE CASCADE;
+
+--
+-- Name: prompt_versions prompt_versions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT prompt_versions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: prompt_versions prompt_versions_prompt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT prompt_versions_prompt_id_fkey FOREIGN KEY (prompt_id) REFERENCES public.prompts(id) ON DELETE CASCADE;
+
+--
+-- Name: prompts prompts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompts
+    ADD CONSTRAINT prompts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: request_attempt_sets request_attempt_sets_invocation_id_admission_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_attempt_sets
+    ADD CONSTRAINT request_attempt_sets_invocation_id_admission_org_fkey FOREIGN KEY (invocation_id, admission_org) REFERENCES public.request_admissions(invocation_id, org_id);
+
+--
+-- Name: request_attempt_sets request_attempt_sets_row_key_org_id_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_attempt_sets
+    ADD CONSTRAINT request_attempt_sets_row_key_org_id_invocation_id_fkey FOREIGN KEY (row_key, org_id, invocation_id) REFERENCES public.request_logs(id, org_id, invocation_id) ON DELETE CASCADE;
+
+--
+-- Name: request_attempts request_attempts_org_id_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_attempts
+    ADD CONSTRAINT request_attempts_org_id_invocation_id_fkey FOREIGN KEY (org_id, invocation_id) REFERENCES public.request_attempt_sets(org_id, invocation_id) ON DELETE CASCADE;
+
+--
+-- Name: request_logs request_logs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_logs
+    ADD CONSTRAINT request_logs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: request_logs request_logs_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_logs
+    ADD CONSTRAINT request_logs_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id);
+
+--
+-- Name: request_payload_grants request_payload_grants_grantee_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_payload_grants
+    ADD CONSTRAINT request_payload_grants_grantee_fkey FOREIGN KEY (grantee) REFERENCES public.admin_users(id);
+
+--
+-- Name: request_payload_grants request_payload_grants_grantor_root_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_payload_grants
+    ADD CONSTRAINT request_payload_grants_grantor_root_fkey FOREIGN KEY (grantor_root) REFERENCES public.admin_users(id);
+
+--
+-- Name: request_payload_grants request_payload_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_payload_grants
+    ADD CONSTRAINT request_payload_grants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: request_terminal_facts request_terminal_facts_invocation_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_terminal_facts
+    ADD CONSTRAINT request_terminal_facts_invocation_fkey FOREIGN KEY (invocation_id, org_id) REFERENCES public.request_admissions(invocation_id, org_id);
+
+--
+-- Name: routing_rules routing_rules_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.routing_rules
+    ADD CONSTRAINT routing_rules_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: scim_identities scim_identities_admin_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_identities
+    ADD CONSTRAINT scim_identities_admin_user_id_fkey FOREIGN KEY (admin_user_id) REFERENCES public.admin_users(id) ON DELETE CASCADE;
+
+--
+-- Name: scim_identities scim_identities_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_identities
+    ADD CONSTRAINT scim_identities_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: scim_tokens scim_tokens_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.admin_users(id) ON DELETE CASCADE;
+
+--
+-- Name: scim_tokens scim_tokens_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: security_inbox security_inbox_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_inbox
+    ADD CONSTRAINT security_inbox_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: session_keys session_keys_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_keys
+    ADD CONSTRAINT session_keys_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: session_keys session_keys_parent_api_key_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_keys
+    ADD CONSTRAINT session_keys_parent_api_key_id_fkey FOREIGN KEY (parent_api_key_id) REFERENCES public.api_keys(id) ON DELETE CASCADE;
+
+--
+-- Name: sessions sessions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sessions
+    ADD CONSTRAINT sessions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: sso_group_role_rules sso_group_role_rules_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_group_role_rules
+    ADD CONSTRAINT sso_group_role_rules_org_id_fkey FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: sso_role_grants sso_role_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_role_grants
+    ADD CONSTRAINT sso_role_grants_org_id_fkey FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: sso_role_grants sso_role_grants_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_role_grants
+    ADD CONSTRAINT sso_role_grants_user_id_fkey FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE CASCADE;
+
+--
+-- Name: team_budgets team_budgets_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_budgets
+    ADD CONSTRAINT team_budgets_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+
+--
+-- Name: team_model_whitelist team_model_whitelist_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_model_whitelist
+    ADD CONSTRAINT team_model_whitelist_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+
+--
+-- Name: team_retention_policies team_retention_policies_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_retention_policies
+    ADD CONSTRAINT team_retention_policies_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+
+--
+-- Name: team_spend_monthly team_spend_monthly_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_spend_monthly
+    ADD CONSTRAINT team_spend_monthly_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.organizations_teams(id) ON DELETE CASCADE;
+
+--
+-- Name: tool_policies tool_policies_org_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tool_policies
+    ADD CONSTRAINT tool_policies_org_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: webhook_deliveries webhook_deliveries_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.webhook_deliveries
     ADD CONSTRAINT webhook_deliveries_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.webhook_subscriptions(id) ON DELETE CASCADE;
-
 
 --
 -- Name: analytics_rollup_hourly; Type: ROW SECURITY; Schema: public; Owner: -
