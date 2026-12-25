@@ -92,3 +92,37 @@ exceptions:
     expires: "2026-12-31"
     scanner: dep_audit
     development: true
+  # PENDING COORDINATOR ACCEPTANCE (2026-12-25): prepared by the nightly
+  # dependency worker, no owner decision recorded yet. Evidence: the only
+  # fixed domutils release is 4.1.0 (2026-12-03); the remaining 3.2.2
+  # instance is the build-time cheerio chain of the docs site. No published
+  # upgrade reaches domutils 4 (latest cheerio 1.2.0, 2026-01-23, still
+  # declares domutils ^3.2.2; cheerio-select 2.1.0, the latest, imports
+  # css-select internals dropped in css-select 7 and calls the domutils
+  # isTag removed in v4), and forcing domutils 4.1.2 breaks cheerio
+  # selectors with "adapter.isTag is not a function". Build-time only:
+  # zero "domutils"/"cheerio" strings in web/site/build output. Remove on
+  # an upstream domutils-4-compatible cheerio chain or a reachability
+  # change. Each entry covers exactly one physical lockfile instance
+  # (node_modules/domutils) and one CVE; the lockfile entry carries no dev
+  # flag, so no development classification is declared.
+  - id: site-domutils-getfeed-memory-exhaustion
+    path: node_modules/domutils
+    vulnerability_id: CVE-2026-145164
+    package: domutils
+    version: 3.2.2
+    scope: web/site/package-lock.json
+    reason: build-time docs-site chain (@docusaurus/plugin-content-blog -> cheerio 1.0.0-rc.12 -> domutils 3.2.2); the vulnerable getFeed() has no caller anywhere in the site dependency tree (only htmlparser2 exports parseFeed and nothing in the site build calls it), so the memory-exhaustion path is unreachable from docusaurus build; domutils and cheerio strings are absent from web/site/build output, so the code never ships to visitors; no compatible upstream fix exists (see the pending-acceptance note above); remove on upstream fix or reachability change
+    owner: yabanin
+    expires: "2026-12-31"
+    scanner: dep_audit
+  - id: site-domutils-removesubsets-cpu-exhaustion
+    path: node_modules/domutils
+    vulnerability_id: CVE-2026-145165
+    package: domutils
+    version: 3.2.2
+    scope: web/site/package-lock.json
+    reason: build-time docs-site chain (@docusaurus/plugin-content-blog/lib/feed.js -> cheerio 1.0.0-rc.12 -> css-select 5.2.2 -> domutils 3.2.2); removeSubsets() is reachable only while absolutizing links and images of the repository's own generated blog-post HTML during docusaurus build, with no external or attacker-controlled documents parsed; domutils and cheerio strings are absent from web/site/build output, so the code never ships to visitors; no compatible upstream fix exists (see the pending-acceptance note above); remove on upstream fix or reachability change
+    owner: yabanin
+    expires: "2026-12-31"
+    scanner: dep_audit
