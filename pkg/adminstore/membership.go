@@ -26,6 +26,16 @@ type membershipQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// membershipReadSQL reads one membership fact; $1 is the subject, $2 the org.
+const membershipReadSQL = `SELECT user_id::text, org_id::text, role
+	FROM admin_org_memberships
+	WHERE user_id = $1 AND org_id = $2`
+
+// FOR SHARE blocks the revocation writers (membership DELETE, role UPDATE)
+// while sharing the row with other readers, so concurrent re-checks never
+// block each other.
+const membershipReadLockedSQL = membershipReadSQL + ` FOR SHARE`
+
 // membershipTxBeginner opens the transaction WithMembership runs on. The
 // pool-backed pgxdb satisfies it through its embedded *pgxpool.Pool.
 type membershipTxBeginner interface {
@@ -45,13 +55,38 @@ func MembershipInTx(ctx context.Context, tx pgx.Tx, orgID, subject string) (Memb
 	return loadMembership(ctx, tx, orgID, subject)
 }
 
-func loadMembership(ctx context.Context, q membershipQuerier, orgID, subject string) (Membership, error) {
+// LockedMembershipInTx reads subject's membership of orgID on the caller's
+// open transaction and holds FOR SHARE on the membership row until that
+// transaction ends. A concurrent revocation — a membership DELETE or the
+// role-changing UPDATE of SetOrgMembership — then blocks until the caller
+// commits or rolls back, so exactly one of the re-check and the revocation
+// is serialized first: a revocation landing during the transaction forces a
+// refusal instead of a durable authorized outcome. FOR SHARE (not FOR KEY
+// SHARE) because a role downgrade changes a non-key column, which FOR KEY
+// SHARE would not block.
+//
+// The caller must run at READ COMMITTED (the Postgres default): a revocation
+// committed before the locked read is then seen as plain absence, and a
+// revocation that commits while the read waits leaves no row to report. Under
+// REPEATABLE READ or SERIALIZABLE the same revocation instead fails the read
+// with a serialization error. Both are refusals — every error, including that
+// one, must be treated as denial. ErrNotFound (unknown subject, unknown or
+// foreign organization) is a refusal too, and one indistinguishable from the
+// other. The lookup writes nothing, pins no session state and audits nothing;
+// it answers a question and grants nothing. Root bypass and account state
+// (admin_users.active) stay with the caller.
+func LockedMembershipInTx(ctx context.Context, tx pgx.Tx, orgID, subject string) (Membership, error) {
+	if tx == nil {
+		return Membership{}, fmt.Errorf("membership lookup requires an open transaction")
+	}
+	return loadMembershipLocked(ctx, tx, orgID, subject)
+}
+
+// scanMembership turns one membership row into the reported facts; the
+// unlocked and the locked reader share it so both answer by the same rules.
+func scanMembership(row pgx.Row) (Membership, error) {
 	var m Membership
-	err := q.QueryRow(ctx, `
-		SELECT user_id::text, org_id::text, role
-		FROM admin_org_memberships
-		WHERE user_id = $1 AND org_id = $2
-	`, subject, orgID).Scan(&m.UserID, &m.OrgID, &m.Role)
+	err := row.Scan(&m.UserID, &m.OrgID, &m.Role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Membership{}, ErrNotFound
 	}
@@ -60,6 +95,14 @@ func loadMembership(ctx context.Context, q membershipQuerier, orgID, subject str
 	}
 	m.Permissions = permissionsGrantedBy(m.Role)
 	return m, nil
+}
+
+func loadMembership(ctx context.Context, q membershipQuerier, orgID, subject string) (Membership, error) {
+	return scanMembership(q.QueryRow(ctx, membershipReadSQL, subject, orgID))
+}
+
+func loadMembershipLocked(ctx context.Context, q membershipQuerier, orgID, subject string) (Membership, error) {
+	return scanMembership(q.QueryRow(ctx, membershipReadLockedSQL, subject, orgID))
 }
 
 // permissionsGrantedBy lists what role grants, in AllPermissions order.
