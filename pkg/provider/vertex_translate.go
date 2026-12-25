@@ -686,6 +686,34 @@ func vertexToChatResponse(body []byte) ([]byte, error) {
 	return json.Marshal(resp)
 }
 
+// vertexAppendChoicePart accumulates one response part into the choice
+// builders: thought text, answer text, and complete tool calls. An empty
+// part object contributes nothing.
+func vertexAppendChoicePart(text, reasoning *strings.Builder, toolCalls *[]any, part vertexRespPart) error {
+	switch part.kind() {
+	case "text":
+		if part.Thought {
+			reasoning.WriteString(*part.Text)
+		} else {
+			text.WriteString(*part.Text)
+		}
+	case "functionCall":
+		*toolCalls = append(*toolCalls, map[string]any{
+			"id":   "call_" + vertexRandomHex(8),
+			"type": "function",
+			"function": map[string]any{
+				"name":      part.FunctionCall.Name,
+				"arguments": vertexArgsString(part.FunctionCall.Args),
+			},
+		})
+	case "":
+		// Empty part object: nothing to map.
+	default:
+		return fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
+	}
+	return nil
+}
+
 func vertexChatChoice(i int, cand vertexCandidate) (map[string]any, error) {
 	index := int(cand.Index)
 	if cand.Index == 0 {
@@ -698,26 +726,8 @@ func vertexChatChoice(i int, cand vertexCandidate) (map[string]any, error) {
 	)
 	if cand.Content != nil {
 		for _, part := range cand.Content.Parts {
-			switch part.kind() {
-			case "text":
-				if part.Thought {
-					reasoning.WriteString(*part.Text)
-				} else {
-					text.WriteString(*part.Text)
-				}
-			case "functionCall":
-				toolCalls = append(toolCalls, map[string]any{
-					"id":   "call_" + vertexRandomHex(8),
-					"type": "function",
-					"function": map[string]any{
-						"name":      part.FunctionCall.Name,
-						"arguments": vertexArgsString(part.FunctionCall.Args),
-					},
-				})
-			case "":
-				// Empty part object: nothing to map.
-			default:
-				return nil, fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
+			if err := vertexAppendChoicePart(&text, &reasoning, &toolCalls, part); err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -167,38 +167,50 @@ func (t *vertexStreamTranslator) translate(payload []byte) (chunks []string, don
 	return chunks, done, nil
 }
 
+// appendContent converts one candidate's parts into OpenAI chunks, emitting
+// the role chunk before the first content delta.
 func (t *vertexStreamTranslator) appendContent(chunks []string, cand vertexCandidate) ([]string, error) {
 	if cand.Content == nil {
 		return chunks, nil
 	}
 	for _, part := range cand.Content.Parts {
-		switch part.kind() {
-		case "text":
-			if *part.Text == "" {
-				continue
-			}
-			if !t.started {
-				chunks = append(chunks, t.roleChunk())
-				t.started = true
-			}
-			delta := map[string]any{"content": *part.Text}
-			if part.Thought {
-				delta = map[string]any{"reasoning_content": *part.Text}
-			}
-			chunks = append(chunks, t.deltaChunk(delta, nil))
-		case "functionCall":
-			if !t.started {
-				chunks = append(chunks, t.roleChunk())
-				t.started = true
-			}
-			chunks = append(chunks, t.toolCallChunk(part.FunctionCall))
-		case "":
-			// Empty part object: nothing to map.
-		default:
-			return nil, fmt.Errorf("vertex stream: unsupported response part kind %q; refusing to map it to an OpenAI chunk", part.kind())
+		var err error
+		if chunks, err = t.appendPart(chunks, part); err != nil {
+			return nil, err
 		}
 	}
 	return chunks, nil
+}
+
+// appendPart maps one response part: text (content or reasoning_content),
+// a complete functionCall, or nothing for an empty part object.
+func (t *vertexStreamTranslator) appendPart(chunks []string, part vertexRespPart) ([]string, error) {
+	switch part.kind() {
+	case "text":
+		if *part.Text == "" {
+			return chunks, nil
+		}
+		if !t.started {
+			chunks = append(chunks, t.roleChunk())
+			t.started = true
+		}
+		delta := map[string]any{"content": *part.Text}
+		if part.Thought {
+			delta = map[string]any{"reasoning_content": *part.Text}
+		}
+		return append(chunks, t.deltaChunk(delta, nil)), nil
+	case "functionCall":
+		if !t.started {
+			chunks = append(chunks, t.roleChunk())
+			t.started = true
+		}
+		return append(chunks, t.toolCallChunk(part.FunctionCall)), nil
+	case "":
+		// Empty part object: nothing to map.
+		return chunks, nil
+	default:
+		return nil, fmt.Errorf("vertex stream: unsupported response part kind %q; refusing to map it to an OpenAI chunk", part.kind())
+	}
 }
 
 func (t *vertexStreamTranslator) toolCallChunk(fc *vertexFunctionCall) string {

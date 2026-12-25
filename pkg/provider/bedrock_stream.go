@@ -58,9 +58,8 @@ type bedrockStreamHandler struct {
 // event's ConverseStream TokenUsage (canonical fold applied — cache reads
 // and writes included in PromptTokens, same convention as non-streaming).
 // A stream that ends without metadata returns Usage with Source set to
-// "none" plus an error wrapping ErrStreamIncomplete (H3 saw-terminal
-// contract); the caller-side estimate fallback applies as for other
-// providers.
+// "none" plus an error wrapping ErrStreamIncomplete (saw-terminal contract);
+// the caller-side estimate fallback applies as for other providers.
 func (h *bedrockStreamHandler) HandleStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, resp *http.Response) (Usage, error) {
 	tr := newBedrockStreamTranslator(h.model, h.emitUsage)
 
@@ -77,28 +76,18 @@ func (h *bedrockStreamHandler) HandleStream(ctx context.Context, w http.Response
 		if err != nil {
 			return tr.usage, fmt.Errorf("bedrock stream: decode event frame: %w", err)
 		}
-
-		chunk, done, terr := tr.translate(msg)
-		if terr != nil {
-			return tr.usage, terr
-		}
-		if chunk != "" {
-			if _, werr := fmt.Fprintf(w, "data: %s\n\n", chunk); werr != nil {
-				return tr.usage, fmt.Errorf("stream write failed: %w", werr)
-			}
-			flusher.Flush()
+		done, err := h.writeFrame(w, flusher, tr, msg)
+		if err != nil {
+			return tr.usage, err
 		}
 		if done {
-			if derr := writeDone(w, flusher); derr != nil {
-				return tr.usage, derr
-			}
-			return tr.usage, nil
+			return tr.usage, writeDone(w, flusher)
 		}
 	}
 
 	// Upstream closed without a metadata event (abnormal but seen with
 	// abrupt disconnects). Emit [DONE] so OpenAI clients terminate cleanly
-	// (H3 saw-terminal contract: the client-facing wire stays well-formed),
+	// (saw-terminal contract: the client-facing wire stays well-formed),
 	// but report the run as incomplete — the gateway must not cache the
 	// prefix and must not account it as a completed request. Usage parsed
 	// so far is still returned; without metadata the source stays "none",
@@ -110,6 +99,23 @@ func (h *bedrockStreamHandler) HandleStream(ctx context.Context, w http.Response
 		return tr.usage, nil
 	}
 	return Usage{Source: UsageSourceNone}, fmt.Errorf("bedrock stream ended without metadata event: %w", ErrStreamIncomplete)
+}
+
+// writeFrame translates one decoded eventstream message and writes the
+// chunk it produces, if any. done reports the terminal metadata event.
+func (h *bedrockStreamHandler) writeFrame(w http.ResponseWriter, flusher http.Flusher, tr *bedrockStreamTranslator, msg eventstream.Message) (bool, error) {
+	chunk, done, terr := tr.translate(msg)
+	if terr != nil {
+		return false, terr
+	}
+	if chunk == "" {
+		return done, nil
+	}
+	if _, werr := fmt.Fprintf(w, "data: %s\n\n", chunk); werr != nil {
+		return false, fmt.Errorf("stream write failed: %w", werr)
+	}
+	flusher.Flush()
+	return done, nil
 }
 
 // bedrockStreamTranslator converts one decoded eventstream message into

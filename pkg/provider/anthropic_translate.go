@@ -55,41 +55,45 @@ func anthropicToChatResponse(body []byte) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// anthropicAppendBlock routes one content block into the message builders:
+// text blocks extend the joined content (or the refusal wording when the
+// stop reason is refusal), tool_use blocks become OpenAI tool calls, and
+// thinking/unknown blocks are not part of the chat message.
+func anthropicAppendBlock(text, refusal *strings.Builder, calls *[]any, block anthropicResponseBlock, stopReason string) {
+	switch block.Type {
+	case "text":
+		if stopReason == "refusal" {
+			// OpenAI refusal shape: the refusal wording lives in
+			// message.refusal, not content (go-openai Message.Refusal);
+			// pinned SDK clients branch on it to detect refusals.
+			refusal.WriteString(block.Text)
+			return
+		}
+		text.WriteString(block.Text)
+	case "tool_use":
+		*calls = append(*calls, map[string]any{
+			"id":   block.ID,
+			"type": "function",
+			"function": map[string]any{
+				"name":      block.Name,
+				"arguments": toolArguments(block.Input),
+			},
+		})
+	}
+}
+
 func anthropicChatMessage(blocks []anthropicResponseBlock, stopReason string) map[string]any {
-	var text strings.Builder
-	var refusal strings.Builder
+	var text, refusal strings.Builder
 	var calls []any
 	for _, block := range blocks {
-		switch block.Type {
-		case "text":
-			if stopReason == "refusal" {
-				// OpenAI refusal shape: the refusal wording lives in
-				// message.refusal, not content (go-openai Message.Refusal);
-				// pinned SDK clients branch on it to detect refusals.
-				refusal.WriteString(block.Text)
-			} else {
-				text.WriteString(block.Text)
-			}
-		case "tool_use":
-			calls = append(calls, map[string]any{
-				"id":   block.ID,
-				"type": "function",
-				"function": map[string]any{
-					"name":      block.Name,
-					"arguments": toolArguments(block.Input),
-				},
-			})
-		default:
-			// thinking and unknown blocks are not part of the chat message.
-		}
+		anthropicAppendBlock(&text, &refusal, &calls, block, stopReason)
 	}
 	var content any
 	switch {
 	case text.Len() > 0:
 		content = text.String()
-	case len(calls) > 0:
-		content = nil
-	case refusal.Len() > 0:
+	case len(calls) > 0, refusal.Len() > 0:
+		// Tool calls and refusals carry the message outside content.
 		content = nil
 	default:
 		content = ""
