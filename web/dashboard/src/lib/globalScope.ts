@@ -19,6 +19,7 @@
 import { useSyncExternalStore } from 'react'
 import { isPeriodPreset, PERIOD_PRESETS, presetRange, type PeriodPreset } from './periodPresets.ts'
 import { readLastOrg, rememberOrg } from './orgScope.ts'
+import { announceHashWrite } from './urlProvenance.ts'
 import { clearRequestSelection, readViewOrg, readViewWindow, REQUEST_VIEW_ROUTE, splitViewHash } from './viewState.ts'
 
 /** The unified period presets (plan «Единые пресеты периода»). */
@@ -180,6 +181,8 @@ export function writeGlobalScope(scope: GlobalScopeState, explicitOrg = false): 
     }
     if (scope.tz) q.set('tz', scope.tz); else q.delete('tz')
     const qs = q.toString()
+    // Announce before the write so renders can classify this URL as app-written.
+    announceHashWrite(`#${path}${qs ? `?${qs}` : ''}`)
     window.history.replaceState(
       null, '',
       `${window.location.pathname}${window.location.search}#${path}${qs ? `?${qs}` : ''}`,
@@ -197,7 +200,7 @@ let state: GlobalScopeState = readGlobalScope()
 let orgRevision = 0
 export function globalOrgRevision(): number { return orgRevision }
 const listeners = new Set<() => void>()
-let hashListenerBound = false
+let locationListenersBound = false
 
 function emit(): void {
   for (const l of listeners) l()
@@ -215,9 +218,10 @@ function adoptLocationScope(): void {
   if (scopeKey(next) !== scopeKey(state)) setState(next)
 }
 
-function bindHashListener(): void {
-  if (hashListenerBound || typeof window === 'undefined') return
-  hashListenerBound = true
+function bindLocationListeners(): void {
+  if (locationListenersBound || typeof window === 'undefined') return
+  locationListenersBound = true
+  window.addEventListener('popstate', adoptLocationScope)
   window.addEventListener('hashchange', adoptLocationScope)
   // Navigation may have finished between module initialization and the first subscription.
   adoptLocationScope()
@@ -225,7 +229,7 @@ function bindHashListener(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  bindHashListener()
+  bindLocationListeners()
   return () => { listeners.delete(listener) }
 }
 

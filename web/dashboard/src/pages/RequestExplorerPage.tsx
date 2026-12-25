@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey, requestDetailKey, requestFiltersKey,
-  setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
+import { applyRequestQuery, clearMissingRequestSelection, currentUrlIsAppWrite, readRequestDetailKey,
+  requestDetailKey, requestFiltersKey, setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
 import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
 import { CorrelationDecisions } from './CorrelationDecisions'
@@ -676,16 +676,16 @@ const NO_ROW_KEYS: string[] = []
 function useExplorerSelection(view: RequestViewState['view'], selected: RequestSelection | undefined, filtersKey: string,
   detailKey: string, rows: RequestRow[], hasResult: boolean) {
   const [previous, setPrevious] = useState<SelectionCheck | null>(null)
-  const target = JSON.stringify(selected ?? null)
+  const target = selected && JSON.stringify(selected)
   const rowId = selected && selectedRequestRowId(selected.id, selected.rowKeys, rows)
-  const next = checkRequestSelection(previous, filtersKey, target, rowId !== undefined)
+  const next = checkRequestSelection(previous, filtersKey, target, rowId !== undefined, currentUrlIsAppWrite())
   if (next !== previous) setPrevious(next)
   const missing = selectionIsMissing(next, hasResult, rowId !== undefined)
   useEffect(() => {
     if (missing) clearMissingRequestSelection(detailKey)
   }, [detailKey, missing])
-  const selection = missing || next.status === 'pending' ? undefined : selected
-  // The URL keeps the drawer open: a carried selection waits for results, and only a confirmed absence closes it.
+  const selection = missing || next?.status === 'pending' ? undefined : selected
+  // Keep a carried selection's drawer mounted while the list is pending.
   const inspectId = view === 'inspector' && selected && !missing ? selected.id : ''
   return { rowId, selection, inspectId }
 }

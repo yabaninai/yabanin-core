@@ -511,7 +511,7 @@ describe('request view hook URL binding', () => {
     const selected = checkRequestSelection(null, 'status = 503', 'r1/17', true)
     applyRequestQuery('status = 200')
     const held = checkRequestSelection(selected, 'status = 200', 'r1/17', false)
-    assert.equal(held.status, 'pending')
+    assert.equal(held?.status, 'pending')
     assert.equal(selectionIsMissing(held, false, false), false, 'loading is not evidence of absence')
     clearMissingRequestSelection(oldKey)
     assert.equal(writes.length, 1, 'an old response cannot clear the current URL')
@@ -519,11 +519,77 @@ describe('request view hook URL binding', () => {
     assert.equal(row, undefined, 'a sibling with the same correlation is not the selected row')
     assert.equal(selectionIsMissing(held, true, row !== undefined), true)
     const matching = checkRequestSelection(held, 'status = 200', 'r1/17', true)
-    assert.equal(matching.status, 'matched')
+    assert.equal(matching?.status, 'matched')
     assert.equal(selectionIsMissing(matching, true, true), false)
     clearMissingRequestSelection(readRequestDetailKey())
     assert.equal(location.hash, '#requests-explorer?org=A&period=30d&query=status+%3D+200&locale=en')
     assert.equal(writes.length, 2)
+  })
+
+  it('a traversal-arrived selection keeps deep-link rights across Back and Forward', async t => {
+    const entry1 = '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17&locale=en'
+    const { location, writes, events } = stubRequestLocation(t, entry1)
+    const { applyRequestQuery, currentUrlIsAppWrite } = await import('../hooks/useRequestView.ts')
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    // Deep-link arrival: the committed query excludes the selected request.
+    const arrived = checkRequestSelection(null, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(arrived?.status, 'deep-link')
+    // An in-app query commit carries the selection into the new results.
+    applyRequestQuery('status = 200')
+    assert.equal(currentUrlIsAppWrite(), true, 'an in-app URL write classifies as app-written')
+    const carried = checkRequestSelection(arrived, 'status = 200', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(carried?.status, 'pending')
+    const matched = checkRequestSelection(carried, 'status = 200', 'r1/17', true, currentUrlIsAppWrite())
+    assert.equal(matched?.status, 'matched')
+    // Back replays the first entry as traversal: the selection must not be
+    // demoted to pending, or off-list results would rewrite the arrived URL.
+    location.hash = entry1
+    events.dispatchEvent(new Event('hashchange'))
+    assert.equal(currentUrlIsAppWrite(), false, 'traversal is not an app write')
+    const back = checkRequestSelection(matched, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(back?.status, 'deep-link')
+    assert.equal(selectionIsMissing(back, true, false), false, 'an arrived selection cannot be cleaned up')
+    assert.equal(location.hash, entry1)
+    assert.equal(writes.length, 1)
+    // Forward replays the second entry as traversal too: the announcement
+    // expired at Back, so it must not classify the restored URL as app-written.
+    location.hash = writes[0]
+    events.dispatchEvent(new Event('hashchange'))
+    assert.equal(currentUrlIsAppWrite(), false, 'a stale announcement must not survive traversal')
+    const forward = checkRequestSelection(back, 'status = 200', 'r1/17', true, currentUrlIsAppWrite())
+    assert.equal(forward?.status, 'deep-link')
+    assert.equal(selectionIsMissing(forward, true, false), false)
+  })
+
+  it('a scope commit while the drawer is open stays a carried selection', async t => {
+    const { writes } = stubRequestLocation(t,
+      '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17&locale=en')
+    // @ts-expect-error — only the scope memory writes are needed.
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    t.after(() => Reflect.deleteProperty(globalThis, 'localStorage'))
+    const { currentUrlIsAppWrite } = await import('../hooks/useRequestView.ts')
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    const arrived = checkRequestSelection(null, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    writeGlobalScope({ org: 'A', period: '30d', from: '', to: '', tz: 'UTC' })
+    assert.equal(currentUrlIsAppWrite(), true, 'a scope commit is an in-app write')
+    // The commit changed the scope (hence the filters key) under the open
+    // drawer: it must stay carried, keeping missing-selection cleanup alive.
+    const carried = checkRequestSelection(arrived, 'status = 503/tz=UTC', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(carried?.status, 'pending')
+    assert.equal(selectionIsMissing(carried, true, false), true, 'a carried selection is still checked against results')
+    assert.equal(writes.length, 1)
+  })
+
+  it('a selection-free history entry cannot be disproved by list results', async () => {
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    const opened = checkRequestSelection(null, 'status = 503', 'r1/17', true)
+    const closed = checkRequestSelection(opened, 'status = 503', undefined, false)
+    assert.equal(closed, null, 'an empty selection must not start list reconciliation')
+    const differentList = checkRequestSelection(closed, 'status = 200', undefined, false)
+    assert.equal(selectionIsMissing(differentList, true, false), false, 'nothing to remove from the arrived URL')
+    const restored = checkRequestSelection(differentList, 'status = 503', 'r1/17', false)
+    assert.equal(restored?.status, 'deep-link')
+    assert.equal(selectionIsMissing(restored, true, false), false, 'an off-list deep link is not a stale selection')
   })
 
   it('reads the actual hook on entry and traversal and changes views atomically', async t => {
