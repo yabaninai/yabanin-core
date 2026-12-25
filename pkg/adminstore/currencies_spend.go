@@ -274,8 +274,8 @@ func tokensSpendLine(usage spendUsage) (UnitSpendLine, error) {
 	if usage.unknownRows == usage.requests {
 		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "no usage recorded for any request in the window"}, nil
 	}
-	count, err := usage.tokens.Int64Value()
-	if err != nil || !count.Valid {
+	count, ok := int64TokenTotal(usage.tokens)
+	if !ok {
 		return UnitSpendLine{Measure: UnknownMeasure(UnitTokens, tokProv), Note: "token total does not fit in int64"}, nil
 	}
 	fidelity, note := FidelityExact, ""
@@ -285,7 +285,7 @@ func tokensSpendLine(usage spendUsage) (UnitSpendLine, error) {
 	if usage.unknownRows > 0 {
 		note = fmt.Sprintf("%d rows without recorded usage excluded from the sum", usage.unknownRows)
 	}
-	m, err := KnownMeasure(UnitTokens, float64(count.Int64), fidelity, tokProv)
+	m, err := KnownMeasure(UnitTokens, float64(count), fidelity, tokProv)
 	if err != nil {
 		return UnitSpendLine{}, fmt.Errorf("unit spend: tokens measure: %w", err)
 	}
@@ -295,6 +295,16 @@ func tokensSpendLine(usage spendUsage) (UnitSpendLine, error) {
 // mustLine wraps a builder-known-good measure.
 func mustLine(m Measure, note string) UnitSpendLine {
 	return UnitSpendLine{Measure: m, Note: note}
+}
+
+// int64TokenTotal classifies the numeric token sum: a value outside int64 (or
+// NULL) is unknown spend, not a failed rollup.
+func int64TokenTotal(n pgtype.Numeric) (int64, bool) {
+	count, err := n.Int64Value()
+	if err != nil || !count.Valid {
+		return 0, false
+	}
+	return count.Int64, true
 }
 
 type carbonAggregates struct {

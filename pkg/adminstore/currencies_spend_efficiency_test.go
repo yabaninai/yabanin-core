@@ -35,9 +35,9 @@ func TestSpendEfficiencySeparatesCostAndTokenProvenance(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := runSpendRollup(t, spendFixtures{requests: 1, totalUSD: 0.25, estTok: 500, estCostRows: tc.estimatedCostRows})
 			require.Equal(t, FidelityExact, r.Lines[0].Fidelity, "legacy totals retain their existing fidelity")
-			require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+			require.InDelta(t, 0.25, *r.Efficiency.PerRequest.Amount, 1e-9)
 			require.Equal(t, tc.requestFidelity, r.Efficiency.PerRequest.Fidelity)
-			require.Equal(t, 0.5, *r.Efficiency.PerThousandTokens.Amount)
+			require.InDelta(t, 0.5, *r.Efficiency.PerThousandTokens.Amount, 1e-9)
 			require.Equal(t, FidelityEstimated, r.Efficiency.PerThousandTokens.Fidelity)
 		})
 	}
@@ -53,7 +53,7 @@ func TestSpendEfficiencyRejectsIncompletePopulation(t *testing.T) {
 	})
 	t.Run("missing usage cannot divide by a subtotal", func(t *testing.T) {
 		e := runSpendRollup(t, spendFixtures{requests: 2, totalUSD: 0.5, exactTok: 1000, unknownTok: 1}).Efficiency
-		require.Equal(t, 0.25, *e.PerRequest.Amount)
+		require.InDelta(t, 0.25, *e.PerRequest.Amount, 1e-9)
 		require.EqualValues(t, 1, e.PerThousandTokens.DenominatorCoveredRequestRows)
 		require.Nil(t, e.PerThousandTokens.DenominatorCount)
 		require.Nil(t, e.PerThousandTokens.Amount)
@@ -69,7 +69,7 @@ func TestSpendEfficiencyRejectsIncompletePopulation(t *testing.T) {
 	t.Run("invalid row cannot be offset by positive tokens", func(t *testing.T) {
 		r := runSpendRollup(t, spendFixtures{requests: 2, totalUSD: 0.5, exactTok: 900, invalidTok: 1})
 		requireAmount(t, r.Lines[3].Measure, 900)
-		require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+		require.InDelta(t, 0.25, *r.Efficiency.PerRequest.Amount, 1e-9)
 		require.EqualValues(t, 1, r.Efficiency.PerThousandTokens.DenominatorCoveredRequestRows)
 		require.Nil(t, r.Efficiency.PerThousandTokens.DenominatorCount)
 		require.Nil(t, r.Efficiency.PerThousandTokens.Amount)
@@ -97,7 +97,7 @@ func TestSpendEfficiencyTokenTotalOverflow(t *testing.T) {
 			require.Nil(t, r.Lines[3].Amount)
 			require.Equal(t, FidelityUnknown, r.Lines[3].Fidelity)
 			require.Equal(t, "token total does not fit in int64", r.Lines[3].Note)
-			require.Equal(t, 0.25, *r.Efficiency.PerRequest.Amount)
+			require.InDelta(t, 0.25, *r.Efficiency.PerRequest.Amount, 1e-9)
 			assertUncoveredTokenRate(t, r.Efficiency.PerThousandTokens, 2-tc.fixture.invalidTok)
 		})
 	}

@@ -38,9 +38,9 @@ func TestSpendEfficiencyStoredPopulationPostgres(t *testing.T) {
 	require.EqualValues(t, 3, e.NumeratorCoveredRequestRows)
 	require.EqualValues(t, 2, e.FailedRequestRows)
 	require.EqualValues(t, 1, e.RetriedRequestRows)
-	require.Equal(t, 0.25, *e.PerRequest.Amount)
+	require.InDelta(t, 0.25, *e.PerRequest.Amount, 1e-9)
 	require.Equal(t, FidelityEstimated, e.PerRequest.Fidelity)
-	require.Equal(t, 0.5, *e.PerThousandTokens.Amount)
+	require.InDelta(t, 0.5, *e.PerThousandTokens.Amount, 1e-9)
 	require.Equal(t, FidelityEstimated, e.PerThousandTokens.Fidelity)
 	require.EqualValues(t, 1500, *e.PerThousandTokens.DenominatorCount)
 	require.Nil(t, e.PerSuccessfulTask.DenominatorCount)
@@ -73,12 +73,12 @@ func TestSpendEfficiencyIncompletePopulationPostgres(t *testing.T) {
 		requireAmount(t, r.Lines[3].Measure, 1100)
 		e := r.Efficiency
 		require.EqualValues(t, 2, e.NumeratorCoveredRequestRows)
-		require.Equal(t, 0.25, *e.PerRequest.Amount)
+		require.InDelta(t, 0.25, *e.PerRequest.Amount, 1e-9)
 		assertUncoveredTokenRate(t, e.PerThousandTokens, 1)
 	})
 	t.Run("missing usage despite known cost", func(t *testing.T) {
 		e := storedSpendEfficiency(t, store, org, start.Add(time.Minute), start.Add(2*time.Minute)).Efficiency
-		require.Equal(t, 0.50, *e.PerRequest.Amount)
+		require.InDelta(t, 0.50, *e.PerRequest.Amount, 1e-9)
 		assertUncoveredTokenRate(t, e.PerThousandTokens, 0)
 	})
 	t.Run("missing cost despite known usage", func(t *testing.T) {

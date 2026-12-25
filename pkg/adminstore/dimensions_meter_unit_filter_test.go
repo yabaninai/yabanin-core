@@ -2,6 +2,7 @@ package adminstore
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,7 @@ func TestQueryDimensionalComponents_MeterUnitAppliesToCountAndPage(t *testing.T)
 func TestQueryDimensionalComponents_RefusesPartialMeterUnit(t *testing.T) {
 	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
 		t.Fatal("invalid pair reached the database")
-		return nil, nil
+		return nil, errors.New("unreachable: partial meter/unit must be rejected before the database")
 	}}, newTestLogger(), nil)
 	for _, group := range []DimensionalMeterUnitFilter{{Meter: "usage.cost"}, {Unit: "USD"}} {
 		_, _, err := store.QueryDimensionalComponents(t.Context(), dimensionalTestOrg, DimensionalComponentQuery{TenantID: "team-a", Group: group})

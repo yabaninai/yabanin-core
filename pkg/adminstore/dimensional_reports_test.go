@@ -3,7 +3,6 @@ package adminstore
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -130,7 +129,7 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 				},
 				queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 					t.Fatal("denied request entered the observation reader")
-					return nil, nil
+					return nil, errors.New("unreachable: denied authorization must stop before the observation read")
 				},
 			}
 			store := singleReportSnapshot(t, tx)
@@ -142,7 +141,7 @@ func TestSavedDimensionalReportDenialStopsBeforeDefinitionAndObservations(t *tes
 			require.Len(t, reads, 1)
 			require.False(t, tx.committed)
 			require.True(t, tx.rolledBack)
-			require.True(t, strings.Contains(reads[0], "JOIN admin_org_memberships"))
+			require.Contains(t, reads[0], "JOIN admin_org_memberships")
 		})
 	}
 }
@@ -173,7 +172,7 @@ func TestSavedDimensionalReportMalformedStorageStopsBeforeObservationRead(t *tes
 				},
 				queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 					t.Fatal("invalid definition reached observation page")
-					return nil, nil
+					return nil, errors.New("unreachable: invalid stored report must stop before the observation read")
 				},
 			}
 			store := singleReportSnapshot(t, tx)
