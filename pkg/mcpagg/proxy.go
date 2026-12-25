@@ -222,13 +222,11 @@ const (
 // SSRF re-check → tool allow-list → param guard → upstream JSON-RPC POST →
 // audit. It returns the upstream tool result (MCP CallToolResult JSON) on
 // success, or a *InvokeError on the documented failure paths.
-//
-// The body is a pipeline over the invokeCall stage helpers (authorize →
-// chain ceiling → args guard → SSRF → hook → credential → upstream →
-// result guard); each helper performs its own metrics/audit and returns
-// the span outcome label alongside the error, so every path — including
-// pre-egress denials — is audited and traced exactly once.
 func (p *Proxy) Invoke(ctx context.Context, orgID string, id Identity, req InvokeRequest) (json.RawMessage, error) {
+	return p.invoke(ctx, orgID, id, req, nil)
+}
+
+func (p *Proxy) invoke(ctx context.Context, orgID string, id Identity, req InvokeRequest, expected *ApprovalBinding) (json.RawMessage, error) {
 	start := p.nowFn()
 
 	// One span per tool call. The outcome attribute is set on the
@@ -249,35 +247,12 @@ func (p *Proxy) Invoke(ctx context.Context, orgID string, id Identity, req Invok
 		span.End()
 	}()
 
-	c := &invokeCall{orgID: orgID, id: id, req: req, params: req.Params, start: start}
-	if outcome, err := p.invokeAuthorize(ctx, c); err != nil {
-		spanOutcome = outcome
-		return nil, err
-	}
-	if outcome, err := p.invokeChainCheck(ctx, c); err != nil {
-		spanOutcome = outcome
-		return nil, err
-	}
-	if outcome, err := p.invokeGuardArgs(ctx, c); err != nil {
-		spanOutcome = outcome
-		return nil, err
-	}
-	if outcome, err := p.invokeSSRFCheck(ctx, c); err != nil {
-		spanOutcome = outcome
-		return nil, err
-	}
-	if outcome, err := p.invokeHookScan(ctx, c); err != nil {
-		spanOutcome = outcome
-		return nil, err
-	}
-	if outcome, err := p.invokePrepareCredential(ctx, c); err != nil {
+	c := &invokeCall{orgID: orgID, id: id, req: req, params: req.Params, start: start, expected: expected}
+	if outcome, err := p.prepareInvoke(ctx, c); err != nil {
 		spanOutcome = outcome
 		return nil, err
 	}
 
-	// 401/403 with a credential applied gets exactly ONE force-refresh +
-	// retry round inside invokeUpstream (oauth); a terminally rejected
-	// credential surfaces as mcp_auth_required (MC-3 flows).
 	result, status, callErr := p.invokeUpstream(ctx, c)
 	latency := p.nowFn().Sub(start).Milliseconds()
 	if callErr != nil {
@@ -296,14 +271,38 @@ func (p *Proxy) Invoke(ctx context.Context, orgID string, id Identity, req Invok
 	return result, nil
 }
 
-// invokeCall carries one tool call's state through the Invoke stage
-// helpers. Invariants: params starts as the raw request params and is
-// defaulted to {} at the args-guard stage (before that the chain audits
-// carry the raw value — auditDone normalizes empty to {} itself); the hook
-// stage REPLACES it with the redacted value, which is then what egresses
-// AND what every later audit records. Credential lookups key on the
-// REQUESTED server name (c.req.Server, the legacy contract); audit and
-// metrics label on the resolved row (c.srv).
+func (p *Proxy) prepareInvoke(ctx context.Context, c *invokeCall) (string, error) {
+	if outcome, err := p.invokeAdmission(ctx, c); err != nil {
+		return outcome, err
+	}
+	if outcome, err := p.invokeSSRFCheck(ctx, c); err != nil {
+		return outcome, err
+	}
+	if outcome, err := p.invokeHookScan(ctx, c); err != nil {
+		return outcome, err
+	}
+	if c.expected != nil {
+		return p.prepareApprovedCredential(ctx, c)
+	}
+	return p.invokePrepareCredential(ctx, c)
+}
+
+func (p *Proxy) invokeAdmission(ctx context.Context, c *invokeCall) (string, error) {
+	if c.expected != nil {
+		c.params = bytes.Clone(approvalParams(c.req.Params))
+		return p.checkApproval(ctx, c)
+	}
+	if outcome, err := p.invokeAuthorize(ctx, c); err != nil {
+		return outcome, err
+	}
+	if outcome, err := p.invokeChainCheck(ctx, c); err != nil {
+		return outcome, err
+	}
+	return p.invokeGuardArgs(ctx, c)
+}
+
+// Legacy calls send hook-rewritten params. Approved calls refuse rewrites and
+// send only approvedBody, the encoded bytes checked by the policy snapshot.
 type invokeCall struct {
 	orgID  string
 	id     Identity
@@ -311,6 +310,11 @@ type invokeCall struct {
 	srv    *Server
 	params json.RawMessage
 	start  time.Time
+
+	expected        *ApprovalBinding
+	freshPolicy     toolpolicy.FreshDecision
+	approvedBody    []byte
+	approvedRequest *http.Request
 
 	credHeaders map[string][]string
 	credKind    string
@@ -447,6 +451,10 @@ func (p *Proxy) invokePrepareCredential(ctx context.Context, c *invokeCall) (str
 	if outcome, err := p.selectCredMode(ctx, c); err != nil {
 		return outcome, err
 	}
+	return p.invokeResolveCredential(ctx, c)
+}
+
+func (p *Proxy) invokeResolveCredential(ctx context.Context, c *invokeCall) (string, error) {
 	if p.creds == nil {
 		return "", nil
 	}
@@ -511,6 +519,10 @@ func (p *Proxy) resolveCredConstrained(ctx context.Context, c *invokeCall) error
 	if err != nil {
 		return err
 	}
+	if c.expected != nil && !verifiedApprovalCredential(c.credMode, level, headers) {
+		return p.refuseCredMode(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params, c.credMode, "deny",
+			"approved dispatch requires usable headers from the pinned credential layer", c.start)
+	}
 	if credModeViolation(c.credMode, level) {
 		return p.refuseCredMode(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params, c.credMode, "deny",
 			fmt.Sprintf("credential mode policy pins %q for this call; the resolved credential is the %s credential — refusing",
@@ -544,10 +556,12 @@ func (p *Proxy) countCredResolution(serverName, kind string, headers map[string]
 	}
 }
 
-// invokeUpstream posts the tools/call and, when the upstream rejected an
-// applied credential (401/403), runs the single force-refresh + retry
-// round.
+// Only legacy calls can retry after a 401/403; approval does not authorize
+// a second upstream tool POST.
 func (p *Proxy) invokeUpstream(ctx context.Context, c *invokeCall) (json.RawMessage, int, error) {
+	if c.expected != nil {
+		return p.sendRPC(p.cfg.approvedClient(), c.approvedRequest)
+	}
 	result, status, callErr := p.callUpstream(ctx, c.srv, c.req.Tool, c.params, c.id, c.credHeaders)
 	if callErr != nil && isAuthRejection(status) && p.creds != nil {
 		return p.retryAfterUnauthorized(ctx, c.orgID, c.id, c.srv, c.req.Tool, c.params,
@@ -598,10 +612,15 @@ func (p *Proxy) invokeCallFailure(ctx context.Context, c *invokeCall, callErr er
 // — the agent never sees it); mask returns the redacted result; flag
 // passes it unchanged with the observation counted.
 func (p *Proxy) invokeGuardResult(ctx context.Context, c *invokeCall, result json.RawMessage, status int, latencyMS int64) (json.RawMessage, string, error) {
-	if p.guard == nil {
+	var rep toolpolicy.ResultReport
+	switch {
+	case c.expected != nil:
+		rep = c.freshPolicy.GuardResult(result)
+	case p.guard != nil:
+		rep = p.guard.GuardResult(ctx, c.orgID, c.id.AgentID, c.srv.Name, c.req.Tool, result)
+	default:
 		return result, "", nil
 	}
-	rep := p.guard.GuardResult(ctx, c.orgID, c.id.AgentID, c.srv.Name, c.req.Tool, result)
 	switch rep.Action {
 	case toolpolicy.ResultDeny:
 		p.metricToolPolicy(c.orgID, c.srv.Name, c.req.Tool, "deny")
@@ -748,11 +767,14 @@ func (p *Proxy) metricCredMode(serverName, mode, outcome string) {
 // last data frame). Both are handled. credHeaders carries the
 // resolved credential headers — nil sends the legacy identity-only request.
 func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, params json.RawMessage, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
-	rpcParams := map[string]any{
+	return p.postRPC(ctx, srv, "tools/call", toolRPCParams(tool, params), id, credHeaders)
+}
+
+func toolRPCParams(tool string, params json.RawMessage) map[string]any {
+	return map[string]any{
 		"name":      tool,
 		"arguments": json.RawMessage(params),
 	}
-	return p.postRPC(ctx, srv, "tools/call", rpcParams, id, credHeaders)
 }
 
 // postRPC posts one JSON-RPC 2.0 request (tools/call, tools/list) to the
@@ -762,19 +784,30 @@ func (p *Proxy) callUpstream(ctx context.Context, srv *Server, tool string, para
 // both are handled. credHeaders carries the resolved credential
 // headers — nil sends the legacy identity-only request.
 func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcParams any, id Identity, credHeaders map[string][]string) (json.RawMessage, int, error) {
-	body, err := json.Marshal(map[string]any{
+	body, err := encodeRPC(rpcMethod, rpcParams)
+	if err != nil {
+		return nil, 0, fmt.Errorf("mcpagg: encode request: %w", err)
+	}
+	httpReq, err := newRPCRequest(ctx, srv.URL, bytes.NewReader(body), id, credHeaders)
+	if err != nil {
+		return nil, 0, err
+	}
+	return p.sendRPC(p.cfg.Client(), httpReq)
+}
+
+func encodeRPC(rpcMethod string, rpcParams any) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  rpcMethod,
 		"params":  rpcParams,
 	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("mcpagg: encode request: %w", err)
-	}
+}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+func newRPCRequest(ctx context.Context, url string, body io.Reader, id Identity, credHeaders map[string][]string) (*http.Request, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return nil, 0, &InvokeError{Code: ErrCodeUpstream, Message: "invalid upstream request"}
+		return nil, &InvokeError{Code: ErrCodeUpstream, Message: "invalid upstream request"}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
@@ -782,7 +815,7 @@ func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcP
 	// at write time; the copy is fail-closed on malformed input and never
 	// logged.
 	if err := applyCredHeaders(httpReq, credHeaders); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	// Identity headers from the verified principal (never from the
 	// client — the gateway strips inbound copies).
@@ -796,7 +829,11 @@ func (p *Proxy) postRPC(ctx context.Context, srv *Server, rpcMethod string, rpcP
 		httpReq.Header.Set("X-Yabanin-Team-Id", id.TeamID)
 	}
 
-	resp, err := p.cfg.Client().Do(httpReq)
+	return httpReq, nil
+}
+
+func (p *Proxy) sendRPC(client *http.Client, httpReq *http.Request) (json.RawMessage, int, error) {
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		if isTimeout(err) {
 			return nil, 0, &InvokeError{Code: ErrCodeTimeout, Message: "upstream timeout"}

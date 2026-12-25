@@ -1,6 +1,8 @@
 package mcpagg
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"time"
 
@@ -43,6 +45,8 @@ type Config struct {
 	// unexported, so only tests in this package can. The https-only invariant
 	// itself is pinned in validate_test.go.
 	testAllowHTTP bool
+	// testRoots trusts the loopback recipient without disabling TLS verification.
+	testRoots *x509.CertPool
 }
 
 // NewDefaultConfig returns a Config with safe defaults and Enabled=false.
@@ -67,7 +71,29 @@ func (c Config) Client() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	transport := ssrf.NewTransport(ssrf.TransportOptions{
+	return c.defaultClient(c.transport())
+}
+
+func (c Config) approvedClient() *http.Client {
+	defaults := NewDefaultConfig()
+	if c.ConnectTimeout <= 0 {
+		c.ConnectTimeout = defaults.ConnectTimeout
+	}
+	if c.ReadTimeout <= 0 {
+		c.ReadTimeout = defaults.ReadTimeout
+	}
+	transport := c.transport()
+	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = c.ReadTimeout
+	transport.DisableKeepAlives = true
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	transport.Protocols = protocols
+	return c.defaultClient(transport)
+}
+
+func (c Config) transport() *http.Transport {
+	t := ssrf.NewTransport(ssrf.TransportOptions{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialTimeout:           c.ConnectTimeout,
 		TLSHandshakeTimeout:   c.ConnectTimeout,
@@ -76,6 +102,13 @@ func (c Config) Client() *http.Client {
 		IdleConnTimeout:       30 * time.Second,
 		GuardDialedIP:         !c.testAllowHTTP,
 	})
+	if c.testRoots != nil {
+		t.TLSClientConfig = &tls.Config{RootCAs: c.testRoots, MinVersion: tls.VersionTLS12}
+	}
+	return t
+}
+
+func (c Config) defaultClient(transport *http.Transport) *http.Client {
 	return &http.Client{
 		Transport: transport,
 		Timeout:   c.ReadTimeout,

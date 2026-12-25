@@ -9,7 +9,7 @@
     "unverified": "미검증",
     "loadFailed": "검증된 채팅 모델을 불러오지 못했습니다."
   },
-  "dimensional": {"title":"차원별 관측값","description":"저장된 관측값이며 가격이 계산된 비용이나 대사 결과가 아닙니다. 비용 공급자 및 일수 필터는 이 조회에 적용되지 않습니다.","requestFilter":"요청 ID (선택)","apply":"필터 적용","loading":"관측값 불러오는 중…","denied":"이 조직의 관측값을 사용할 수 없거나 접근 권한이 없습니다.","scope":"조직: {{org}} · 테넌트: {{tenant}} · 요청: {{request}}","allRequests":"모든 요청","empty":"이 범위에 관측값이 없습니다.","emptyPage":"이 페이지에는 관측값이 없지만 이 범위에는 {{total}}개가 있습니다. 페이지가 범위를 벗어났거나 내용이 변경되었을 수 있습니다.","page":"{{page}}페이지 · 최신순으로 최대 50개를 표시합니다. 새 관측값이 들어오면 페이지가 바뀔 수 있습니다.","previous":"이전 페이지","next":"다음 페이지","request":"요청","meter":"미터","value":"값","unit":"단위","precision":"정밀도"},
+  "dimensional": {"title":"차원별 관측값","description":"저장된 관측값이며 가격이 계산된 비용이나 대사 결과가 아닙니다. 비용 공급자 및 일수 필터는 이 조회에 적용되지 않습니다.","requestFilter":"요청 ID (선택)","apply":"필터 적용","loading":"관측값 불러오는 중…","denied":"이 조직의 관측값을 사용할 수 없거나 접근 권한이 없습니다.","scope":"조직: {{org}} · 테넌트: {{tenant}} · 요청: {{request}}","allRequests":"모든 요청","empty":"이 범위에 관측값이 없습니다.","emptyPage":"이 페이지에는 관측값이 없지만 이 범위에는 {{total}}개가 있습니다. 페이지가 범위를 벗어났거나 내용이 변경되었을 수 있습니다.","page":"{{page}}페이지 · 최신순으로 최대 50개를 표시합니다. 새 관측값이 들어오면 페이지가 바뀔 수 있습니다.","previous":"이전 페이지","next":"다음 페이지","request":"요청","meter":"미터","value":"값","unit":"단위","precision":"정밀도","presetTitle":"저장된 관측 보고서","presetHelp":"이 조직의 개인 보고서를 저장하거나 교체합니다. 요청 ID와 31일 이내의 RFC3339 이벤트 시간 범위를 입력하세요.","presetFrom":"시작(포함)","presetTo":"종료(제외)","presetSave":"보고서 저장 후 열기","presetOpen":"저장된 보고서 열기","presetUnavailable":"이 조직에 저장된 보고서가 없거나 더 이상 접근할 수 없습니다.","presetReplace":"저장된 보고서가 유효하지 않습니다. 유효한 보고서를 저장하여 교체하세요.","presetInvalid":"요청 ID를 확인하고 31일 이내의 유효한 RFC3339 이벤트 시간 범위를 입력하세요.","presetSaveFailed":"보고서 저장을 확인할 수 없습니다. 다시 열어 확인하세요.","presetWindow":"정의 v{{version}} · {{from}}(포함)~{{to}}(제외) · 관측 {{total}}건","presetProvenance":"방법 · 계수 버전","pairHelp":"두 필드를 모두 비워 둘 수 있습니다. 필터를 사용하려면 미터와 단위를 모두 입력하세요. 대소문자를 구분하며 정확히 일치하는 값만 표시합니다. 두 필드를 모두 비우면 필터가 해제됩니다."},
   "session": {
     "expiredTitle": "세션이 만료되었습니다",
     "expiredMessage": "관리자 세션이 종료되었거나 로그인되어 있지 않습니다. 계속하려면 다시 로그인하세요.",
@@ -2115,6 +2115,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "기록된 비용의 단위당 지표",
+        "population": "섀도 요청을 제외한 요청 로그 {{total}}개 중 {{covered}}개에 비용이 기록되었습니다. 전체 중 {{failed}}개에 실패가, {{retried}}개에 재시도가 기록되었습니다. 재시도를 요청에 연결할 정보가 없으면 재시도가 기록된 행 수는 하한입니다.",
+        "rate": "{{denominator}}당 {{amount}} {{unit}} ({{fidelity}}). 분모 값: {{count}}. 포함 범위: 요청 로그 {{total}}개 중 {{covered}}개.",
+        "request_log_rows": "요청 로그 한 행",
+        "input_plus_output_tokens": "입력과 출력을 합한 토큰 1,000개",
+        "successful_tasks": "성공한 작업 한 건",
+        "taskUnavailable": "작업 결과는 기록되지 않습니다. 작업 태그와 성공한 HTTP 응답만으로는 작업의 성공을 확인할 수 없습니다."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

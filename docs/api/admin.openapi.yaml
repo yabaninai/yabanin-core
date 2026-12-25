@@ -46,6 +46,16 @@ components:
       in: cookie
       name: yabanin_admin_session
   schemas:
+    UnitsSpendRate:
+      type: object
+      required: [amount, fidelity, denominator_definition, denominator_count, scale, denominator_covered_request_rows]
+      properties:
+        amount: { type: number, format: double, nullable: true }
+        fidelity: { type: string, enum: [exact, estimated, unknown] }
+        denominator_definition: { type: string, enum: [request_log_rows, input_plus_output_tokens, successful_tasks] }
+        denominator_count: { type: integer, format: int64, nullable: true, minimum: 0 }
+        scale: { type: integer, enum: [1, 1000], description: Number of underlying denominator units per reported functional unit. }
+        denominator_covered_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with recorded denominator inputs out of the parent requests count. }
     RoutingFlowCounts:
       type: object
       required: [terminal_rows, attributed_rows, unattributed_rows]
@@ -4109,7 +4119,8 @@ paths:
             actual USD, counterfactual USD, credits, tokens, and gCO2e in that
             order; amount is null when unknown. Actual USD, counterfactual USD,
             tokens, and their row counters come from the same single request-log
-            aggregate read. Actual USD sums stored cost scalars with provenance
+            aggregate read. The token line reports an unknown amount if the
+            combined token total cannot fit in int64. Actual USD sums stored cost scalars with provenance
             internal:request_logs; pricing coverage does not govern its amount or
             fidelity. Rows with unknown_price/no_usage cost status, null cost, or
             non-finite cost are excluded. If every request row lacks a usable
@@ -4179,6 +4190,40 @@ paths:
                     format: int64
                     minimum: 0
                     description: Count of organization request-log rows in the effective half-open window, excluding shadow rows; not a distinct-request-ID count.
+                  efficiency:
+                    type: object
+                    description: >-
+                      Recorded USD normalized within this organization and effective window.
+                      Uses the actual USD and token request-log aggregate, not catalog pricing,
+                      wallet settlements or inferred retry charges. Counts refer to the same
+                      non-shadow population as requests; failed and retried counts may overlap.
+                      Amount is null with unknown fidelity for incomplete numerator coverage,
+                      or a zero or unknown denominator. A known zero cost remains zero with
+                      complete coverage and a positive denominator. Legacy costs and priced
+                      rows with estimated usage give both rates estimated fidelity. Estimated
+                      usage with independently known cost only affects the token rate.
+                      Older deployments may omit efficiency.
+                    required: [numerator_unit, numerator_covered_request_rows, failed_request_rows, retried_request_rows, per_request, per_1000_tokens, per_successful_task]
+                    properties:
+                      numerator_unit: { type: string, enum: [USD] }
+                      numerator_covered_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with usable recorded actual USD. }
+                      failed_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with HTTP status at least 400 or a non-null stored error (including failures after HTTP 200). }
+                      retried_request_rows: { type: integer, format: int64, minimum: 0, description: Rows with positive recorded retry_count. A lower bound when retry attribution is missing. }
+                      per_request:
+                        description: One request-log row is one unit; includes failed and retried rows without counting each attempt as a request.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
+                      per_1000_tokens:
+                        description: >-
+                          USD per 1000 input plus output tokens. Coverage and fidelity reflect stored request-log counts and
+                          provenance, not re-validation of the original provider payload. Covered rows have non-negative input
+                          and output counts and provider or estimated usage provenance (legacy null is treated as provider).
+                          A malformed provider-reported count stored as zero by a parser is indistinguishable from a real zero.
+                          Provider-side validation is tracked separately. The unscaled count is null if any row is uncovered
+                          or the total cannot fit in int64.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
+                      per_successful_task:
+                        description: Unknown; request logs do not record task outcomes. Denominator count and amount are null and coverage is zero.
+                        allOf: [{ $ref: '#/components/schemas/UnitsSpendRate' }]
                   lines:
                     type: array
                     minItems: 5
@@ -4459,7 +4504,7 @@ paths:
         "422": { description: "A fresh observation names a meter that is not registered in the org or a unit its meter's latest version does not carry; a fresh correction's lineage does not resolve; or the delivery replays a correction row that predates recorded lineage. Nothing was stored. An exact replay of any other stored row is deduplicated without consulting the registry" }
   /api/admin/dimensions/components:
     get:
-      summary: Exact stored dimensional components of one tenant of an org, optionally one request or one CSV external ID, in the half-open [from, to) RFC3339 event-time window; analytics.read member or root
+      summary: Exact stored dimensional components of one tenant of an org, with optional request, CSV external ID, meter/unit and half-open event-time filters; analytics.read member or root
       operationId: queryDimensionalComponents
       x-permission: session
       parameters:
@@ -4467,15 +4512,73 @@ paths:
         - { name: tenant_id, in: query, description: "Tenant label inside the org, a logical sub-namespace and not a permission boundary: any caller allowed to read the organization may read any of its tenants; defaults to the org id when absent or empty", schema: { type: string } }
         - { name: request_id, in: query, schema: { type: string } }
         - { name: csv_external_id, in: query, description: "Selects only the rows a CSV import filed under this external ID. The import mints each row's event_id and component_id, so the external ID is the caller's own handle on a row and this filter is how a CSV delivery of unknown outcome is reconciled. When given it must appear once, be non-empty and be an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); it is echoed in the response. Omit it to read every row", schema: { type: string } }
+        - { name: meter, in: query, description: "Exact, case-sensitive match to the stored meter. Give both meter and unit once or omit both. Each value is 1 to 128 bytes of valid UTF-8 with no ASCII control bytes; whitespace is preserved. Both are echoed even for an empty result", schema: { type: string } }
+        - { name: unit, in: query, description: "Exact, case-sensitive match to the stored unit. Give both meter and unit once or omit both. The same value rules as meter apply. No conversion or summation", schema: { type: string } }
         - { name: from, in: query, description: "Window lower bound, inclusive; open when absent. When present it is given once, non-empty, an RFC3339 timestamp with an uppercase T, at most nine fraction digits and Z or ±HH:MM whose hours are 00 to 23 and minutes 00 to 59, not the zero instant 0001-01-01T00:00:00Z, and within a UTC year of 0000 to 9999; it must be before to when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "Window upper bound, exclusive; open when absent. Same accepted form as from; it must be after from when both are given and is echoed in UTC", schema: { type: string, format: date-time } }
         - { name: page, in: query, description: "Page number from 1; missing, non-numeric or below 1 reads as 1, above 1000000 is refused with 400", schema: { type: integer, default: 1 } }
         - { name: page_size, in: query, description: "Rows per page from 1 to 100; missing, non-numeric or below 1 reads as 50, above 100 reads as 100", schema: { type: integer, default: 50 } }
       responses:
-        "200": { description: "The stored rows by value (canonical decimal text, UTC instants), newest event first, with the scope and the UTC window applied; a given csv_external_id filter is echoed. Each row is one DimensionalComponent that additionally carries csv_external_id when a CSV import filed it under one; a row delivered as JSON never carries it" }
-        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); or page is above 1000000" }
+        "200": { description: "The stored rows by value (canonical decimal text, UTC instants), newest event first, with the scope and the UTC window applied; given csv_external_id, meter and unit filters are echoed and total counts only matching rows, including unknown quantities. Each row is one DimensionalComponent that additionally carries csv_external_id when a CSV import filed it under one; a row delivered as JSON never carries it" }
+        "400": { description: "org_id is missing or is not a UUID; the query string is malformed; from or to is given more than once, empty, not an RFC3339 timestamp of the accepted form (a lowercase t, a tenth fraction digit or an offset hour of 24 or minute of 60 is refused), the zero instant, or outside the years 0000 to 9999 in UTC; from is not before to (an empty or inverted window); csv_external_id is given more than once, is empty, or is not an identifier (1 to 128 bytes of valid UTF-8 with no control bytes and no leading or trailing whitespace); meter or unit is missing when the other is supplied, repeated, or violates the stored-value rules above; or page is above 1000000" }
         "401": { description: "Admin session is missing or invalid" }
         "404": { description: "Not found: the caller is not a member of the organization or lacks analytics.read in it; the two are indistinguishable" }
+  /api/admin/dimensions/report-presets:
+    get:
+      summary: Reauthorize and run the caller's saved dimensional report
+      operationId: runDimensionalReport
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }, description: Page of up to 50 observations }
+      responses:
+        "200":
+          description: Current observations for the fixed saved scope; never cached
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [definition_version, org_id, tenant_id, request_id, from, to, total, components]
+                properties:
+                  definition_version: { type: integer, enum: [1] }
+                  org_id: { type: string, format: uuid }
+                  tenant_id: { type: string, description: Always the canonical organization ID }
+                  request_id: { type: string }
+                  from: { type: string, format: date-time, description: Inclusive event time in UTC }
+                  to: { type: string, format: date-time, description: Exclusive event time in UTC }
+                  total: { type: integer, format: int64, description: Number of matching observations across pages; not a quantity total }
+                  components: { type: array, items: { $ref: '#/components/schemas/DimensionalComponent' } }
+        "400": { description: Invalid scope or pagination; filter overrides and duplicate parameters are not accepted }
+        "401": { description: Admin session is missing or invalid }
+        "404": { description: No report in the caller's slot or no current analytics.read grant on the organization }
+        "409": { description: Invalid persisted definition; save a valid replacement before running it }
+        "500": { description: Unexpected storage failure }
+    put:
+      summary: Save or replace the caller's private dimensional report definition
+      operationId: saveDimensionalReport
+      x-permission: session
+      parameters:
+        - { name: org_id, in: query, required: true, schema: { type: string, format: uuid }, description: Organization whose private report slot is addressed }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, from, to]
+              properties:
+                request_id: { type: string, minLength: 1, maxLength: 128, description: One request identifier of at most 128 UTF-8 bytes }
+                from: { type: string, format: date-time, description: "Inclusive RFC3339 event time with uppercase T, at most nine fractional digits, and Z or ±HH:MM (hours 00–23, minutes 00–59). The UTC year must be 0000–9999 and the zero instant 0001-01-01T00:00:00Z is not allowed." }
+                to: { type: string, format: date-time, description: "Exclusive event time with the same timestamp profile as from; after from and at most 31 days later." }
+      responses:
+        "204": { description: Scope saved without changing observations }
+        "400": { description: "Invalid organization, query parameters, or report definition" }
+        "401": { description: Admin session is missing or invalid }
+        "403": { description: CSRF token missing or wrong for the session }
+        "404": { description: No current analytics.read grant on the organization }
+        "413": { description: Report body exceeds 2048 bytes }
+        "500": { description: "Storage failure; if delivery failed after commit, reopen to determine the stored scope" }
   /api/rates/catalog:
     get:
       summary: Committed reference rates catalog citation (version, generated time, digest) with the inline catalog

@@ -57,6 +57,9 @@ func expectOperationTextIntact(t *testing.T, key string, opNode *yaml.Node) {
 				// TestDimensionalCSVOpenAPIContract checks these JSON bodies against the wire schema.
 				allowed["content"] = status == "200" || status == "400" || status == "409"
 			}
+			if key == "GET /api/admin/dimensions/report-presets" && status == "200" {
+				allowed["content"] = true
+			}
 			expectSpecObject(t, key+" "+status, responses.Content[i+1], allowed)
 		}
 	}
@@ -101,7 +104,7 @@ func TestDimensionalComponents_DocumentedFiltersMatchTheRead(t *testing.T) {
 		}
 	}
 	slices.Sort(documented)
-	if want := []string{"csv_external_id", "from", "org_id", "page", "page_size", "request_id", "tenant_id", "to"}; !slices.Equal(documented, want) {
+	if want := []string{"csv_external_id", "from", "meter", "org_id", "page", "page_size", "request_id", "tenant_id", "to", "unit"}; !slices.Equal(documented, want) {
 		t.Errorf("documented query parameters = %v, want exactly the ones the handler binds %v", documented, want)
 	}
 	for _, contract := range []string{"appear once", "non-empty", "identifier", "echoed", "reconciled"} {
@@ -109,11 +112,23 @@ func TestDimensionalComponents_DocumentedFiltersMatchTheRead(t *testing.T) {
 			t.Errorf("csv_external_id description lacks the handler's rule %q: %q", contract, descriptions["csv_external_id"])
 		}
 	}
+	assertDocumentedMeterUnitPair(t, descriptions)
 	responses := specChildNode(read, "responses")
 	for i := 0; i+1 < len(responses.Content); i += 2 {
 		status, response := responses.Content[i].Value, responses.Content[i+1]
 		if (status == "200" || status == "400") && !strings.Contains(specChildNode(response, "description").Value, "csv_external_id") {
 			t.Errorf("the %s description must state how csv_external_id is answered or refused", status)
+		}
+	}
+}
+
+func assertDocumentedMeterUnitPair(t *testing.T, descriptions map[string]string) {
+	t.Helper()
+	for _, name := range []string{"meter", "unit"} {
+		for _, rule := range []string{"Exact, case-sensitive match to the stored " + name, "Give both meter and unit once or omit both"} {
+			if !strings.Contains(descriptions[name], rule) {
+				t.Errorf("%s description lacks rule %q: %q", name, rule, descriptions[name])
+			}
 		}
 	}
 }

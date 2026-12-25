@@ -37,6 +37,42 @@ Monetary prices remain USD-based. Organization presentation settings do not
 perform currency conversion. Credits, tokens and CO₂e are separate accounting
 units, not exchangeable currencies or a universal resource meter.
 
+## Recorded cost efficiency
+
+The Units & spend view and its endpoint's `efficiency` object report recorded
+USD per request-log row and per 1,000 input plus output tokens. These rates use
+the same organization and effective window as the recorded USD and token
+totals. A request row counts once, including failures and retries.
+`failed_request_rows` counts rows with HTTP status 400 or higher or a non-null
+stored error, such as a stream that failed after sending HTTP 200.
+`retried_request_rows` counts rows with a positive recorded retry count. It is
+a lower bound where retry attribution is missing, and can overlap with the
+failure count. Retries do not add denominator rows or imply a separate charge;
+the numerator is the stored actual-cost sum, not a reconstruction of upstream
+attempt costs.
+
+Each rate gives its denominator definition, unscaled count, scale and coverage
+out of the report's non-shadow request rows. The formula is
+`(sum of recorded USD / denominator count) × scale`, with scale 1 for request
+rows and 1,000 for tokens. The API computes the rate in `float64` without
+rounding to cents; the dashboard displays up to ten significant digits.
+
+A rate is unknown when any actual cost is unusable or the denominator is
+missing or zero. Token-rate coverage and fidelity reflect stored request-log
+counts and provenance, not re-validation of the original provider payload.
+Covered rows have non-negative input and output counts and `provider` or
+`estimated` usage provenance; legacy null provenance is treated as `provider`.
+A malformed provider-reported count stored as zero by a parser is
+indistinguishable from a real zero. Provider-side validation is tracked
+separately. Any uncovered row makes the token denominator null without
+affecting the request denominator or the legacy totals. Legacy costs and
+priced costs based on estimated usage carry estimated fidelity into both
+rates. Estimated usage with independently
+known cost (such as a cache hit) affects only the token rate. Successful tasks
+are always unknown: Core request logs have task tags, not task outcomes.
+These rates are not additive. Compare only like denominators, methods and
+scope boundaries over comparable periods; never average rates across groups.
+
 ## Carbon calculation and coverage
 
 For each non-shadow request with recorded token usage and a matching model
@@ -157,8 +193,10 @@ state:
 
 Actual USD, counterfactual USD, tokens, requests, `unknown_usage_rows`, and
 `legacy_cost_rows` come from the same single request-log aggregate read.
+If the combined token total cannot fit in a signed 64-bit integer, the token
+line and token rate are both unknown; the other quantities are unaffected.
 `unmodeled_carbon_rows` comes from the separate carbon aggregate. Pricing metadata
-comes from an independent cost-report read, and credits come from the wallet
+uses an independent request count, and credits come from the wallet
 ledger. They use the same effective time bounds but are not a shared database
 snapshot, so concurrent changes can make their populations differ. Pricing
 coverage governs the what-if line, not recorded actual cost or tokens; empty
@@ -174,6 +212,26 @@ For local workload scenarios without a running gateway, use the
 simulations, separate from recorded usage and invoice charges.
 
 ## Multidimensional cost components (persistence + replay lineage)
+
+In **Cost → Dimensional observations**, enter both a meter and a unit to read
+one exact stored meter/unit pair, or leave both blank to read all pairs. The
+admin session API, `GET /api/admin/dimensions/components?org_id=…&meter=usage.cost&unit=USD`,
+applies the same case-sensitive pair to the page and its count. It echoes the
+pair even when no observations match. Each value must be 1–128 bytes of valid
+UTF-8 without ASCII control bytes. Lookup preserves whitespace, even at the
+edges, so it can select values already stored by direct component writers.
+An unknown quantity stays in the result without a value. No conversion,
+summation or correction reconciliation occurs in this read; rows with the same
+pair can still differ by method, factor version, or measurement boundary.
+
+The API also accepts a request ID and a half-open event-time window `[from,to)`;
+the dashboard's observation filter can be combined with its request ID input.
+Model and provider are not bound to dimensional observations by this read. The
+cost dashboard's provider and days filters do not apply to these observations.
+Advanced company analytics are outside this read: organization, team, project,
+cost center, user, agent, task, session, request, provider, model, version,
+region, environment, tool, time, policy and scoped custom dimensions as governed
+company-level joins. That boundary does not restrict Core's basic slices.
 
 Preview3 adds storage for per-request dimensional cost components (USD
 fees, internal credits, energy, emissions or other configured units)
@@ -206,6 +264,38 @@ that stored binding — later predecessors with the same component id cannot
 orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
 refuses its exact replay fail-closed instead of guessing lineage.
+
+### Saved observation report
+
+On **Cost**, save or reopen one private report per administrator and organization.
+The version-1 definition pins a request ID and a half-open event-time window
+`[from, to)` of at most 31 days in the default tenant, whose ID is the canonical
+organization UUID. It stores
+the definition, not a snapshot of the observations. Reopening reads current
+records and keeps their meter, unit, precision, method and factor version; it
+does not compute totals, convert units or export CSV. The `total` field
+counts matching observation rows across pages; it does not sum quantities.
+
+Machine clients use the same admin session API: `PUT
+/api/admin/dimensions/report-presets?org_id=<uuid>` with CSRF and a JSON body containing
+`request_id`, `from`, and `to` (RFC3339 with at most nine fractional digits), then
+`GET /api/admin/dimensions/report-presets?org_id=<uuid>&page=1`. Both operations
+require an active administrator who is currently platform root or has
+`analytics.read` in the addressed organization. Neither accesses another
+administrator's slot. The GET authorization, definition and observations all
+use one database snapshot. A revocation committed before that snapshot denies
+the read; a revocation committed after it does not recall the in-flight snapshot.
+Missing and unauthorized reports both return `404`. The optional
+page number does not change the saved filters; attempts to override filters
+are rejected. Gateway and agent keys are not admin sessions.
+
+Migration 0044 adds only the report definition table; apply it before running the
+new admin service. There is no backfill and older services can ignore the table.
+SQL checks the timestamp text lengths, not timestamp or window validity. The
+service validates on save and again on read. An invalid stored definition returns
+`409` without querying observations; save a valid replacement to recover.
+Stop report readers and writers before downgrading and back up definitions if
+needed: rollback drops saved reports, not observations.
 
 ### Calculation methods (versioned data)
 

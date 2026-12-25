@@ -2,11 +2,12 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 import { readGlobalScope, scopeKey, subscribeGlobalScope, type GlobalScopeState } from '../lib/globalScope.ts'
 import { parseYQL } from '../lib/queryLang.ts'
 import { createRequestFlight } from '../lib/requestFlight.ts'
-import { parseViewState } from '../lib/viewStateQuery.ts'
+import { announceHashWrite, currentHashIsAppWrite } from '../lib/urlProvenance.ts'
 import {
   clearRequestSelection, isViewResourceId, REQUEST_VIEW_ROUTE, serializeViewState, splitViewHash, writeViewQuery,
   type ParsedRequestView, type RequestSelection, type ViewWindow,
 } from '../lib/viewState.ts'
+import { parseViewState } from '../lib/viewStateQuery.ts'
 
 const VIEW_WRITE = 'request-view-write'
 
@@ -16,22 +17,49 @@ function currentHash(): string {
 
 export function subscribeRequestView(adopt: () => void): () => void {
   const target = window
+  // Adopt the arriving scope before reading its selection on traversal.
   const stopScope = subscribeGlobalScope(adopt)
+  target.addEventListener('popstate', adopt)
   target.addEventListener('hashchange', adopt)
   target.addEventListener(VIEW_WRITE, adopt)
   return () => {
+    target.removeEventListener('popstate', adopt)
     target.removeEventListener('hashchange', adopt)
     target.removeEventListener(VIEW_WRITE, adopt)
     stopScope()
   }
 }
 
+export type RequestViewSnapshot = Readonly<{ hash: string }>
+
+let viewSnapshot: RequestViewSnapshot | null = null
+
+// The page store snapshot as useSyncExternalStore reads it. Two facts shape
+// it. First, traversal can restore a hash the page already rendered (Back
+// after an in-app write), and React re-syncs its recorded snapshot only in a
+// commit's passive effect, so a raw hash snapshot would let a stale recorded
+// value that equals the restored hash silently drop the render. The snapshot
+// is therefore an identity-stable object per hash string: every hash change
+// materializes a NEW object, so the recorded value — however stale — fails
+// the identity check and the render is delivered. Second, a traversal can
+// land while no page-store subscriber is mounted (cross-route Back), so the
+// cache must follow the location's hash, not the document. Notifications
+// that do not change the hash return the identical object and stay no-ops,
+// exactly as the raw-hash comparison behaved.
+export function readRequestViewSnapshot(): RequestViewSnapshot {
+  const hash = currentHash()
+  if (viewSnapshot === null || viewSnapshot.hash !== hash) {
+    viewSnapshot = Object.freeze({ hash })
+  }
+  return viewSnapshot
+}
+
 export function useRequestView() {
-  const hash = useSyncExternalStore(subscribeRequestView, currentHash, currentHash)
+  const snapshot = useSyncExternalStore(subscribeRequestView, readRequestViewSnapshot, readRequestViewSnapshot)
   return useMemo(() => {
-    const { route, params } = splitViewHash(hash)
+    const { route, params } = splitViewHash(snapshot.hash)
     return parseViewState(route === REQUEST_VIEW_ROUTE ? params : new URLSearchParams())
-  }, [hash])
+  }, [snapshot.hash])
 }
 
 export function requestFiltersKey(scope: GlobalScopeState, query: ParsedRequestView['query']): string {
@@ -94,7 +122,10 @@ export function applyRequestQuery(query: string): void {
 
 function replaceRequestView(route: string, params: URLSearchParams): void {
   const suffix = params.size ? `?${params}` : ''
-  window.history.replaceState(window.history.state, '', `${route}${suffix}`)
+  const hash = `${route}${suffix}`
+  // Announce before the write so renders can classify this URL as app-written.
+  announceHashWrite(hash)
+  window.history.replaceState(window.history.state, '', hash)
   window.dispatchEvent(new Event(VIEW_WRITE))
 }
 
@@ -120,7 +151,15 @@ function navigateRequestView(state: ReturnType<typeof parseViewState>, base: URL
   const params = serializeViewState({ ...state, org, window: windowScope }, base)
   const hash = `${REQUEST_VIEW_ROUTE}?${params}`
   if (currentHash() === hash) return
+  // Announce before the write so renders can classify this URL as app-written.
+  announceHashWrite(hash)
   window.location.hash = hash
   // Supersede reads now; the browser delivers hashchange asynchronously.
   window.dispatchEvent(new Event(VIEW_WRITE))
+}
+
+// Whether the current URL was written by this app (in-app navigation or a
+// scope commit) rather than arrived by traversal (Back/Forward, paste, edit).
+export function currentUrlIsAppWrite(): boolean {
+  return typeof window === 'undefined' ? false : currentHashIsAppWrite(window.location.hash)
 }

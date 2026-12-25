@@ -19,11 +19,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/reireirei/yabanin/pkg/pricing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,9 +39,12 @@ type spendFixtures struct {
 	unpriced       int64   // coverage: unpriced requests (routed via models_pricing)
 	exactTok       int64
 	estTok         int64
+	tokenSum       *big.Int
 	unknownTok     int64 // rows with usage_source none
 	legacy         int64 // rows with cost_status legacy
 	estRows        int64
+	estCostRows    int64
+	invalidTok     int64
 	unknownCost    int64
 	unknownCF      int64
 	grams          float64
@@ -53,6 +58,8 @@ type spendFixtures struct {
 	usageCount     int64
 	hasWallet      bool
 	balance        int64
+	failed         int64
+	retried        int64
 }
 
 // newSpendStore builds a mock-backed store whose QueryRow hook routes by
@@ -65,9 +72,7 @@ func newSpendStore(t *testing.T, fx spendFixtures) *Store {
 		},
 		queryFn: func(_ context.Context, sql string, _ ...interface{}) (pgx.Rows, error) {
 			switch {
-			case strings.Contains(sql, "GROUP BY model_used"),
-				strings.Contains(sql, "GROUP BY DATE(created_at)"),
-				strings.Contains(sql, "LIMIT 5"):
+			case strings.Contains(sql, "LIMIT 5"):
 				return &mockPGXRows{}, nil
 			default:
 				return nil, errors.New("spend test: unexpected Query: " + sql)
@@ -89,10 +94,10 @@ func (fx spendFixtures) rowFor(sql string) pgx.Row {
 		return &mockPGXRow{data: [][]interface{}{{fx.grams, fx.gramsUnv, fx.unmodeled, fx.unverified, fx.estimatedInput, fx.usageRows, fx.missingUsage}}}
 	case strings.Contains(sql, "usage_source"):
 		return fx.usageRow()
-	case strings.Contains(sql, "counterfactual_cost_usd"):
-		return &mockPGXRow{data: [][]interface{}{{fx.totalUSD, fx.totalCF, fx.requests}}}
 	case strings.Contains(sql, "models_pricing"):
 		return &mockPGXRow{data: [][]interface{}{{fx.requests, fx.unpriced}}}
+	case strings.Contains(sql, "SELECT COUNT(*) FROM request_logs"):
+		return &mockPGXRow{data: [][]interface{}{{fx.requests}}}
 	default:
 		return &mockPGXRow{err: errors.New("spend test: unexpected QueryRow: " + sql)}
 	}
@@ -103,7 +108,30 @@ func (fx spendFixtures) usageRow() pgx.Row {
 	if fx.estTok != 0 && estRows == 0 {
 		estRows = 1
 	}
-	return &mockPGXRow{data: [][]interface{}{{fx.exactTok, fx.estTok, fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF}}}
+	total := fx.tokenSum
+	if total == nil {
+		total = new(big.Int).Add(big.NewInt(fx.exactTok), big.NewInt(fx.estTok))
+	}
+	return spendUsageFixtureRow{
+		tokens: pgtype.Numeric{Int: total, Valid: true},
+		other:  mockPGXRow{data: [][]interface{}{{fx.unknownTok, fx.legacy, fx.requests, estRows, fx.unknownCost, fx.totalUSD, fx.unknownCF, fx.totalCF, fx.failed, fx.retried, fx.estCostRows, fx.invalidTok}}},
+	}
+}
+
+type spendUsageFixtureRow struct {
+	tokens pgtype.Numeric
+	other  mockPGXRow
+}
+
+func (r spendUsageFixtureRow) Scan(dest ...any) error {
+	encoded, err := pgtype.NewMap().Encode(pgtype.NumericOID, pgtype.BinaryFormatCode, r.tokens, nil)
+	if err != nil {
+		return err
+	}
+	if err := pgtype.NewMap().Scan(pgtype.NumericOID, pgtype.BinaryFormatCode, encoded, dest[0]); err != nil {
+		return err
+	}
+	return r.other.Scan(dest[1:]...)
 }
 
 func runSpendRollup(t *testing.T, fx spendFixtures) *UnitSpendRollup {
@@ -386,7 +414,7 @@ func TestUnitSpendRollup_UnknownCoverageIsNotNullZero(t *testing.T) {
 		assert.NotEmpty(t, line.Note, "unknown lines explain why")
 	}
 	// Wire shape tooth: JSON carries null, never a collapsed 0.
-	raw, err := json.Marshal(rollup)
+	raw, err := json.Marshal(rollup.Lines)
 	require.NoError(t, err)
 	assert.Equal(t, 2, strings.Count(string(raw), `"amount":null`),
 		"both USD lines must serialize amount:null, got %s", raw)

@@ -353,6 +353,8 @@ type dimensionalComponentsResponse struct {
 	TenantID      string                       `json:"tenant_id"`
 	RequestID     string                       `json:"request_id,omitempty"`
 	CSVExternalID string                       `json:"csv_external_id,omitempty"`
+	Meter         string                       `json:"meter,omitempty"`
+	Unit          string                       `json:"unit,omitempty"`
 	From          *time.Time                   `json:"from,omitempty"`
 	To            *time.Time                   `json:"to,omitempty"`
 	Total         int64                        `json:"total"`
@@ -382,6 +384,7 @@ func (h *AdminHandlers) DimensionalComponentsQuery() http.HandlerFunc {
 		}
 		response := dimensionalComponentsResponse{
 			OrgID: orgID, TenantID: query.TenantID, RequestID: query.RequestID, CSVExternalID: query.CSVExternalID,
+			Meter: query.Group.Meter, Unit: query.Group.Unit,
 			From: dimensionalBound(query.From), To: dimensionalBound(query.To),
 			Total: total, Components: dimensionalComponentRecords(components),
 		}
@@ -426,8 +429,12 @@ func parseDimensionalComponentQuery(values url.Values, orgID string) (adminstore
 	if err != nil {
 		return adminstore.DimensionalComponentQuery{}, err
 	}
+	group, err := parseDimensionalMeterUnitFilter(values)
+	if err != nil {
+		return adminstore.DimensionalComponentQuery{}, err
+	}
 	query := adminstore.DimensionalComponentQuery{
-		TenantID: values.Get("tenant_id"), RequestID: values.Get("request_id"), CSVExternalID: externalID, PageFilter: page,
+		TenantID: values.Get("tenant_id"), RequestID: values.Get("request_id"), CSVExternalID: externalID, Group: group, PageFilter: page,
 	}
 	if query.TenantID == "" {
 		query.TenantID = orgID

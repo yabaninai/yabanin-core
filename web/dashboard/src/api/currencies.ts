@@ -40,6 +40,25 @@ export interface SpendWindow {
   to: string
 }
 
+export interface SpendRate {
+  amount: number | null
+  fidelity: 'exact' | 'estimated' | 'unknown'
+  denominator_definition: string
+  denominator_count: number | null
+  scale: number
+  denominator_covered_request_rows: number
+}
+
+export interface SpendEfficiency {
+  numerator_unit: 'USD'
+  numerator_covered_request_rows: number
+  failed_request_rows: number
+  retried_request_rows: number
+  per_request: SpendRate
+  per_1000_tokens: SpendRate
+  per_successful_task: SpendRate
+}
+
 export interface UnitSpendRollup {
   org_id: string
   window: SpendWindow
@@ -56,6 +75,7 @@ export interface UnitSpendRollup {
   unknown_usage_rows: number
   unmodeled_carbon_rows: number
   legacy_cost_rows: number
+  efficiency?: SpendEfficiency
 }
 
 /** GET /api/budgets (gate: budgets.manage org member, or root). */
@@ -391,8 +411,55 @@ function validCounterfactual(value: unknown, status: unknown): boolean {
 }
 
 function validateUnitSpendRollup(value: unknown, orgId: string): UnitSpendRollup {
-  if (!validSpendBody(value, orgId)) throw new ApiError(502, 'Invalid units and spend response')
+  if (!validSpendBody(value, orgId) || !validOptionalEfficiency(value)) {
+    throw new ApiError(502, 'Invalid units and spend response')
+  }
   return value as unknown as UnitSpendRollup
+}
+
+function validOptionalEfficiency(body: Record<string, unknown>): boolean {
+  const value = body.efficiency
+  if (value === undefined) return true // Older deployments omit these rates.
+  if (!isObject(value) || value.numerator_unit !== 'USD') return false
+  const population = Number(body.requests)
+  const covered = value.numerator_covered_request_rows
+  const completeCost = covered === population
+  return [covered, value.failed_request_rows, value.retried_request_rows].every(n => validPopulationCount(n, population)) &&
+    validSpendRate(value.per_request, 'request_log_rows', 1, population, population, completeCost) &&
+    validSpendRate(value.per_1000_tokens, 'input_plus_output_tokens', 1000,
+      population - Number(body.unknown_usage_rows), population, completeCost) &&
+    validSpendRate(value.per_successful_task, 'successful_tasks', 1, 0, population, false)
+}
+
+function validPopulationCount(value: unknown, population: number): boolean {
+  return isNonnegativeCount(value) && value <= population
+}
+
+function validSpendRate(
+  value: unknown, definition: string, scale: number, maxCovered: number, population: number, completeCost: boolean,
+): boolean {
+  if (!isObject(value) || value.denominator_definition !== definition || value.scale !== scale) return false
+  const covered = value.denominator_covered_request_rows
+  if (!validRateCoverage(covered, definition, maxCovered)) return false
+  if (!validDenominatorCount(value.denominator_count, definition, covered, population)) return false
+  return validRateAmount(value, completeCost)
+}
+
+function validRateCoverage(covered: unknown, definition: string, maxCovered: number): covered is number {
+  return isNonnegativeCount(covered) && (definition === 'input_plus_output_tokens' ? covered <= maxCovered : covered === maxCovered)
+}
+
+function validDenominatorCount(count: unknown, definition: string, covered: number, population: number): boolean {
+  if (definition === 'request_log_rows') return count === population
+  if (definition === 'successful_tasks' || covered < population) return count === null
+  return count === null || isNonnegativeCount(count)
+}
+
+function validRateAmount(value: Record<string, unknown>, completeCost: boolean): boolean {
+  if (value.fidelity === 'unknown') return value.amount === null
+  return completeCost && Number(value.denominator_count) > 0 &&
+    typeof value.amount === 'number' && Number.isFinite(value.amount) &&
+    (value.fidelity === 'exact' || value.fidelity === 'estimated')
 }
 
 /**

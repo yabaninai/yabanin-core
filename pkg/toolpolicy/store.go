@@ -102,19 +102,33 @@ func (s *Store) Create(ctx context.Context, p CreateParams) (*Policy, error) {
 func (s *Store) ListEnabled(ctx context.Context, orgID string) ([]Policy, error) {
 	var out []Policy
 	err := s.withOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx,
-			`SELECT `+policyColumns+` FROM tool_policies WHERE org_id = $1 AND enabled ORDER BY name`, orgID)
-		if err != nil {
-			return fmt.Errorf("toolpolicy: list policies: %w", err)
-		}
-		defer rows.Close()
-		out, err = collect(rows)
+		var err error
+		out, err = listEnabled(ctx, tx, orgID)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// ListEnabledInTx loads policies in the caller's snapshot and binds the
+// transaction-local RLS scope. The caller must use a dedicated org-scoped tx.
+func (s *Store) ListEnabledInTx(ctx context.Context, tx pgx.Tx, orgID string) ([]Policy, error) {
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_org', $1, true)", orgID); err != nil {
+		return nil, fmt.Errorf("toolpolicy: bind org rls context: %w", err)
+	}
+	return listEnabled(ctx, tx, orgID)
+}
+
+func listEnabled(ctx context.Context, tx pgx.Tx, orgID string) ([]Policy, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT `+policyColumns+` FROM tool_policies WHERE org_id = $1 AND enabled ORDER BY name`, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("toolpolicy: list policies: %w", err)
+	}
+	defer rows.Close()
+	return collect(rows)
 }
 
 // List loads all of the org's policies (admin UI), enabled or not.

@@ -9,7 +9,7 @@
     "unverified": "Sin verificar",
     "loadFailed": "No se pudieron cargar los modelos de chat verificados."
   },
-  "dimensional": {"title":"Observaciones dimensionales","description":"Observaciones guardadas, no un coste calculado ni una conciliación. Los filtros de proveedor y días del coste no se aplican a esta consulta.","requestFilter":"ID de solicitud (opcional)","apply":"Aplicar filtro","loading":"Cargando observaciones…","denied":"Las observaciones no están disponibles para esta organización o no tiene acceso.","scope":"Organización: {{org}} · Inquilino: {{tenant}} · Solicitud: {{request}}","allRequests":"Todas las solicitudes","empty":"No hay observaciones en este ámbito.","emptyPage":"Esta página no contiene observaciones, pero hay {{total}} en este ámbito. Puede que la página esté fuera de rango o haya cambiado.","page":"Página {{page}} · Hasta 50 observaciones, más recientes primero. Las páginas pueden cambiar al llegar nuevas observaciones.","previous":"Página anterior","next":"Página siguiente","request":"Solicitud","meter":"Medidor","value":"Valor","unit":"Unidad","precision":"Precisión"},
+  "dimensional": {"title":"Observaciones dimensionales","description":"Observaciones guardadas, no un coste calculado ni una conciliación. Los filtros de proveedor y días del coste no se aplican a esta consulta.","requestFilter":"ID de solicitud (opcional)","apply":"Aplicar filtro","loading":"Cargando observaciones…","denied":"Las observaciones no están disponibles para esta organización o no tiene acceso.","scope":"Organización: {{org}} · Inquilino: {{tenant}} · Solicitud: {{request}}","allRequests":"Todas las solicitudes","empty":"No hay observaciones en este ámbito.","emptyPage":"Esta página no contiene observaciones, pero hay {{total}} en este ámbito. Puede que la página esté fuera de rango o haya cambiado.","page":"Página {{page}} · Hasta 50 observaciones, más recientes primero. Las páginas pueden cambiar al llegar nuevas observaciones.","previous":"Página anterior","next":"Página siguiente","request":"Solicitud","meter":"Medidor","value":"Valor","unit":"Unidad","precision":"Precisión","presetTitle":"Informe de observaciones guardado","presetHelp":"Guarda o sustituye tu informe privado para esta organización. Indica el ID de solicitud y un intervalo de tiempo de eventos de hasta 31 días en formato RFC3339.","presetFrom":"Desde (inclusive)","presetTo":"Hasta (exclusivo)","presetSave":"Guardar y abrir informe","presetOpen":"Abrir informe guardado","presetUnavailable":"No hay un informe guardado en esta organización o ya no tienes acceso.","presetReplace":"El informe guardado no es válido. Guarda uno válido para sustituirlo.","presetInvalid":"Comprueba el ID de solicitud e indica un intervalo de tiempo de eventos válido de hasta 31 días en formato RFC3339.","presetSaveFailed":"No se pudo confirmar que se guardara el informe. Vuelve a abrirlo para comprobarlo.","presetWindow":"Definición v{{version}} · De {{from}} (inclusive) a {{to}} (exclusivo) · {{total}} observaciones","presetProvenance":"Método · Versión del factor","pairHelp":"Puedes dejar ambos campos vacíos. Si usas el filtro, introduce el medidor y la unidad. La coincidencia es exacta y distingue mayúsculas de minúsculas. Borra ambos campos para quitar el filtro."},
   "session": {
     "expiredTitle": "Sesión expirada",
     "expiredMessage": "Tu sesión de administrador ha finalizado o no has iniciado sesión. Inicia sesión de nuevo para continuar.",
@@ -2138,6 +2138,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "Tasas de coste registrado",
+        "population": "Se registró el coste en {{covered}} de {{total}} filas de solicitudes que no eran en sombra. De todas las filas, {{failed}} registraron un fallo y {{retried}} registraron reintentos. El recuento de filas con reintentos es un mínimo si faltan datos de atribución.",
+        "rate": "{{amount}} {{unit}} por {{denominator}} ({{fidelity}}). Valor del denominador: {{count}}; cobertura: {{covered}} de {{total}} filas de solicitudes.",
+        "request_log_rows": "fila del registro de solicitudes",
+        "input_plus_output_tokens": "1.000 tokens de entrada y salida en conjunto",
+        "successful_tasks": "tarea completada con éxito",
+        "taskUnavailable": "No se registran los resultados de las tareas. Las etiquetas de tarea y las respuestas HTTP correctas no demuestran que una tarea se haya completado con éxito."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

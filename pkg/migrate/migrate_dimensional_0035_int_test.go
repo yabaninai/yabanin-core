@@ -57,7 +57,7 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 43, up1.Version)
+	require.EqualValues(t, 44, up1.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 
 	// Seed: one dimensional row and one monetary request_logs row (with an
@@ -89,7 +89,7 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 	// is still bit-for-bit identical — created_at/updated_at untouched.
 	up2, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 43, up2.Version)
+	require.EqualValues(t, 44, up2.Version)
 	requireTableExists(t, connStr, "dimensional_components")
 	var dimCount int64
 	require.NoError(t, p.QueryRow(ctx,

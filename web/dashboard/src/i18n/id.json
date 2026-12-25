@@ -9,7 +9,7 @@
     "unverified": "Belum diverifikasi",
     "loadFailed": "Gagal memuat model obrolan terverifikasi."
   },
-  "dimensional": {"title":"Pengamatan dimensional","description":"Pengamatan tersimpan, bukan biaya terhitung atau rekonsiliasi. Filter penyedia dan hari biaya tidak berlaku untuk pembacaan ini.","requestFilter":"ID permintaan (opsional)","apply":"Terapkan filter","loading":"Memuat pengamatan…","denied":"Pengamatan tidak tersedia untuk organisasi ini atau Anda tidak memiliki akses.","scope":"Organisasi: {{org}} · Tenant: {{tenant}} · Permintaan: {{request}}","allRequests":"Semua permintaan","empty":"Tidak ada pengamatan dalam cakupan ini.","emptyPage":"Tidak ada pengamatan di halaman ini, tetapi ada {{total}} dalam cakupan ini. Halaman mungkin di luar jangkauan atau telah berubah.","page":"Halaman {{page}} · Maksimal 50 pengamatan, terbaru dahulu. Halaman dapat berubah saat pengamatan baru tiba.","previous":"Halaman sebelumnya","next":"Halaman berikutnya","request":"Permintaan","meter":"Meter","value":"Nilai","unit":"Unit","precision":"Presisi"},
+  "dimensional": {"title":"Pengamatan dimensional","description":"Pengamatan tersimpan, bukan biaya terhitung atau rekonsiliasi. Filter penyedia dan hari biaya tidak berlaku untuk pembacaan ini.","requestFilter":"ID permintaan (opsional)","apply":"Terapkan filter","loading":"Memuat pengamatan…","denied":"Pengamatan tidak tersedia untuk organisasi ini atau Anda tidak memiliki akses.","scope":"Organisasi: {{org}} · Tenant: {{tenant}} · Permintaan: {{request}}","allRequests":"Semua permintaan","empty":"Tidak ada pengamatan dalam cakupan ini.","emptyPage":"Tidak ada pengamatan di halaman ini, tetapi ada {{total}} dalam cakupan ini. Halaman mungkin di luar jangkauan atau telah berubah.","page":"Halaman {{page}} · Maksimal 50 pengamatan, terbaru dahulu. Halaman dapat berubah saat pengamatan baru tiba.","previous":"Halaman sebelumnya","next":"Halaman berikutnya","request":"Permintaan","meter":"Meter","value":"Nilai","unit":"Unit","precision":"Presisi","presetTitle":"Laporan pengamatan tersimpan","presetHelp":"Simpan atau ganti laporan pribadi untuk organisasi ini. Masukkan ID permintaan dan rentang waktu peristiwa RFC3339 maksimal 31 hari.","presetFrom":"Dari (inklusif)","presetTo":"Hingga (eksklusif)","presetSave":"Simpan dan buka laporan","presetOpen":"Buka laporan tersimpan","presetUnavailable":"Tidak ada laporan tersimpan di organisasi ini, atau Anda tidak lagi memiliki akses.","presetReplace":"Laporan tersimpan tidak valid. Simpan laporan yang valid untuk menggantinya.","presetInvalid":"Periksa ID permintaan dan masukkan rentang waktu peristiwa RFC3339 yang valid, maksimal 31 hari.","presetSaveFailed":"Penyimpanan laporan tidak dapat dikonfirmasi. Buka kembali untuk memeriksanya.","presetWindow":"Definisi v{{version}} · Dari {{from}} (inklusif) hingga {{to}} (eksklusif) · {{total}} pengamatan","presetProvenance":"Metode · Versi faktor","pairHelp":"Kedua kolom boleh dikosongkan. Untuk menggunakan filter, isi meter dan satuan. Nilai harus sama persis, termasuk huruf besar dan kecil. Kosongkan kedua kolom untuk menghapus filter."},
   "session": {
     "expiredTitle": "Sesi berakhir",
     "expiredMessage": "Sesi admin Anda telah berakhir atau Anda belum masuk. Masuk kembali untuk melanjutkan.",
@@ -2115,6 +2115,15 @@
       }
     },
     "unitsSpend": {
+      "efficiency": {
+        "title": "Tarif berdasarkan biaya tercatat",
+        "population": "Biaya tercatat pada {{covered}} dari {{total}} baris permintaan non-shadow. Dari seluruh baris tersebut, {{failed}} mencatat kegagalan dan {{retried}} mencatat percobaan ulang. Jumlah baris dengan percobaan ulang ini adalah batas bawah jika atribusi percobaan ulang tidak tersedia.",
+        "rate": "{{amount}} {{unit}} per {{denominator}} ({{fidelity}}). Nilai penyebut: {{count}}; cakupan: {{covered}} dari {{total}} baris permintaan.",
+        "request_log_rows": "baris log permintaan",
+        "input_plus_output_tokens": "1.000 token masukan dan keluaran secara gabungan",
+        "successful_tasks": "tugas yang berhasil",
+        "taskUnavailable": "Hasil tugas tidak dicatat. Tag tugas dan respons HTTP yang berhasil tidak membuktikan keberhasilan tugas."
+      },
       "summary": "Cost, credits, tokens and environmental estimates",
       "actualCost": "Recorded cost",
       "counterfactualCost": "What-if cost",

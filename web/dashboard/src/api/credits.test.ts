@@ -9,8 +9,8 @@ import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import type { ComponentType } from 'react'
 import { fetchCreditTransactions, fetchLowBalanceOrgs } from './credits.ts'
-import { fetchDimensionalComponents, hasNextDimensionalPage, type DimensionalPage } from './dimensions.ts'
-import { ApiError } from './transport.ts'
+import { fetchDimensionalComponents, fetchDimensionalReport, hasNextDimensionalPage, saveDimensionalReport, type DimensionalPage } from './dimensions.ts'
+import { ApiError, resetCsrf } from './transport.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dashboardRoot = join(here, '..', '..')
@@ -19,12 +19,19 @@ let DimensionalComponentsResult: ComponentType<{
   data: DimensionalPage
   page: number
   onPageChange: (page: number) => void
+  showProvenance?: boolean
 }>
+let loadSavedDimensionalReport: typeof import('../pages/SavedDimensionalReport').loadSavedDimensionalReport
+let DimensionalComponents: ComponentType<{ orgId: string }>
 
 before(async () => {
   const esbuild = dashboardRequire('esbuild')
   const result = await esbuild.build({
-    entryPoints: [join(here, '..', 'pages', 'DimensionalComponents.tsx')],
+    stdin: {
+      contents: `export { DimensionalComponents, DimensionalComponentsResult } from './DimensionalComponents';
+        export { loadSavedDimensionalReport } from './SavedDimensionalReport';`,
+      resolveDir: join(here, '..', 'pages'),
+    },
     bundle: true,
     packages: 'external',
     format: 'esm',
@@ -40,7 +47,7 @@ before(async () => {
     return url ? `from ${JSON.stringify(url)}` : statement
   })
   const bundleURL = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`
-  ;({ DimensionalComponentsResult } = await import(bundleURL))
+  ;({ DimensionalComponents, DimensionalComponentsResult, loadSavedDimensionalReport } = await import(bundleURL))
 })
 
 const renderI18n = createInstance()
@@ -51,11 +58,13 @@ await renderI18n.use(initReactI18next).init({
       title: 'Dimensional observations', allRequests: 'All requests',
       scope: 'Organization: {{org}} · Tenant: {{tenant}} · Request: {{request}}',
       empty: 'No observations in this scope.',
+      pairHelp: 'Both fields are optional together. Matching is exact and case-sensitive. Clear both fields to remove the filter.',
       emptyPage: 'This page has no observations, but {{total}} exist in this scope.',
       page: 'Page {{page}}', request: 'Request', meter: 'Meter', value: 'Value', unit: 'Unit', precision: 'Precision',
       previous: 'Previous page', next: 'Next page',
+      presetProvenance: 'Method and factor version',
     },
-    states: { noData: 'No data' },
+    states: { noData: 'No data' }, common: { unknown: 'Unknown' },
   } } },
   interpolation: { escapeValue: false },
   react: { useSuspense: false },
@@ -106,6 +115,69 @@ const dimensionalRow = {
   boundary: 'measurement', lifecycle: 'final',
 }
 
+const savedReport = {
+  org_id: dimensionalOrg, tenant_id: dimensionalOrg, request_id: 'req & 1',
+  from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', definition_version: 1,
+  total: 1, components: [dimensionalRow],
+}
+
+test('saved report PUT sends the exact request and time filters with CSRF', async () => {
+  resetCsrf()
+  const definition = { request_id: 'req & 1', from: '2026-12-01T00:00:00.000000001Z', to: '2026-12-02T00:00:00Z' }
+  let writes = 0
+  globalThis.fetch = async (input, init) => {
+    if (input === '/auth/csrf') return Response.json({ csrf_token: 'fixture-csrf' })
+    writes++
+    assert.equal(String(input), `/api/admin/dimensions/report-presets?org_id=${dimensionalOrg}`)
+    assert.equal(init?.method, 'PUT')
+    assert.equal(new Headers(init?.headers).get('X-CSRF-Token'), 'fixture-csrf')
+    assert.deepEqual(JSON.parse(String(init?.body)), definition)
+    return new Response(null, { status: 204 })
+  }
+  await saveDimensionalReport(dimensionalOrg, definition)
+  assert.equal(writes, 1)
+  resetCsrf()
+})
+
+test('saved report reopens by organization and page without overriding its persisted scope', async () => {
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), `/api/admin/dimensions/report-presets?org_id=${dimensionalOrg}&page=1`)
+    assert.equal(init?.cache, 'no-store')
+    return Response.json(savedReport)
+  }
+  const data = await fetchDimensionalReport(dimensionalOrg, 1)
+  const rendered = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data, page: 1, onPageChange: () => {}, showProvenance: true }),
+  ))
+  assert.match(rendered, /req &amp; 1/)
+  assert.match(rendered, /9007199254740993\.000001/)
+  assert.match(rendered, /kWh/)
+  assert.match(rendered, /measured · v1/)
+})
+
+test('saved report rejects a different tenant, unknown definition version and revoked scope', async () => {
+  response({ ...savedReport, tenant_id: foreignDimensionalOrg })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), /Invalid dimensional component response/)
+  response({ ...savedReport, definition_version: 2 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), /Invalid saved dimensional report response/)
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), error => error instanceof ApiError && error.status === 404)
+})
+
+test('saved report GET conflict shows translated replacement guidance and preserves the API error', async () => {
+  const serverMessage = 'saved report definition is invalid; save a replacement'
+  globalThis.fetch = async () => Response.json({ error: serverMessage }, { status: 409 })
+  await assert.rejects(fetchDimensionalReport(dimensionalOrg, 1), error =>
+    error instanceof ApiError && error.status === 409 && error.message === `API error 409: ${serverMessage}`)
+
+  const { default: es } = await import('../i18n/es.json', { with: { type: 'json' } })
+  const i18n = createInstance()
+  await i18n.init({ lng: 'es', resources: { es: { translation: es } } })
+  await assert.rejects(loadSavedDimensionalReport(dimensionalOrg, 1, new AbortController().signal, i18n.t), {
+    message: 'El informe guardado no es válido. Guarda uno válido para sustituirlo.',
+  })
+})
+
 test('dimensional read sends the selected scope and preserves decimal text', async () => {
   let actual = ''
   globalThis.fetch = async input => {
@@ -121,11 +193,79 @@ test('dimensional read sends the selected scope and preserves decimal text', asy
   assert.equal(url.searchParams.get('org_id'), dimensionalOrg)
   assert.equal(url.searchParams.get('request_id'), 'req & 1')
   assert.equal(url.searchParams.has('tenant_id'), false)
+  assert.equal(url.searchParams.has('meter'), false)
+  assert.equal(url.searchParams.has('unit'), false)
   assert.equal(url.searchParams.get('page_size'), '50')
   assert.equal(url.searchParams.get('page'), '2')
   assert.equal(page.tenant_id, dimensionalOrg)
   assert.equal(page.components[0].quantity, '9007199254740993.000001')
   assert.equal(page.components[1].quantity, undefined)
+})
+
+test('dimensional meter and unit scope preserves known and unknown rows', async () => {
+  const group = { meter: 'usage.cost', unit: 'USD' }
+  const exact = { ...dimensionalRow, ...group, quantity: '0.02', precision: 'exact' }
+  const unknown = { ...exact, component_id: 'unknown', quantity: undefined, precision: 'unknown' }
+  const payload = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, ...group, total: 2, components: [exact, unknown] }
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'https://example.test')
+    assert.deepEqual(url.searchParams.getAll('meter'), ['usage.cost'])
+    assert.deepEqual(url.searchParams.getAll('unit'), ['USD'])
+    return Response.json(payload)
+  }
+  const page = await fetchDimensionalComponents(dimensionalOrg, '', 1, { group })
+  assert.equal(page.total, 2)
+  assert.deepEqual(page.components.map(row => [row.quantity, row.precision]), [['0.02', 'exact'], [undefined, 'unknown']])
+  const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data: page, page: 1, onPageChange: () => {} }),
+  ))
+  assert.match(html, /<dt>Meter:<\/dt><dd[^>]*>usage\.cost<\/dd><dt>Unit:<\/dt><dd[^>]*>USD<\/dd>/)
+  assert.match(html, /<td>0\.02<\/td><td[^>]*>USD<\/td><td>exact<\/td>/)
+  assert.match(html, /<td>Unknown<\/td><td[^>]*>USD<\/td><td>unknown<\/td>/)
+
+  for (const invalid of [
+    { ...payload, unit: undefined },
+    { ...payload, components: [exact, { ...unknown, unit: 'EUR' }] },
+    { ...payload, components: [exact, { ...unknown, meter: 'usage.baseline' }] },
+  ]) {
+    response(invalid)
+    await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1, { group }), /Invalid dimensional component response/)
+  }
+})
+
+test('dimensional pair URL preserves escaped values exactly once', async () => {
+  const group = { meter: 'energy+heat', unit: 'kW h ' }
+  globalThis.fetch = async input => {
+    const { searchParams } = new URL(String(input), 'https://example.test')
+    assert.deepEqual(searchParams.getAll('meter'), ['energy+heat'])
+    assert.deepEqual(searchParams.getAll('unit'), ['kW h '])
+    return Response.json({ org_id: dimensionalOrg, tenant_id: dimensionalOrg, ...group, total: 0, components: [] })
+  }
+  const page = await fetchDimensionalComponents(dimensionalOrg, '', 1, { group })
+  assert.equal(page.unit, 'kW h ')
+})
+
+test('dimensional read rejects malformed envelopes before validating rows', async () => {
+  for (const payload of [null, { org_id: dimensionalOrg, tenant_id: dimensionalOrg, total: 0, components: {} }]) {
+    response(payload)
+    await assert.rejects(fetchDimensionalComponents(dimensionalOrg, '', 1), /Invalid dimensional component response/)
+  }
+})
+
+test('dimensional pair inputs reference shared help and the empty notice includes the applied pair', () => {
+  const form = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponents, { orgId: dimensionalOrg }),
+  ))
+  const descriptions = [...form.matchAll(/<input[^>]*aria-describedby="([^"]+)"/g)].map(match => match[1])
+  assert.equal(descriptions.length, 2)
+  assert.equal(descriptions[0], descriptions[1])
+  assert.ok(form.includes(`id="${descriptions[0]}" class="basis-full text-sm">Both fields are optional together.`))
+
+  const data = { org_id: dimensionalOrg, tenant_id: dimensionalOrg, request_id: 'req-1', meter: 'usage.cost', unit: 'USD ', total: 0, components: [] }
+  const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n: renderI18n },
+    createElement(DimensionalComponentsResult, { data, page: 1, onPageChange: () => {} }),
+  ))
+  assert.match(html, /role="status".*No observations in this scope\..*Request: req-1.*<dd[^>]*>usage\.cost<\/dd>.*<dd[^>]*>USD <\/dd>/)
 })
 
 test('dimensional denial and malformed numeric quantities are not empty success', async () => {

@@ -346,6 +346,15 @@ func compileRegexes(list []string) ([]*regexp.Regexp, error) {
 // CheckArgs evaluates the args guards. All configured checks run (full
 // diagnostics); any violation denies.
 func (r *Rules) CheckArgs(args []byte) ArgsReport {
+	var v any
+	var err error
+	if r.argsSchema != nil {
+		err = json.Unmarshal(args, &v)
+	}
+	return r.checkArgs(args, v, err)
+}
+
+func (r *Rules) checkArgs(args []byte, value any, decodeErr error) ArgsReport {
 	var rep ArgsReport
 	add := func(f Finding) {
 		if len(rep.Findings) < maxFindingsPerCheck {
@@ -361,15 +370,8 @@ func (r *Rules) CheckArgs(args []byte) ArgsReport {
 		deny(Finding{Source: "max_size", Category: "args_size",
 			Span: fmt.Sprintf("0:%d", len(args))})
 	}
-	if r.argsSchema != nil {
-		var v any
-		if err := json.Unmarshal(args, &v); err != nil {
-			deny(Finding{Source: "schema", Category: "invalid_json", Span: "/"})
-		} else if err := r.argsSchema.Validate(v); err != nil {
-			for _, f := range schemaFindings(err) {
-				deny(f)
-			}
-		}
+	for _, f := range r.checkArgsSchema(value, decodeErr) {
+		deny(f)
 	}
 	for i, re := range r.argsDeny {
 		for _, span := range re.FindAllStringIndex(string(args), -1) {
@@ -384,6 +386,19 @@ func (r *Rules) CheckArgs(args []byte) ArgsReport {
 		rep.Reason = reason(rep.Findings)
 	}
 	return rep
+}
+
+func (r *Rules) checkArgsSchema(value any, decodeErr error) []Finding {
+	if r.argsSchema == nil {
+		return nil
+	}
+	if decodeErr != nil {
+		return []Finding{{Source: "schema", Category: "invalid_json", Span: "/"}}
+	}
+	if err := r.argsSchema.Validate(value); err != nil {
+		return schemaFindings(err)
+	}
+	return nil
 }
 
 // schemaFindings reduces a jsonschema validation error to value-free

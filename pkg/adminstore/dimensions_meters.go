@@ -208,7 +208,7 @@ func (s *Store) ListDimensionalMeters(ctx context.Context, orgID string) ([]Dime
 	return meters, nil
 }
 
-// Both page and count must see the same snapshot, including for empty pages.
+// Keep all organization-scoped statements on one repeatable-read snapshot.
 func (s *Store) withOrgReadSnapshot(ctx context.Context, orgID string, fn func(auditTx) error) error {
 	if s.db == nil {
 		return fmt.Errorf("database not available")
@@ -364,12 +364,13 @@ func appendWindowBound(args []any, t time.Time) []any {
 }
 
 // DimensionalComponentQuery narrows an org+tenant read to one request, one
-// CSV external ID and a half-open [From, To) event-time window; a zero
-// bound is open. TenantID is a required filter, never an optional one.
+// CSV external ID, an exact meter/unit pair and a half-open [From, To)
+// event-time window. A zero bound is open; TenantID is required.
 type DimensionalComponentQuery struct {
 	TenantID      string
 	RequestID     string
 	CSVExternalID string
+	Group         DimensionalMeterUnitFilter
 	From          time.Time
 	To            time.Time
 	PageFilter
@@ -398,18 +399,32 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 	if !q.From.IsZero() && !q.To.IsZero() && !q.From.Before(q.To) {
 		return nil, 0, &DimensionalWindowError{From: q.From, To: q.To}
 	}
+	if err := q.Group.Validate(); err != nil {
+		return nil, 0, err
+	}
 	q.PageFilter = NewPageFilter(q.Page, q.PageSize)
 	var components []dimensions.Component
 	var total int64
 	err := s.withOrgReadSnapshot(ctx, orgID, func(tx auditTx) error {
-		where, args := dimensionalWindowWhere(orgID, q)
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
-			return fmt.Errorf("count dimensional components: %w", err)
-		}
-		filters := DimensionalComponentFilters{PageFilter: q.PageFilter}
-		return listDimensionalComponents(ctx, tx, where, args, filters, &components)
+		var err error
+		components, total, err = queryDimensionalPage(ctx, tx, orgID, q)
+		return err
 	})
 	if err != nil {
+		return nil, 0, err
+	}
+	return components, total, nil
+}
+
+func queryDimensionalPage(ctx context.Context, tx auditTx, orgID string, q DimensionalComponentQuery) ([]dimensions.Component, int64, error) {
+	where, args := dimensionalWindowWhere(orgID, q)
+	var total int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count dimensional components: %w", err)
+	}
+	var components []dimensions.Component
+	filters := DimensionalComponentFilters{PageFilter: q.PageFilter}
+	if err := listDimensionalComponents(ctx, tx, where, args, filters, &components); err != nil {
 		return nil, 0, err
 	}
 	if components == nil {
@@ -419,7 +434,7 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 }
 
 // dimensionalWindowWhere renders the org+tenant scoped clause with the
-// optional request and CSV external ID filters and the half-open event-time
+// optional request, CSV external ID and meter/unit filters and the half-open event-time
 // window. Each bound compares the exact (true second, nanosecond) carrier
 // as a row, so the window is precise to the nanosecond and never rounds an
 // event in or out.
@@ -442,5 +457,5 @@ func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, 
 		args = appendWindowBound(args, q.To)
 		where += fmt.Sprintf(" AND (event_time_unix, event_time_nanos) < ($%d::numeric, $%d::int)", len(args)-1, len(args))
 	}
-	return where, args
+	return appendDimensionalMeterUnitFilter(where, args, q.Group)
 }

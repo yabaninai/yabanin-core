@@ -32,9 +32,9 @@
 // assertion. Exit 0 only if all 58 rows pass (46 analyzer and wiring
 // controls, 12 detected mutants).
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -450,18 +450,75 @@ function emit(rows, failures) {
 // C17: an unreadable changed file is a tool error, not a silent skip. The
 // fixture repo is disposable; permissions are always restored.
 let MAIN_SCENARIO = null;
+const isRoot = () => process.getuid?.() === 0;
+
+function fixtureTemp(prefix) {
+  return mkdtempSync(join(isRoot() ? "/tmp" : tmpdir(), prefix));
+}
+
+function exposeFixture(path, locked) {
+  chmodSync(path, 0o755);
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) exposeFixture(child, locked);
+    else if (entry.isFile() && child !== locked) chmodSync(child, 0o644);
+  }
+}
+
+function runUnprivilegedAnalyzer(scenario, locked) {
+  const work = dirname(scenario.repo);
+  const analyzer = join(work, "c17-analyzer");
+  const dashboard = "web/dashboard";
+  const parser = `${dashboard}/node_modules/typescript`;
+  // Stage only the analyzer and the pinned parser inputs outside the private checkout.
+  for (const file of ["analyze.mjs", "collect.mjs", "metric.mjs", "typescript.mjs"]) {
+    stageC17File(join(ANALYZER_DIR, file), join(analyzer, file), work);
+  }
+  for (const file of [`${dashboard}/package-lock.json`, `${parser}/package.json`, `${parser}/lib/typescript.js`]) {
+    stageC17File(join(PRODUCT_ROOT, file), join(work, file), work);
+  }
+  chmodSync(work, 0o711);
+  exposeFixture(scenario.repo, locked);
+  const result = spawnSync(process.execPath,
+    ["c17-analyzer/analyze.mjs", "--repo", basename(scenario.repo), "--base", scenario.base], {
+      cwd: work, uid: 65534, gid: 65534, encoding: "utf8", timeout: 30_000,
+      env: {
+        ...process.env, TS_COMPLEXITY_REPO_ROOT: work,
+        GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: scenario.repo,
+      },
+  });
+  if (result.error) throw result.error;
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function stageC17File(source, destination, work) {
+  mkdirSync(dirname(destination), { recursive: true });
+  cpSync(source, destination);
+  chmodSync(destination, 0o644);
+  for (let dir = dirname(destination); dir !== work; dir = dirname(dir)) {
+    chmodSync(dir, 0o755);
+  }
+}
+
 function eaccessSurfaces() {
-  const target = join(MAIN_SCENARIO.repo, "web/dashboard/src/pages/MegaList.tsx");
+  const file = "web/dashboard/src/pages/MegaList.tsx";
+  const target = join(MAIN_SCENARIO.repo, file);
   chmodSync(target, 0o000);
   let run;
   try {
-    run = runAnalyzer(ANALYZER_DIR, MAIN_SCENARIO);
+    run = isRoot() ? runUnprivilegedAnalyzer(MAIN_SCENARIO, target) : runAnalyzer(ANALYZER_DIR, MAIN_SCENARIO);
   } finally {
     chmodSync(target, 0o644);
   }
-  return Boolean(run.code === 2
-    && run.stderr.includes("cannot read web/dashboard/src/pages/MegaList.tsx")
-    && run.stderr.includes("EACCES"));
+  return isExpectedReadFailure(run, file, target);
+}
+
+function isExpectedReadFailure(run, file, target) {
+  if (isRoot()) {
+    return run.code === 2 && run.stdout === "" && run.stderr.trim() ===
+      `ts-complexity-diff error: cannot read ${file}: EACCES: permission denied, open '${target}'`;
+  }
+  return run.code === 2 && run.stderr.includes(`cannot read ${file}`) && run.stderr.includes("EACCES");
 }
 
 function writeReceipt(receiptDir, name, scenario, overrides = {}) {
@@ -647,7 +704,7 @@ function runRoutingScenario(rows) {
 }
 
 function main() {
-  const work = mkdtempSync(join(tmpdir(), "ts-complexity-fixtures-"));
+  const work = fixtureTemp("ts-complexity-fixtures-");
   let failures = 0;
   const rows = [];
   let fatal = null;
@@ -667,42 +724,8 @@ function main() {
     }
     failures += record(rows, "C7", "two consecutive runs are byte-identical", isDeterministic(first, second));
 
-    // Mint the review-band body hash from the receipt scenario's own
-    // report before any receipt is written, so every receipt binds the
-    // exact body the analyzer measures.
-    const plainRun = runAnalyzer(ANALYZER_DIR, scenarios.receipt);
-    const plainReport = parseReport(plainRun, "no-receipt run");
-    bandBodySha256 = bodyShaOf(plainReport, BAND_FILE, "borderlineTwelve");
-    if (!bandBodySha256) {
-      throw new Error("receipt scenario report carries no body hash for the review-band function");
-    }
-
-    const receiptDir = join(work, "receipts");
-    mkdirSync(receiptDir, { recursive: true });
-    const validPath = writeReceipt(receiptDir, "valid.json", scenarios.receipt, {});
-    const receiptPaths = new Map();
-    for (const receiptCase of RECEIPT_CASES) {
-      receiptPaths.set(receiptCase.id, receiptCase.path
-        ? join(receiptDir, receiptCase.path)
-        : writeReceipt(receiptDir, `${receiptCase.id.toLowerCase()}.json`, scenarios.receipt, receiptCase));
-    }
-
-    const receiptControlsForRun = receiptControls(scenarios.receipt);
-    const validRun = runAnalyzer(ANALYZER_DIR, scenarios.receipt, ["--receipt", validPath, ...MODEL_ORDER]);
-    const validOutcome = evaluateControl(receiptControlsForRun[0], parseReport(validRun, "valid receipt run"), validRun);
-    failures += record(rows, "C8", receiptControlsForRun[0].label, validOutcome.ok);
-
-    const r11 = receiptControlsForRun[receiptControlsForRun.length - 1];
-    const plainOutcome = evaluateControl(r11, plainReport, plainRun);
-    failures += record(rows, "R11", r11.label, plainOutcome.ok);
-
-    for (let index = 0; index < RECEIPT_CASES.length; index += 1) {
-      const receiptCase = RECEIPT_CASES[index];
-      const control = receiptControlsForRun[index + 1];
-      const run = runAnalyzer(ANALYZER_DIR, scenarios.receipt, ["--receipt", receiptPaths.get(receiptCase.id), ...MODEL_ORDER]);
-      const outcome = evaluateControl(control, parseReport(run, `${receiptCase.id} run`), run);
-      failures += record(rows, control.id, control.label, outcome.ok);
-    }
+    const receipt = runReceiptControls(work, rows, scenarios.receipt);
+    failures += receipt.failures;
 
     const renameRun = runAnalyzer(ANALYZER_DIR, scenarios.rename);
     const renameReport = parseReport(renameRun, "rename run");
@@ -724,7 +747,7 @@ function main() {
         find: "const valid = errors.length === 0;",
         replace: "const valid = true;",
         control: "R1", repo: "receipt",
-        args: ["--receipt", receiptPaths.get("R1"), ...MODEL_ORDER],
+        args: ["--receipt", receipt.paths.get("R1"), ...MODEL_ORDER],
       },
       {
         id: "M-dup", file: "analyze.mjs",
@@ -751,9 +774,61 @@ function main() {
   process.exit(failures > 0 ? 1 : 0);
 }
 
+function runReceiptControls(work, rows, scenario) {
+  // Mint the review-band body hash from the receipt scenario's own
+  // report before any receipt is written, so every receipt binds the
+  // exact body the analyzer measures.
+  const plainRun = runAnalyzer(ANALYZER_DIR, scenario);
+  const plainReport = parseReport(plainRun, "no-receipt run");
+  bandBodySha256 = bodyShaOf(plainReport, BAND_FILE, "borderlineTwelve");
+  if (!bandBodySha256) {
+    throw new Error("receipt scenario report carries no body hash for the review-band function");
+  }
+
+  const receiptDir = join(work, "receipts");
+  mkdirSync(receiptDir, { recursive: true });
+  const validPath = writeReceipt(receiptDir, "valid.json", scenario, {});
+  const receiptPaths = new Map();
+  for (const receiptCase of RECEIPT_CASES) {
+    receiptPaths.set(receiptCase.id, receiptCase.path
+      ? join(receiptDir, receiptCase.path)
+      : writeReceipt(receiptDir, `${receiptCase.id.toLowerCase()}.json`, scenario, receiptCase));
+  }
+
+  const receiptControlsForRun = receiptControls(scenario);
+  const validRun = runAnalyzer(ANALYZER_DIR, scenario, ["--receipt", validPath, ...MODEL_ORDER]);
+  const validOutcome = evaluateControl(receiptControlsForRun[0], parseReport(validRun, "valid receipt run"), validRun);
+  let failures = record(rows, "C8", receiptControlsForRun[0].label, validOutcome.ok);
+
+  const r11 = receiptControlsForRun[receiptControlsForRun.length - 1];
+  const plainOutcome = evaluateControl(r11, plainReport, plainRun);
+  failures += record(rows, "R11", r11.label, plainOutcome.ok);
+
+  for (let index = 0; index < RECEIPT_CASES.length; index += 1) {
+    const receiptCase = RECEIPT_CASES[index];
+    const control = receiptControlsForRun[index + 1];
+    const run = runAnalyzer(ANALYZER_DIR, scenario, ["--receipt", receiptPaths.get(receiptCase.id), ...MODEL_ORDER]);
+    const outcome = evaluateControl(control, parseReport(run, `${receiptCase.id} run`), run);
+    failures += record(rows, control.id, control.label, outcome.ok);
+  }
+  return { failures, paths: receiptPaths };
+}
+
 const ALL_CONTROLS = new Map();
 for (const control of [...CONTROLS, ...receiptControls(null), ...renameControls(null)]) {
   ALL_CONTROLS.set(control.id, control);
 }
 
-main();
+if (process.argv[2] === "--c17") {
+  const work = fixtureTemp("ts-complexity-c17-");
+  try {
+    MAIN_SCENARIO = buildFixtureRepo(join(work, "main-repo"), "");
+    const ok = eaccessSurfaces();
+    emit([["C17", "unreadable changed file exits 2 naming the file", ok ? "PASS" : "FAIL"]], Number(!ok));
+    process.exitCode = Number(!ok);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+} else {
+  main();
+}

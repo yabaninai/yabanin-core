@@ -69,8 +69,9 @@ func (r *chainAggregateRow) Scan(dest ...any) error {
 	// Same element shape as the store's jsonb_build_object('server', ...,
 	// 'tools', ...) aggregate column (chainGrantJSON in store.go).
 	encoded := make([]chainGrantJSON, 0, len(r.grants))
-	for _, g := range r.grants {
-		encoded = append(encoded, chainGrantJSON{Server: g.ServerName, Tools: g.AllowedTools})
+	for i, g := range r.grants {
+		encoded = append(encoded, chainGrantJSON{Server: g.ServerName, Tools: g.AllowedTools,
+			ID: g.ID, Agent: g.AgentID, Depth: i, Actions: g.AllowedActions, UpdatedAt: g.UpdatedAt})
 	}
 	b, err := json.Marshal(encoded)
 	if err != nil {
