@@ -359,6 +359,16 @@ func explainDimensionalReport(t *testing.T, store *Store, org, query string, arg
 	ctx := t.Context()
 	var raw []byte
 	err := store.withPolicyTx(ctx, org, func(tx auditTx) error {
+		// The contract verifies that the window bounds promote into the window
+		// index under row-level security, not which access path wins a cost
+		// crossover: the ROW() bounds estimate as a fixed fraction of the table,
+		// so bitmap-versus-seq flips with stand reuse (dead-tuple bloat, ANALYZE
+		// sampling) even though promotion is unchanged. Seq scans are removed
+		// from the oracle's menu; a demoted bound still fails below as a
+		// prefix-only seek carrying rejected rows and no ROW term in Index Cond.
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+query, args...).Scan(&raw)
 	})
 	require.NoError(t, err)
