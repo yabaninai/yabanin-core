@@ -28,7 +28,7 @@ type payloadGrantFakeDB struct {
 	// auditErr fails the durable audit INSERT (the T08 interruption seam:
 	// the grant row has already committed when the audit write runs).
 	auditErr error
-	// requestLogs models the issuance target resolution (0031): how many
+	// requestLogs models the issuance target resolution: how many
 	// physical request_logs rows carry the correlation and the lowest row
 	// key among them.
 	requestLogCarriers int
@@ -116,7 +116,7 @@ func (db *payloadGrantFakeDB) queryRowActiveGrantCount(args ...interface{}) pgx.
 	return &mockPGXRow{data: [][]interface{}{{count}}}
 }
 
-// queryRowRequestLogTarget answers issuance target resolution (0031):
+// queryRowRequestLogTarget answers issuance target resolution:
 // carrier count + MIN(id).
 func (db *payloadGrantFakeDB) queryRowRequestLogTarget() pgx.Row {
 	db.mu.Lock()
@@ -343,7 +343,7 @@ func TestRequestPayloadGrant_DatabaseConsumeFailureFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRequestPayloadGrant_IssuanceBindsExactlyOnePhysicalRow pins the 0031
+// TestRequestPayloadGrant_IssuanceBindsExactlyOnePhysicalRow pins the
 // issuance contract: a grant is minted only when exactly one physical
 // request_logs row carries the correlation in the org — no carrier is a 404
 // (missing target), several carriers are a 409 (ambiguous target) — and the
@@ -452,7 +452,7 @@ func TestRequestPayloadGrant_ConsumeAuditFailureRollsBackAndRetrySucceeds(t *tes
 }
 
 // TestRequestPayloadGrant_LegacyUnboundGrantIsPermanentlyUnusable pins the
-// conservative legacy treatment: a grant issued before the 0031 binding has
+// conservative legacy treatment: a grant issued before the row binding has
 // NULL request_row_key, its original row is not provable, and it can never be
 // redeemed against whatever row the correlation currently names — not via
 // peek resolution and not via a direct keyed consume.

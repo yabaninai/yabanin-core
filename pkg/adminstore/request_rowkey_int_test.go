@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Real-Postgres coverage for the 0028 row identity: a correlation legitimately
+// Real-Postgres coverage for the row identity: a correlation legitimately
 // spans several physical request_logs rows; the list must expose each row's
 // own key (exactly, beyond 2^53) and the correlation-scoped row-key read must
 // answer with the selected row's facts — and only within the caller's org and

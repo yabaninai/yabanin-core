@@ -44,16 +44,13 @@ import (
 // (exactly one schema_migrations row at every versioned position) is asserted
 // at every step. Docker is a hard prerequisite: the stands are not skipped.
 //
-// The 2026-12-25 squash collapsed the 45-migration chain into the single
-// 0001_init pair, so the between-versions interruption class (a partial
-// subset applied, the shipped runner resuming from a clean intermediate
-// boundary) has no target left: there is no mid-chain position to interrupt
-// at, and the resume test was retired with it. The former dirty-at-0
-// intermediate record is gone with the chain: an interrupted revert of the
-// single pair records dirty at NilVersion, and a forced-0 ledger row names a
-// version no migration defines, which the runner fail-closes on. If the
-// embedded head moves, the version probes must be re-pinned in the same
-// change.
+// The shipped set is the single 0001_init pair, so the between-versions
+// interruption class (a partial subset applied, the shipped runner resuming
+// from a clean intermediate boundary) has no target: there is no mid-chain
+// position to interrupt at. An interrupted revert of the single pair records
+// dirty at NilVersion, and a forced-0 ledger row names a version no
+// migration defines, which the runner fail-closes on. If the embedded head
+// moves, the version probes must be re-pinned in the same change.
 
 // extractEmbeddedSubset writes the embedded migration pairs through the named
 // version (inclusive) into a fresh temp directory — the same file:// source
@@ -209,12 +206,11 @@ func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 // poisoned 0001 down file): the interrupted full revert of the only shipped
 // pair is recorded dirty at the driver's NilVersion (the postgres driver
 // re-writes the nil version with the dirty flag before running the down
-// file, golang-migrate#330 — the former intermediate 0 row is gone with the
-// squashed chain), with the baseline structure untouched (the down never
-// completed a statement). The runner refuses, the operator forces the true
-// position and retries, the revert lands exactly on the requested target —
-// the empty ledger the full reset pins — and the re-upgrade completes the
-// cycle with the dropped structure back empty.
+// file, golang-migrate#330), with the baseline structure untouched (the down
+// never completed a statement). The runner refuses, the operator forces the
+// true position and retries, the revert lands exactly on the requested
+// target — the empty ledger the full reset pins — and the re-upgrade
+// completes the cycle with the dropped structure back empty.
 func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()

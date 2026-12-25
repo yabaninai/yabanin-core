@@ -18,10 +18,8 @@ import (
 // organization cascades, and the seeded dimensional observation is readable
 // with its exact shape underneath a stored definition.
 //
-// The 2026-12-25 squash folded the 0044 expansion into the 0001_init
-// baseline, so the old down-to-0043/re-upgrade cycle (definitions removed,
-// observations kept) has no target left: the final shape below is what a
-// fresh install gets.
+// The shipped set is the single baseline pair with no below-head target:
+// the final shape below is what a fresh install gets.
 
 func TestRun_DimensionalReportsFinalShape(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)

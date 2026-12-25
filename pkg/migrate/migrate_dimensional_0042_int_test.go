@@ -10,8 +10,7 @@ package migrate
 //   - a constrained login sees method rows only inside its organization and
 //     binds method_inputs only there.
 //
-// The 2026-12-25 squash folded the 0042 expansion into the 0001_init
-// baseline, so the old down-to-0041/re-upgrade cycle has no target left:
+// The shipped set is the single baseline pair with no below-head target:
 // the final shape below is what a fresh install gets.
 
 import (
@@ -105,7 +104,7 @@ func requireMethodColumn(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
 }
 
 // requireMethodForeignKeyNamed pins the organization foreign key to the
-// name its sibling tables (0035, 0037) give theirs.
+// name its sibling dimensional tables give theirs.
 func requireMethodForeignKeyNamed(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
 	t.Helper()
 	var n int

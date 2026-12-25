@@ -195,7 +195,7 @@ func TestCapsStore_CrossOrgIsolation(t *testing.T) {
 	assert.Equal(t, 1, n)
 
 	// Posture pins: the migration's RLS shape is live (ENABLE + FORCE +
-	// exactly the org_isolation policy, the 0002:11/:13/:15 posture).
+	// exactly the org_isolation policy the baseline ships).
 	var rowsec, forcesec bool
 	require.NoError(t, su.QueryRow(ctx,
 		`SELECT c.relrowsecurity, c.relforcerowsecurity
@@ -249,10 +249,9 @@ func TestCapsStore_RevokedIsTerminal(t *testing.T) {
 // TestCapsStore_RegistryPostureFreshStand pins the shipped fleet registry
 // posture on a fresh baseline stand: the table exists, ENABLE+FORCE row
 // level security and the org_isolation policy shipped with it, and the
-// store works against the stand. The former down→up cycle legs retired
-// with the mid-chain target they exercised: the squashed set ships one pair
-// whose down side is the full schema reset, covered by pkg/migrate's
-// down-side guards rather than a per-table reversal.
+// store works against the stand. The down side of the single shipped pair
+// is the full schema reset, covered by pkg/migrate's down-side guards
+// rather than a per-table reversal.
 func TestCapsStore_RegistryPostureFreshStand(t *testing.T) {
 	su, _ := fsCapsStoreFixture(t)
 	ctx := context.Background()

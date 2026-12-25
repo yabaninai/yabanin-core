@@ -77,9 +77,8 @@ fail() { echo "REGRESSION FAIL: $*" >&2; exit 1; }
 step() { printf '\n=== %s ===\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 
-# Pin the expected set independently of both SQL trees. The 2026-12-25 owner
-# decision collapsed the 45-migration chain into the single 0001_init pair;
-# the next migration takes 0002.
+# Pin the expected set independently of both SQL trees: the shipped set is
+# the single 0001_init pair, and the next migration takes 0002.
 SCHEMA_HEAD=1
 SCHEMA_UP_SET="0001"
 

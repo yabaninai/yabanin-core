@@ -13,8 +13,7 @@ package migrate
 //     money row bit-for-bit identical, with the row_to_json snapshot
 //     carrying the timestamps (created_at/updated_at included).
 //
-// The 2026-12-25 squash folded the 0035 expansion into the 0001_init
-// baseline, so the old down-to-0034/re-upgrade cycle has no target left:
+// The shipped set is the single baseline pair with no below-head target:
 // the final shape below is what a fresh install gets.
 
 import (

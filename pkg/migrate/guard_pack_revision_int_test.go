@@ -9,12 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// guard_pack_state final-shape audit on the shared fixture stand (the
-// 2026-12-25 squash folded 0040 into the 0001_init baseline). The old
-// legacy-row backfill story — down to 0039, insert a pre-revision row, re-up
-// backfills revision = 0 — is unreachable from a fresh install: the squashed
-// baseline ships the final shape directly, so the live contract that remains
-// is the row's fresh shape and the optimistic-concurrency trigger:
+// guard_pack_state final-shape audit on the shared fixture stand. The
+// baseline ships the final shape directly (a legacy-row backfill class has
+// no step below the head), so the live contract is the row's fresh shape
+// and the optimistic-concurrency trigger:
 //   - a directly inserted row starts at revision 0 with empty manifests (the
 //     column defaults; the baseline seeds no guard pack row),
 //   - the first update from revision 0 is unguarded (the caller establishes
@@ -22,8 +20,7 @@ import (
 //   - every later update must increment revision by exactly one, or the
 //     guard rejects it as stale.
 //
-// The 0040 down's "restore built-in guard hooks" refusal has no target left:
-// the single baseline down is covered by the down-side packet.
+// The single baseline down is covered by the down-side packet.
 func TestGuardPackRevisionFinalShape_Integration(t *testing.T) {
 	ctx := t.Context()
 	pool := testdb.Postgres(t)

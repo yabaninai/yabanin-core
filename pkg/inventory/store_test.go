@@ -12,9 +12,9 @@ import (
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	pool := testdb.Postgres(t) // applies the full production migration set incl. 0022
+	pool := testdb.Postgres(t) // applies the full production migration set
 	s := NewStore(pool)
-	require.NoError(t, s.EnsureSchema(context.Background()), "EnsureSchema must be a no-op over migration 0022")
+	require.NoError(t, s.EnsureSchema(context.Background()), "EnsureSchema must be a no-op over the baseline")
 	return s
 }
 

@@ -30,7 +30,8 @@ type DB interface {
 const fleetNeedsPinSQL = `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)) AS bypass`
 
 // fleetPinSQL pins the org scope for this transaction (the reader law;
-// transaction-local, mirrors the house GUC app.current_org of 0002/0026).
+// transaction-local, mirrors the house GUC app.current_org the baseline
+// org_isolation policies bind).
 const fleetPinSQL = `SELECT set_config('app.current_org', $1, true)`
 
 // ErrFleetStoreOrgRequired mirrors the reader law: the store never

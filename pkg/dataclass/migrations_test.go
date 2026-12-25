@@ -12,13 +12,12 @@ import (
 
 // TestDataclassTaxonomiesBaselineFinalShape pins the shipped taxonomy table
 // on a baseline stand: the exact column vocabulary and order, the house RLS
-// posture (ENABLE, deliberately without FORCE — bypass roles keep access by
-// design) and the single org_isolation policy, plus a live row with the
-// version default. The former down→up cycle legs retired with the mid-chain
-// target they exercised: the squashed set ships one pair whose down side is
-// the full schema reset, covered by pkg/migrate's down-side guards rather
-// than a per-table reversal. Pattern: pkg/inventory
-// TestInventoryAssetsBaselineFinalShape, itself the pkg/secevents precedent.
+// posture (ENABLE, without FORCE — bypass roles keep access) and the single
+// org_isolation policy, plus a live row with the version default. The down
+// side of the single shipped pair is the full schema reset, covered by
+// pkg/migrate's down-side guards rather than a per-table reversal. Pattern:
+// pkg/inventory TestInventoryAssetsBaselineFinalShape, itself the
+// pkg/secevents precedent.
 func TestDataclassTaxonomiesBaselineFinalShape(t *testing.T) {
 	pool := testdb.Postgres(t) // full baseline incl. dataclass_taxonomies
 	ctx := context.Background()

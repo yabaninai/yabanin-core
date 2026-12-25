@@ -13,16 +13,15 @@ import (
 // as an always-on structural check (same posture as mirror_numbering_test.go
 // for the mirror+numbering contract).
 //
-// The owner decision of 2026-12-25 collapsed the 45-migration chain into the
-// single 0001_init pair carrying the final clean DDL: direct CREATE/INSERT in
-// dependency order, no ALTER TABLE ADD/DROP/ALTER COLUMN evolution, no
-// backfill UPDATEs, no expand-contract staging. The expand-contract upgrade
-// discipline (phase markers, contract citations, pre-policy exemptions) was
-// retired with the chain it governed — there are no upgrade steps left to
-// classify. This file keeps the enforcement domain honest: the one shipped up
-// migration IS the baseline itself (a pg_dump of the squashed history), so it
-// must contain none of the destructive or evolution statement classes an
-// incremental up migration could carry.
+// The shipped set is the single 0001_init pair carrying the final clean DDL:
+// direct CREATE/INSERT in dependency order, no ALTER TABLE ADD/DROP/ALTER
+// COLUMN evolution, no backfill UPDATEs, no expand-contract staging. There
+// are no upgrade steps left to classify — and no expand-contract upgrade
+// discipline to police (phase markers, contract citations, pre-policy
+// exemptions). This file keeps the enforcement domain honest: the one shipped
+// up migration IS the baseline itself, so it must contain none of the
+// destructive or evolution statement classes an incremental up migration
+// could carry.
 //
 // The destructive scan is a best-effort lexical pass over comment-stripped
 // SQL: it is biased toward false positives over false negatives, so a
@@ -121,9 +120,9 @@ func scanEmbeddedUpMigrations(t *testing.T) []upMigration {
 
 // TestBaselineUpIsFinalShape — the squashed set ships exactly one pair, and
 // its up migration carries the final clean DDL only: none of the destructive
-// or evolution statement classes an incremental migration could carry. The
-// enforcement domain of the retired expand-contract guard (versions 0002..45)
-// is now empty; what remains is the invariant over the baseline itself.
+// or evolution statement classes an incremental migration could carry. With
+// no upgrade steps in the set, what remains to enforce is the invariant over
+// the baseline itself.
 func TestBaselineUpIsFinalShape(t *testing.T) {
 	ups := scanEmbeddedUpMigrations(t)
 	if len(ups) != 1 {
@@ -231,7 +230,7 @@ func TestBaselineFinalShapeDetectorCatchesViolationClasses(t *testing.T) {
 
 	// Comment prose must not trip the destructive scan: documentation wording
 	// above live statements stays documentation.
-	prose := "-- the retired 0035 expand created this table; the baseline keeps its final shape\n" +
+	prose := "-- an earlier expand created this table; the baseline keeps its final shape\n" +
 		"-- (a later contract migration would have dropped the superseded column)\n" +
 		"CREATE TABLE public.final_shape (id integer);\n"
 	if hits := destructiveStatements(prose); len(hits) != 0 {

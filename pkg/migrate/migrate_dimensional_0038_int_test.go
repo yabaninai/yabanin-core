@@ -26,10 +26,8 @@ import (
 //   - rows with a NULL csv_external_id (legacy/JSON-shaped observations) are
 //     admitted in any number, never guessed into the identity.
 //
-// The 2026-12-25 squash folded the 0038 expansion into the 0001_init
-// baseline, so the old down-to-0037 rollback-guard narrative has no target
-// left: there is no intermediate version to roll back to, and the down side
-// of the baseline is covered by the down-side packet.
+// The shipped set has no intermediate version to roll back to, and the down
+// side of the baseline is covered by the down-side packet.
 func TestRun_DimensionalCSVIdentityUniqueScopeAndNullRows(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()

@@ -114,12 +114,10 @@ func TestRunURIBoundaryCorpus(t *testing.T) {
 // non-destructive target, that zero and negative targets both mean full
 // revert, and that no target restores deleted data.
 //
-// The 2026-12-25 squash removed every intermediate version: the former
-// target-14 and target-11 intermediate-landing rows (and the reserved-gap
-// skip they pinned) have no target left in the single-pair set, so their
-// landing invariant is carried by the only remaining below-head target — the
-// full reset at 0, walked structurally below and in the data stand. Target 1
-// is the head itself now, so the baseline structure is what survives it.
+// The single-pair set has no intermediate targets: the only below-head
+// target is the full reset at 0, walked structurally below and in the data
+// stand. Target 1 is the head itself, so the baseline structure is what
+// survives it.
 func TestDownTargetBoundaryCorpus(t *testing.T) {
 	if dups := duplicateUpVersions(); len(dups) > 0 {
 		t.Skipf("skipping: embedded migrations have duplicate version(s) %s — fix the numbering first", dups)

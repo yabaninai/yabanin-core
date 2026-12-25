@@ -59,7 +59,7 @@ func (s *Store) GetToolCallsReport(ctx context.Context, orgID string, days int) 
 
 // toolReportTotals returns the fact-domain totals (calls, distinct tool
 // names) and the request-identity count. RequestsUsing counts physical
-// request identities (0028/0030), not client correlations, using the single
+// exact request identities, not client correlations, using the single
 // association rule of this package (toolFactMatchesRow): invocation-bearing
 // facts count their exact rl row, and NULL-invocation facts (legacy
 // writer mode) count the org's unique carrier — ambiguous

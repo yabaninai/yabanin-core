@@ -2,7 +2,7 @@ package adminstore
 
 // stand (testcontainers). Covers: rollout CRUD round-trip (versions, atomic
 // activation, rollback flip, delete cascade), percent bounds at the DB CHECK
-// level, org RLS isolation (a foreign org sees nothing — the 0003 posture
+// level, org RLS isolation (a foreign org sees nothing — the baseline posture
 // with the app.current_org GUC), the version-key bump contract on every
 // mutation, the snapshot projection (enabled + active version only), the
 // Redis canary version-cache contract, and the auto-Recommendation evidence
@@ -168,7 +168,7 @@ func TestCanaryRollout_PercentBounds_DBLevel(t *testing.T) {
 // TestCanaryRollout_RLS_OrgIsolation_Integration: under the application
 // posture (SET ROLE yabanin_app + app.current_org GUC) a foreign org's
 // rollouts are invisible and unwritable, and an unbound session sees nothing
-// (fail closed) — the 0003 posture mirrors policy_*.
+// (fail closed) — the baseline posture mirrors policy_*.
 func TestCanaryRollout_RLS_OrgIsolation_Integration(t *testing.T) {
 	fx := newCanaryFixture(t)
 	ctx := context.Background()

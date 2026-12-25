@@ -13,10 +13,9 @@ import (
 // TestInventoryAssetsBaselineFinalShape pins the shipped inventory registry
 // on a baseline stand: the table exists, the closed-vocabulary checks are
 // live (bad kind rejected, unknown confidence rejected, tombstone coupled
-// to tombstoned_at) and a valid row lands. The former down→up cycle legs
-// retired with the mid-chain target they exercised: the squashed set ships
-// one pair whose down side is the full schema reset, covered by pkg/migrate's
-// down-side guards rather than a per-table reversal.
+// to tombstoned_at) and a valid row lands. The down side of the single
+// shipped pair is the full schema reset, covered by pkg/migrate's down-side
+// guards rather than a per-table reversal.
 func TestInventoryAssetsBaselineFinalShape(t *testing.T) {
 	pool := testdb.Postgres(t) // full baseline incl. inventory_assets
 	ctx := context.Background()

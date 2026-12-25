@@ -31,12 +31,9 @@ import (
 // make no data-restoration promise anywhere on this path (structural
 // reverses only; 0001_init.down is an honest full reset).
 //
-// The 2026-12-25 squash collapsed the 45-migration chain into the single
-// 0001_init pair, so the stamp-1 upgrade cohort (a stand recorded at the old
-// baseline-only stamp, upgraded to the head by the shared 0002..head
-// incrementals) no longer exists: a fresh install applies the same baseline
-// the former cohort converged onto, and the surviving parity question is the
-// round trip.
+// The shipped set has no intermediate versions: a fresh install applies the
+// same baseline any recorded stand converges onto, and the surviving parity
+// question is the round trip.
 //
 // Docker is a hard prerequisite: the stands are not skipped.
 

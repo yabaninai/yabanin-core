@@ -29,10 +29,8 @@ import (
 // which pins the head and probe tables this chain walks and fails first when
 // the embedded set moves.
 //
-// The 2026-12-25 squash collapsed the 45-migration chain into the single
-// 0001_init pair: the stamp-1 upgrade cohort stand (baseline-only stamp, then
-// the shared incrementals) no longer exists — fresh install and any
-// pre-squash stand converge to head 1 by applying the same baseline, and the
+// The shipped set is the single 0001_init pair: a fresh install and any
+// recorded stand converge to head 1 by applying the same baseline, and the
 // only downgrade target is 0, the documented full reset.
 func TestRun_JointScenarioFreshUpgradeDownReUpIdenticalSchema(t *testing.T) {
 	if dups := duplicateUpVersions(); len(dups) > 0 {

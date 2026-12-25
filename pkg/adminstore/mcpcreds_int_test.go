@@ -3,7 +3,7 @@ package adminstore
 // Integration tests against the disposable, fully migrated Postgres
 // stand (testcontainers). Covers: server-level CRUD + rotation + encryption
 // at rest, per-user grant ceiling + statuses, RLS org isolation for BOTH
-// tables (two orgs, application posture), the 0007 up/down pair, orphaning
+// tables (two orgs, application posture), the baseline up/down pair, orphaning
 // on kind change, and the plan's readiness criterion: a dump of the
 // credential tables contains no plaintext secret material.
 

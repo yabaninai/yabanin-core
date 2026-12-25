@@ -65,7 +65,7 @@ services:
     environment:
       PG_URI_FILE: /run/secrets/pg_uri
     command: >-
-      bash -c "until pg_isready -h postgres -U yabanin -d yabanin; do sleep 1; done && for f in /migrations/*.sql; do case \"$$f\" in *.down.sql) continue;; esac; psql \"$(cat /run/secrets/pg_uri)\" -v ON_ERROR_STOP=1 -f \"$$f\"; done"
+      bash -c "until pg_isready -h postgres -U yabanin -d yabanin; do sleep 1; done && for f in /migrations/*.sql; do case \"$$f\" in *.down.sql) continue;; esac; psql \"$(cat /run/secrets/pg_uri)\" -v ON_ERROR_STOP=1 --single-transaction -f \"$$f\"; done"
     restart: "no"
     security_opt:
       - no-new-privileges:true

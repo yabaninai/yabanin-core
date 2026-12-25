@@ -81,15 +81,15 @@ func collectMigrationPairs(t *testing.T) ([]migrationPair, []string) {
 	return pairs, violations
 }
 
-// foundationalUpOnly historically exempted the up-only 0001–0008 schema
-// migrations. After the squash (single consolidated 0001_init baseline with a
-// full down), every version must be paired — no exceptions.
+// foundationalUpOnly is the exemption map for up-only versions. The shipped
+// set is the single consolidated 0001_init baseline with a full down, so it
+// stays empty and every version must be paired — no exceptions.
 var foundationalUpOnly = map[string]bool{}
 
 // TestMigrations_PairedUpDown asserts the structural invariant: no duplicate
 // up or down per version, and every version — including the consolidated
-// 0001_init baseline — has exactly one matching down. Since the squash there
-// are no up-only exceptions (foundationalUpOnly is the kept, empty
+// 0001_init baseline — has exactly one matching down. There are no up-only
+// exceptions (foundationalUpOnly is the kept, empty
 // exemption map). This is the no-database half of the S04 audit.
 func TestMigrations_PairedUpDown(t *testing.T) {
 	pairs, violations := collectMigrationPairs(t)

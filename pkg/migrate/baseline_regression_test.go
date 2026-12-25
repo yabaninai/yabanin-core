@@ -438,19 +438,16 @@ func TestRun_FreshInstallListsOnlyOperatorModels(t *testing.T) {
 	require.Equal(t, int64(1), total)
 }
 
-// TestRun_NoopRunKeepsOperatorModels is the surviving core of the former
-// recorded-version-upgrade contract: registry rows an operator already owns
+// TestRun_NoopRunKeepsOperatorModels pins the operator-rows contract:
+// registry rows an operator already owns
 // are exactly the same rows (by id, name and state) after the shipped
 // migrate path runs over the populated stand.
 //
-// The 2026-12-25 squash collapsed the 45-migration chain into the single
-// 0001_init pair, so the stamp-1 upgrade cohort no longer exists: the
-// former "operator rows recorded at the old stamp, then the shared
-// incrementals apply" narrative has no later migrations to apply. What
-// remains exercisable — and what protects operator rows when a future
-// 0002 ships — is a Run over a stand already populated at the head: the
-// run must be a no-op on the ledger and must not disturb any operator-owned
-// row.
+// The shipped set has no later migrations for an already-recorded stand to
+// apply. What remains exercisable — and what protects operator rows when a
+// future 0002 ships — is a Run over a stand already populated at the head:
+// the run must be a no-op on the ledger and must not disturb any
+// operator-owned row.
 func TestRun_NoopRunKeepsOperatorModels(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

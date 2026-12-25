@@ -122,7 +122,7 @@ func toolNames(calls []RequestToolCall) []string {
 // tool facts. Each row's detail carries exactly its own tools and
 // occurrences — positive scope for the row's own facts, negative for the
 // sibling's — and a legacy NULL-invocation fact under the same correlation
-// attaches to neither row (0030: linkage is never guessed).
+// attaches to neither row (linkage is never guessed).
 func TestToolFacts_DetailBindsByInvocation(t *testing.T) {
 	pool := openAdminTestPool(t)
 	orgID := newToolFactsReaderOrg(t, pool)

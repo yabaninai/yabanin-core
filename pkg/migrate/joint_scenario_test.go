@@ -18,10 +18,10 @@ import (
 // two arms live in separate files so real and structural checks stay
 // explicitly distinguished, and this file can never stand in for the live one.
 //
-// The 2026-12-25 squash collapsed the 45-migration chain into the single
-// 0001_init pair: fresh install and the former stamp-1 cohort both converge
-// to head 1 by applying the same baseline, the only downgrade target is 0
-// (the documented full reset), and there is no below-target survivor schema.
+// The shipped set is the single 0001_init pair: a fresh install and any
+// recorded stand converge to head 1 by applying the same baseline, the only
+// downgrade target is 0 (the documented full reset), and there is no
+// below-target survivor schema.
 
 // jointScenarioWalk is the exact walk of the live joint scenario: fresh
 // install and any pre-recorded stand converge to the head, and the probe row
@@ -109,7 +109,7 @@ func TestJointScenarioAnchorsPresent(t *testing.T) {
 	}
 
 	// Head pin: the embedded head is exactly the version the live scenario
-	// converges to, and the set is the single collapsed pair.
+	// converges to, and the set is the single baseline pair.
 	head := fmt.Sprintf("%04d", jointScenario.headVersion)
 	if len(scan.versions) != 1 || scan.versions[len(scan.versions)-1] != head {
 		t.Fatalf("embedded head moved: joint scenario pins head %s, embedded set is %v — "+

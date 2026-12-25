@@ -104,10 +104,8 @@ func scanEmbeddedNumbering(t *testing.T) numberingScan {
 }
 
 // reservedGaps holds version slots deliberately absent from the embedded set.
-// The 2026-12-25 owner decision collapsed the 45-migration chain into the
-// single 0001_init pair and drained the last reservation with it: former slot
-// 0023 ("permanently reserved unused") no longer exists — there is no shipped
-// numbering history for it to sit in, and the next migration takes 0002.
+// The shipped set is the single 0001_init pair with no reservation: there is
+// no shipped numbering history behind it, and the next migration takes 0002.
 //
 // The exception mechanism stays as the tripwire: a version absent from
 // the embedded set WITHOUT a reservation here still fails the contiguity
@@ -158,8 +156,8 @@ type numberingContract struct {
 
 // The two English README anchors state the numbering contract:
 //
-//   - Next available migration number: **0016**. …
-//   - Current embedded head: **0015** (`delegation_ttl_bound`, …)
+//   - Next available migration number: **0002**. …
+//   - Current embedded head: **0001** (`init`, …)
 var readmeNextFreeRe = regexp.MustCompile(`Next available migration number: \*\*(\d{4})\*\*`)
 var readmeHeadRe = regexp.MustCompile(`Current embedded head: \*\*(\d{4})\*\* \(\x60([a-z0-9_]+)\x60`)
 

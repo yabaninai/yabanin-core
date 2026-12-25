@@ -16,8 +16,8 @@ package adminstore
 //     missing encryption config can never silently downgrade to plaintext
 //     at rest (orgcredentials.go parity).
 //   - Every operation runs inside one transaction whose app.current_org GUC
-//     is pinned via withOrgTx — the org_isolation RLS contract of migration
-//     0007 (ENABLE + FORCE, least-privilege yabanin_app role). A foreign
+//     is pinned via withOrgTx — the org_isolation RLS contract (ENABLE +
+//     FORCE, least-privilege yabanin_app role). A foreign
 //     org's rows are invisible and unwritable; an unset GUC sees nothing.
 //   - `version` increments on every secret rotation or status transition so
 //     the gateway resolver cache (MC-2) can invalidate by version.

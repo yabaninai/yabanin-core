@@ -3,15 +3,12 @@
 package adminstore
 
 // Fresh-install acceptance of the dimensional store on a job-owned database
-// driven by the real runner: the squashed baseline applies to an empty
-// database, the store delivers through the real store, and a fresh store
-// instance reads the same rows back with scoped reads. The former
-// migration-cycle legs (downgrade to the pre-lineage version, re-upgrade,
-// 0036-era backfill ambiguity) retired with the mid-chain targets they
-// exercised: the squashed set ships one pair, its down side is the full
-// schema reset covered by pkg/migrate's down-side guards, and the
-// ambiguous-correction fail-closed behavior is pinned at the shipped head
-// by dimensions_int_test.go and dimensions_acceptance_int_test.go.
+// driven by the real runner: the baseline applies to an empty database, the
+// store delivers through the real store, and a fresh store instance reads
+// the same rows back with scoped reads. The shipped set is one pair whose
+// down side is the full schema reset covered by pkg/migrate's down-side
+// guards; the ambiguous-correction fail-closed behavior is pinned at the
+// shipped head by dimensions_int_test.go and dimensions_acceptance_int_test.go.
 
 import (
 	"context"

@@ -22,13 +22,11 @@ beside an existing binary does not change its embedded migration set.
   `TestEmbeddedMigrationsInSyncWithRoot` checks both file membership and bytes;
   the numbering tests check pairs, uniqueness, contiguity and this README.
 
-**2026-12-25 collapse.** By owner decision, the former 45-migration chain
-(`0001_init` baseline plus shared incrementals through
-`0045_dimensional_report_indexes`) was squashed into this single
-`0001_init` pair carrying the final clean schema and seed set. There are no
-existing installations to migrate, so no upgrade path between the old chain
-and this baseline is shipped or supported. Numbering restarts from here: the
-first future schema change takes `0002`.
+**Single-pair set.** The shipped set is exactly the `0001_init` pair carrying
+the final clean schema and seed set. No upgrade path from any earlier
+migration numbering is shipped or supported — there are no existing
+installations to migrate. Numbering restarts here: the first future schema
+change takes `0002`.
 
 `0001_init` is the consolidated schema and seed-data baseline, written as
 direct `CREATE`/`INSERT` statements in dependency order. It is the final shape
@@ -38,6 +36,10 @@ carries no `models_registry` rows: a fresh install lists only the models an
 operator configures. The seeded rows are the operational reference data the
 schema itself expects (`models_pricing`, `provider_jurisdictions`,
 `reseller_pricing`, `log_export_watermark`, `telemetry_consent`).
+
+Under the shipped runner the baseline applies as one transaction: the
+migration file reaches the server as a single statement batch, so a failed
+first apply leaves no partial structure behind (only the dirty ledger row).
 
 The baseline structure includes, among the rest of the schema: encrypted MCP
 credential storage, durable approval-operation state, the active rates
@@ -52,7 +54,9 @@ identity, lineage binding, verified chat routes with proof invalidation, the
 guard pack revision pin, sealed per-invocation attempt sets, calculation
 methods as data, internal eco units and carbon-credit evidence, private saved
 dimensional report definitions, and the stored `event_time_unix_i` image with
-its read indexes. A schema object's presence does not by itself establish that
+its read indexes. The DDL also carries identity columns,
+`ALTER SEQUENCE … OWNED BY` sequence ownership, and `ENABLE`/`FORCE`
+row-level security. A schema object's presence does not by itself establish that
 a feature is configured, enabled or exposed by a particular deployment.
 Consult the SQL files for exact columns, constraints and policies.
 
@@ -197,6 +201,12 @@ For `Dirty database version N`, repeated up attempts do not clear the flag.
 For `no migration found for version N`, the binary cannot reconcile the recorded
 version with its embedded source. Neither error is automatically repaired.
 
+Version 0 is not a valid ledger position in the single-pair set: the source
+defines no migration at version 0, so a ledger row forced there is refused
+with `no migration found for version 0`. The nothing-applied position is the
+empty ledger (written by `migrate force -1` in the Go helper's terms), not a
+version 0 row.
+
 Do not blindly clear `dirty`, assign version 1, or stamp the current head.
 Changing the ledger changes what the runner believes, not the schema or data.
 Any metadata repair needs an explicit, reviewed recovery procedure backed by
@@ -242,10 +252,10 @@ history instead of the final shape. Out-of-line
 `ALTER TABLE ONLY ... ADD CONSTRAINT` (pg_dump style) and
 `ALTER COLUMN ... SET DEFAULT` (final defaults) are final-shape statements.
 
-The former expand-contract upgrade discipline (phase markers, contract
-citations, pre-policy exemptions) was retired with the 2026-12-25 collapse:
-there are no upgrade steps left to classify, and no marker convention is
-shipped. `TestBaselineUpIsFinalShape` checks the shipped up script against
+The shipped set has no upgrade steps, so no expand-contract discipline
+(phase markers, contract citations, pre-policy exemptions) and no marker
+convention are shipped. `TestBaselineUpIsFinalShape` checks the shipped up
+script against
 these statement classes and
 `TestBaselineFinalShapeDetectorCatchesViolationClasses` exercises every
 forbidden class so the check cannot pass vacuously. These are structural

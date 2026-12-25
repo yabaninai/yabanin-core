@@ -2,7 +2,7 @@ package adminstore
 
 // Acceptance against the disposable, fully migrated Postgres stand
 // (testcontainers, same contract as mcpcreds_int_test.go):
-//   - the 0009 up/down pair applies and reverts cleanly;
+//   - the baseline up/down pair applies and reverts cleanly;
 //   - List filters (verdict / mode / policy_id), pagination + honest total;
 //   - RLS two-org isolation (org-scoped reads never leak, unbound sees
 //     nothing) — the store's GUC-pinned read path under FORCE RLS.

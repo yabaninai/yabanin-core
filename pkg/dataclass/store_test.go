@@ -192,7 +192,7 @@ func TestStoreOrgsAreIsolated(t *testing.T) {
 }
 
 // TestStore_RLS_OrgIsolation_Integration pins the tenant boundary at the
-// POLICY level (0025's org_isolation): under the
+// POLICY level (the baseline org_isolation policy): under the
 // application posture (SET ROLE yabanin_app, NOBYPASSRLS) a foreign org's
 // row is invisible and a cross-tenant write is rejected; an unbound
 // session sees nothing at all (fail closed). The store path keeps working

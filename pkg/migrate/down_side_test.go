@@ -29,7 +29,7 @@ import (
 // up → seed → down → re-up must return the structure without the deleted
 // rows. Note on scope: DELETE and UPDATE in a down migration are not
 // restoration — removing rows (e.g. un-seeding the rows the corresponding up
-// inserted, a pre-squash precedent) or correcting in place never
+// inserted) or correcting in place never
 // resurrects deleted data, so they stay outside this detector.
 
 // restorationStatementRes are the statement classes a down migration must not
