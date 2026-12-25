@@ -92,8 +92,12 @@ exceptions:
     expires: "2026-12-31"
     scanner: dep_audit
     development: true
-  # PENDING COORDINATOR ACCEPTANCE (2026-12-25): prepared by the nightly
-  # dependency worker, no owner decision recorded yet. Evidence: the only
+  # ACCEPTED by the integration coordinator on 2026-12-25 under the owner's
+  # explicit delegation of this dependency decision (owner chat, 2026-12-25,
+  # "resolve the domutils question"); recorded in the coordination
+  # repository, records/2026-12-25-core-nightly-domutils-lane.md. The
+  # entries expire on 2026-12-31 and are not renewed without fresh
+  # reachability evidence. Evidence: the only
   # fixed domutils release is 4.1.0 (2026-12-03); the remaining 3.2.2
   # instance is the build-time cheerio chain of the docs site. No published
   # upgrade reaches domutils 4 (latest cheerio 1.2.0, 2026-01-23, still
