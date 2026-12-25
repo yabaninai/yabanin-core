@@ -3,8 +3,8 @@ package adminstore
 // ListRequests / RequestStats / GetRequestDetail, the full YQL allowlist
 // (every operator of every field kind, every orderable field in both
 // directions, honest empty results, injection refusal) driven end-to-end
-// through ListRequests, the label surface (request labels, api-key
-// labels + CAS, ListLabelKeys) and the label policy, tool calls
+// through ListRequests, the label surface (request labels 0004, api-key
+// labels + CAS 0014, ListLabelKeys) and the label policy (0013), tool calls
 // (report + per-request calls/invocations) and lineage — all against the
 // (unknown org, empty windows, parse errors, precondition mismatches) are
 // asserted where they pin the contract; any *pgconn.PgError fails via
@@ -302,7 +302,7 @@ func TestSQLContractRequests_ListFilters(t *testing.T) {
 			return
 		}
 		if rows[0].Labels["env"] != "prod" {
-			t.Errorf("request-id: labels attribution must surface on the list row, got %v", rows[0].Labels)
+			t.Errorf("request-id: labels attribution (0004) must surface on the list row, got %v", rows[0].Labels)
 		}
 	})
 
@@ -918,11 +918,11 @@ func TestSQLContractRequests_YQLInjection(t *testing.T) {
 }
 
 // TestSQLContractRequests_Labels covers the label attribution surface:
-// request labels through the list and detail reads, ListLabelKeys,
-// the api-key label write and its CAS variant.
+// request labels (0004) through the list and detail reads, ListLabelKeys,
+// the api-key label write (0014) and its CAS variant.
 // runToolFactDetailContracts holds the tool-fact association detail
 // controls over the shared fixture: r2 is the unique legacy carrier whose
-// NULL-invocation fact still attaches, and r1 — seeded twice in orgA (smart +
+// pre-0014 fact still attaches, and r1 — seeded twice in orgA (smart +
 // shadow mirror) with one NULL-invocation fact — must attribute that fact
 // to neither row (unique-carrier rule: linkage is never guessed).
 func runToolFactDetailContracts(t *testing.T, store *Store, fx *contractFixture) {
@@ -1015,7 +1015,7 @@ func TestSQLContractRequests_Labels(t *testing.T) {
 }
 
 // runRxDetailContract covers the rx detail read: labels round-trip and
-// tool calls listed in id order.
+// tool calls listed in id order (0014 reads).
 func runRxDetailContract(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
 	contract(t, "GetRequestDetail/rx", func(ctx context.Context) error {
@@ -1034,7 +1034,7 @@ func runRxDetailContract(t *testing.T, store *Store, fx *contractFixture) {
 	})
 }
 
-// runRxInvocationContract covers the rx per-occurrence invocations:
+// runRxInvocationContract covers the rx per-occurrence invocations (0014):
 // the first carries id and arguments, the second tolerates NULLs.
 func runRxInvocationContract(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
@@ -1081,7 +1081,7 @@ func runDetailBoundaryContracts(t *testing.T, store *Store, fx *contractFixture)
 	})
 }
 
-// runLabelKeyContracts covers ListLabelKeys over the window
+// runLabelKeyContracts covers ListLabelKeys over the window (0004 data)
 // and the honest empty answer for an unknown org.
 func runLabelKeyContracts(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
@@ -1115,7 +1115,7 @@ func runLabelKeyContracts(t *testing.T, store *Store, fx *contractFixture) {
 	})
 }
 
-// runAPIKeyLabelWriteContract covers the plain api-key label write
+// runAPIKeyLabelWriteContract covers the plain api-key label write (0014)
 // with flags, verified directly against the row.
 func runAPIKeyLabelWriteContract(t *testing.T, store *Store, pool *pgxpool.Pool, fx *contractFixture) {
 	t.Helper()
@@ -1169,7 +1169,7 @@ func runAPIKeyLabelClearContract(t *testing.T, store *Store, pool *pgxpool.Pool,
 }
 
 // runAPIKeyLabelCASUnconditionalContract covers the CAS unconditional
-// write.
+// write (0014).
 func runAPIKeyLabelCASUnconditionalContract(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
 	contract(t, "UpdateAPIKeyLabelsPreconditioned", func(ctx context.Context) error {
@@ -1186,7 +1186,7 @@ func runAPIKeyLabelCASUnconditionalContract(t *testing.T, store *Store, fx *cont
 }
 
 // runAPIKeyLabelCASMatchContract covers the CAS expected-state success
-// path.
+// path (0014).
 func runAPIKeyLabelCASMatchContract(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
 	contract(t, "UpdateAPIKeyLabelsPreconditioned/match", func(ctx context.Context) error {
@@ -1205,7 +1205,7 @@ func runAPIKeyLabelCASMatchContract(t *testing.T, store *Store, fx *contractFixt
 	})
 }
 
-// runAPIKeyLabelCASErrorContracts covers the CAS failure modes:
+// runAPIKeyLabelCASErrorContracts covers the CAS failure modes (0014):
 // mismatch (returning the current state) and a vanished row.
 func runAPIKeyLabelCASErrorContracts(t *testing.T, store *Store, fx *contractFixture) {
 	t.Helper()
@@ -1299,7 +1299,7 @@ func reqPolicyEqual(t *testing.T, stored []byte, want any) bool {
 }
 
 // TestSQLContractRequests_LabelPolicy covers the org label policy CRUD
-// CRUD: the default fallback, upsert insert and conflict-update paths,
+// (0013): the default fallback, upsert insert and conflict-update paths,
 // org scoping and delete (including deleting an absent row).
 func TestSQLContractRequests_LabelPolicy(t *testing.T) {
 	pool := openAdminTestPool(t)
