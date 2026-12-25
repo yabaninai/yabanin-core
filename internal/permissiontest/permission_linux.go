@@ -39,7 +39,7 @@ func runRoot(t *testing.T, prepare func(string)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(exe, data, 0o700); err != nil { // #nosec G306 -- The dropped UID must execute a fixed basename in the private MkdirTemp directory.
+	if err := os.WriteFile(exe, data, 0o700); err != nil { // #nosec G306 G703 -- The dropped UID must execute a fixed basename in the private MkdirTemp directory.
 		t.Fatal(err)
 	}
 	// WriteFile's mode is narrowed by the umask; set the traversal bit explicitly.
