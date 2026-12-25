@@ -10,14 +10,15 @@ import (
 )
 
 func decodeFreshArgs(args []byte) (any, error) {
-	if !jsontext.Value(args).IsValid() {
-		return nil, errors.New("toolpolicy: invalid or ambiguous call arguments")
-	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, errors.New("toolpolicy: invalid call arguments")
+	// The strict jsontext validity check subsumes every v1 decode failure:
+	// the v1 scanner rejects only broken syntax and nesting beyond the same
+	// 10,000-level depth cap, both of which jsontext rejects as well. One
+	// gate therefore covers both decoders and carries one failure message.
+	if err := dec.Decode(&value); err != nil || !jsontext.Value(args).IsValid() {
+		return nil, errors.New("toolpolicy: invalid or ambiguous call arguments")
 	}
 	if !boundedArgumentNumbers(value) {
 		return nil, errors.New("toolpolicy: call argument number exceeds exact evaluation limits")
