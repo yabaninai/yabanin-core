@@ -105,7 +105,7 @@ func parseOpenAIChunkUsage(line []byte, sample *tokenSample, acceptSnapshot bool
 		next, err := decodeOpenAIUsage(chunk.Usage)
 		// Compact usage-only chunks cannot establish a measurement, but bad
 		// metering still invalidates a previously reported sample.
-		if acceptSnapshot || err != nil || next.empty() || !next.fitsStorage() {
+		if acceptSnapshot || badMetering(next, err) {
 			sample.mergeSnapshot(next, err)
 		}
 	}

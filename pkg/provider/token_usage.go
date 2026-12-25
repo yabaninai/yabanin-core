@@ -8,6 +8,9 @@ import (
 
 // tokenCount distinguishes an omitted member from an explicit zero. Null is
 // invalid, even for an optional count; an omitted optional count is legal.
+// A negative integer decodes with its value preserved: hostility is a
+// property of the numeric value, classified by the sample, not a malformed
+// JSON shape.
 type tokenCount struct {
 	value int64
 	seen  bool
@@ -18,8 +21,8 @@ func (c *tokenCount) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &n); err != nil {
 		return err
 	}
-	if n == nil || *n < 0 {
-		return errors.New("usage count must be a non-negative integer")
+	if n == nil {
+		return errors.New("usage count must be an integer, not null")
 	}
 	*c = tokenCount{value: *n, seen: true}
 	return nil
@@ -34,20 +37,52 @@ func (s tokenSample) fitsStorage() bool {
 	return max(s.input.value, s.output.value, s.read.value, s.creation.value) <= math.MaxInt32
 }
 
+// hostileCounts reports negative persisted counts. Hostility is a property
+// of the numeric value: non-streaming responses mirror such values verbatim
+// (source stays provider) so the terminal accounting gate refuses the
+// completion, while stream updates only invalidate the running sample.
+func (s tokenSample) hostileCounts() bool {
+	return s.input.value < 0 || s.output.value < 0 || s.read.value < 0 || s.creation.value < 0
+}
+
+// negativeTotal reports a negative wire total. Totals are not persisted and
+// never reach the bill, so a negative total only makes the sample
+// unavailable instead of classifying the response hostile.
+func (s tokenSample) negativeTotal() bool {
+	return s.total.seen && s.total.value < 0
+}
+
+// badMetering reports an update the gateway cannot trust: a decode error, an
+// empty object, a negative wire total, hostile numeric values, or any
+// persisted count beyond the request-log columns.
+func badMetering(next tokenSample, err error) bool {
+	return err != nil || next.empty() || next.negativeTotal() || next.hostileCounts() || !next.fitsStorage()
+}
+
 func (s tokenSample) usage() Usage {
-	if !s.input.seen || !s.output.seen || !s.fitsStorage() {
+	// Hostile numeric values are never demoted to absent usage: mirroring
+	// them verbatim lets the terminal accounting gate refuse the response.
+	if s.hostileCounts() {
+		return s.claimedUsage()
+	}
+	if !s.input.seen || !s.output.seen || s.negativeTotal() || !s.fitsStorage() {
 		return Usage{Source: UsageSourceNone}
 	}
+	return s.claimedUsage()
+}
+
+// claimedUsage reports the decoded counts exactly as they arrived.
+func (s tokenSample) claimedUsage() Usage {
 	return Usage{
 		PromptTokens: s.input.value, CompletionTokens: s.output.value, TotalTokens: s.total.value,
 		CacheReadTokens: s.read.value, CacheCreationTokens: s.creation.value, Source: UsageSourceProvider,
 	}
 }
 
+// foldedUsage folds the cumulative cache counters into the input count with
+// plain int64 arithmetic: a sum that exceeds the input range wraps negative
+// and is mirrored verbatim as hostile, never clamped into a bill.
 func (s tokenSample) foldedUsage() Usage {
-	if !s.fitsStorage() {
-		return Usage{Source: UsageSourceNone}
-	}
 	s.input.value += s.read.value + s.creation.value
 	return s.usage()
 }
@@ -70,10 +105,12 @@ func (s *tokenSample) mergeSnapshot(next tokenSample, err error) {
 
 // merge keeps omitted fields from earlier fragments. A bad authoritative
 // object clears the sample; only fresh valid counts can establish it again.
-// Cache counters are cumulative within one request: a snapshot reporting zero
-// must not erase a cache count already observed.
+// Hostile numeric values count as bad metering: a stream never bills or
+// relays a negative count, it only loses the measurement. Cache counters
+// are cumulative within one request: a snapshot reporting zero must not
+// erase a cache count already observed.
 func (s *tokenSample) merge(next tokenSample, err error) {
-	if err != nil || next.empty() || !next.fitsStorage() {
+	if badMetering(next, err) {
 		*s = tokenSample{}
 		return
 	}
