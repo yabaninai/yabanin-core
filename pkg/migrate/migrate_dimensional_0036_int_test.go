@@ -115,9 +115,11 @@ func TestRun_DimensionalLineageUpDownReupgrade(t *testing.T) {
 
 // dimensionalCycleRow is the comp-cycle row as text without the nullable
 // columns introduced after 0035, which are absent during the down state.
+// The stored integer second image arrived with 0045; it is derived from a
+// column the cycle does compare, so its absence in the down state is no loss.
 // CSV identity and method inputs keep their own NULL assertions; every
 // other column must survive the cycle bit-for-bit.
-const dimensionalCycleRow = `SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id', 'method_inputs']::text[])::text
+const dimensionalCycleRow = `SELECT (to_jsonb(dc) - ARRAY['corrects_event_id', 'csv_external_id', 'method_inputs', 'event_time_unix_i']::text[])::text
  FROM dimensional_components dc WHERE dc.component_id = 'comp-cycle'`
 
 func requireCSVIdentityNullRows(t *testing.T, ctx context.Context, p *pgxpool.Pool) {

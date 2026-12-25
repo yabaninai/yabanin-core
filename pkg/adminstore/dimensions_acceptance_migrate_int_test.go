@@ -6,8 +6,9 @@ package adminstore
 // database driven by the real runner: upgrade to the head, store through the
 // real store, downgrade one step, re-upgrade, and read back through a fresh
 // store. The columns version 0035 does not carry — the lineage binding, the
-// CSV identity and the method input binding — are the only ones absent at
-// the down version; every other column of every row, and the monetary data,
+// CSV identity, the method input binding and the 0045 integer second image —
+// are the only ones absent at the down version; every other column of every
+// row, and the monetary data,
 // survive bit-for-bit, and the single-candidate backfill — never a guess —
 // restores lineage.
 
@@ -143,7 +144,7 @@ func cycleDownKeepsRowsAndMoney(t *testing.T, world *acceptanceWorld, connStr st
 	ctx := context.Background()
 	// Only the columns version 0035 does not carry are excluded; each one
 	// keeps its own NULL assertion at the head.
-	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id", "method_inputs"}
+	columnsAbsentAtDownVersion := []string{"corrects_event_id", "csv_external_id", "method_inputs", "event_time_unix_i"}
 	rowsAWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgA, columnsAbsentAtDownVersion)
 	rowsBWithoutLaterColumns := acceptanceRowsDigest(t, ctx, world.pool, world.orgB, columnsAbsentAtDownVersion)
 

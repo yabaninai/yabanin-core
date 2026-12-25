@@ -25,7 +25,7 @@ func TestRun_DimensionalReportsUpDownReupgrade(t *testing.T) {
 
 	up, err := Run(ctx, dsn, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 44, up.Version)
+	require.EqualValues(t, 45, up.Version)
 	assertReportCascades(t, ctx, pool)
 	seedDimensionalAndMoneyRow(t, ctx, pool)
 	var org string
@@ -42,7 +42,7 @@ func TestRun_DimensionalReportsUpDownReupgrade(t *testing.T) {
 
 	up, err = Run(ctx, dsn, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 44, up.Version)
+	require.EqualValues(t, 45, up.Version)
 	requireReportMigrationRows(t, ctx, pool, 0)
 	assertReportMigrationObservation(t, ctx, pool, org)
 }
