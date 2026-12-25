@@ -51,8 +51,8 @@ func checkDimensionalPlan(t *testing.T, store *Store, org string, q DimensionalR
 	q.Slice = tc.slice
 	q.To = q.From.Add(time.Duration(tc.seconds)*time.Second - time.Nanosecond)
 	args := dimensionalReportArgs(org, q)
-	ceiling := dimensionalPlanCeiling(t, store, org, reportRangeBaselineSQL, reportRangeBaselineArgs(args), tc.scanned)
-	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args)
+	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args, "product")
+	ceiling := dimensionalPlanCeiling(t, store, org, reportRangeBaselineSQL, reportRangeBaselineArgs(args), tc.scanned, "range baseline")
 	require.Equal(t, tc.rows, plan.Rows)
 	assertDimensionalRangeWork(t, plan, ceiling, tc.scanned)
 	if tc.capExceeded {
@@ -119,6 +119,8 @@ FROM generate_series(0, 16383) g`, org, reportPlanRequest)
 }
 
 // The baseline projects the same heap payload so an index-only baseline cannot understate range work.
+// Its bounds are the exact (unix, nanos) row carrier the window index seeks, so a passing baseline
+// is a bounded index seek and the ceiling it establishes is honest.
 const reportRangeBaselineSQL = `SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
  d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
  d.event_time_unix, d.lifecycle, d.corrects_event_id, d.corrects_component_id
@@ -143,6 +145,8 @@ type dimensionalExplainNode struct {
 	Subplan   string                   `json:"Subplan Name"`
 	Index     string                   `json:"Index Name"`
 	IndexCond string                   `json:"Index Cond"`
+	Filter    string                   `json:"Filter"`
+	PlanRows  int                      `json:"Plan Rows"`
 	Hit       int                      `json:"Shared Hit Blocks"`
 	Read      int                      `json:"Shared Read Blocks"`
 	Rows      int                      `json:"Actual Rows"`
@@ -167,13 +171,51 @@ func (n dimensionalExplainNode) blocks() int { return n.Hit + n.Read }
 
 func (n dimensionalExplainNode) rejected() int { return (n.Removed + n.Rechecked) * n.Loops }
 
+// logPlanTree prints one compact line per plan node so a plan-contract
+// failure can be diagnosed from the test log without re-running EXPLAIN.
+func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode) {
+	t.Helper()
+	desc := n.Type
+	if n.Relation != "" {
+		desc += " on " + n.Relation
+		if n.Alias != "" && n.Alias != n.Relation {
+			desc += " as " + n.Alias
+		}
+	}
+	if n.CTE != "" {
+		desc += " [cte " + n.CTE + "]"
+	}
+	if n.Subplan != "" {
+		desc += " [subplan " + n.Subplan + "]"
+	}
+	if n.Index != "" {
+		desc += " via " + n.Index
+	}
+	extra := ""
+	if n.IndexCond != "" {
+		extra += " index-cond={" + n.IndexCond + "}"
+	}
+	if n.Filter != "" {
+		extra += " filter={" + n.Filter + "}"
+	}
+	t.Logf("%s%s plan-rows=%d rows=%d loops=%d blocks=%d removed=%d rechecked=%d%s",
+		label+strings.Repeat("  ", depth), desc, n.PlanRows, n.Rows, n.Loops, n.blocks(), n.Removed, n.Rechecked, extra)
+	for _, child := range n.Plans {
+		logPlanTree(t, "", depth+1, child)
+	}
+}
+
 // In the pinned PG16 stand, take the max of three independent baseline scans per case.
 // Four extra blocks allow one index descent plus a heap-page touch; no extra residual rows are allowed.
-func dimensionalPlanCeiling(t *testing.T, store *Store, org, query string, args []any, rows int) int {
+func dimensionalPlanCeiling(t *testing.T, store *Store, org, query string, args []any, rows int, label string) int {
 	t.Helper()
 	var peak int
-	for range 3 {
-		p := explainDimensionalReport(t, store, org, query, args)
+	for i := range 3 {
+		seen := label
+		if i > 0 {
+			seen = ""
+		}
+		p := explainDimensionalReport(t, store, org, query, args, seen)
 		require.Equal(t, rows, p.Rows)
 		assertDimensionalBaselineSeek(t, p)
 		peak = max(peak, p.blocks())
@@ -221,7 +263,7 @@ func dimensionalPlanUsesKey(scans []dimensionalExplainNode, key string) bool {
 
 func assertDimensionalHistoryWork(t *testing.T, store *Store, org string, q DimensionalReportQuery, plan dimensionalExplainNode) {
 	t.Helper()
-	ceiling := dimensionalPlanCeiling(t, store, org, reportHistoryBaselineSQL, []any{org, reportPlanRequest}, 1)
+	ceiling := dimensionalPlanCeiling(t, store, org, reportHistoryBaselineSQL, []any{org, reportPlanRequest}, 1, "history baseline")
 	scans := plan.matching(func(n dimensionalExplainNode) bool { return n.Relation == "request_logs" && n.Loops > 0 })
 	require.Len(t, scans, 1)
 	scan := scans[0]
@@ -263,7 +305,7 @@ func assertDimensionalNoDownstreamWork(t *testing.T, plan dimensionalExplainNode
 	require.Equal(t, 10_001, relations[0].Rows)
 }
 
-func explainDimensionalReport(t *testing.T, store *Store, org, query string, args []any) dimensionalExplainNode {
+func explainDimensionalReport(t *testing.T, store *Store, org, query string, args []any, label string) dimensionalExplainNode {
 	t.Helper()
 	ctx := t.Context()
 	var raw []byte
@@ -274,5 +316,8 @@ func explainDimensionalReport(t *testing.T, store *Store, org, query string, arg
 	var plans []struct{ Plan dimensionalExplainNode }
 	require.NoError(t, json.Unmarshal(raw, &plans))
 	require.Len(t, plans, 1)
+	if label != "" {
+		logPlanTree(t, label+": ", 0, plans[0].Plan)
+	}
 	return plans[0].Plan
 }
