@@ -2,20 +2,20 @@
 
 package migrate
 
-// 0035_dimensional_components lifecycle audit on a disposable database
-// (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
-//   - the up applies cleanly on a fresh install and creates the table with
-//     its FORCE RLS posture and closed-set CHECKs (the install runs through
-//     later dimensional migrations and lands at the embedded head),
-//   - the down (to 0034) is the structural reverse: it removes the 0036
-//     lineage structure (binding column and lookup index) on the way and
-//     drops the table,
-//   - re-upgrading restores it, and a pre-existing request_logs row — the
-//     monetary read contract — survives the whole cycle bit-for-bit via the
-//     row_to_json snapshot (created_at/updated_at included).
+// dimensional_components final-shape audit on a disposable database
+// (Docker/testcontainers, same gate as the other dimensional audits):
+//   - the squashed baseline installs the table with its FORCE RLS posture
+//     and the org_isolation policy,
+//   - the closed-set CHECKs hold for ordinary writers (an outside boundary,
+//     precision or lifecycle value is rejected with the named constraint),
+//   - the monetary read contract: request_logs is never referenced by the
+//     dimensional structure, so a further dimensional write leaves the
+//     money row bit-for-bit identical, with the row_to_json snapshot
+//     carrying the timestamps (created_at/updated_at included).
 //
-// Scope note: 0035 is expand-phase and additive; request_logs is never
-// referenced by either direction, which is exactly what the snapshot proves.
+// The 2026-12-25 squash folded the 0035 expansion into the 0001_init
+// baseline, so the old down-to-0034/re-upgrade cycle has no target left:
+// the final shape below is what a fresh install gets.
 
 import (
 	"context"
@@ -24,14 +24,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
-// TestRun_DimensionalComponentsUpDownReupgrade runs the 0035 cycle against
-// a fresh container.
-func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
+// TestRun_DimensionalComponentsFinalShape pins the baseline's
+// dimensional_components posture against a fresh container.
+func TestRun_DimensionalComponentsFinalShape(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -40,7 +41,7 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 		testpostgres.WithUsername("postgres"),
 		testpostgres.WithPassword("postgres"),
 	)
-	require.NoError(t, err, "docker/testcontainers must be available for the 0035 cycle audit")
+	require.NoError(t, err, "docker/testcontainers must be available for the dimensional final-shape audit")
 	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 
 	host, err := container.Host(ctx)
@@ -57,14 +58,48 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 45, up1.Version)
+	require.EqualValues(t, int64(jointScenario.headVersion), up1.Version,
+		"the fresh install must land at the current head")
 	requireTableExists(t, connStr, "dimensional_components")
+
+	p := mustPool(t, connStr)
+
+	// FORCE RLS posture: org-scoped rows are isolated even for the table
+	// owner, through the org_isolation policy.
+	var rowLevel, forced bool
+	require.NoError(t, p.QueryRow(ctx,
+		`SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
+		 JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = 'public' AND c.relname = 'dimensional_components'`).
+		Scan(&rowLevel, &forced))
+	require.True(t, rowLevel && forced, "dimensional rows are isolated by organization even for the table owner")
+	var policies int
+	require.NoError(t, p.QueryRow(ctx,
+		`SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'dimensional_components'`).
+		Scan(&policies))
+	require.Equal(t, 1, policies, "the org_isolation policy must be installed")
 
 	// Seed: one dimensional row and one monetary request_logs row (with an
 	// explicit home_region: the raw insert bypasses the GUC default).
-	p := mustPool(t, connStr)
 	seedDimensionalAndMoneyRow(t, ctx, p)
 
+	// Closed-set CHECKs: each enum-ish column rejects an outside value with
+	// its named constraint.
+	for _, tc := range []struct{ column, value, constraint string }{
+		{"boundary", "bogus", "dimensional_components_boundary_check"},
+		{"precision_kind", "bogus", "dimensional_components_precision_check"},
+		{"lifecycle", "bogus", "dimensional_components_lifecycle_check"},
+	} {
+		_, err = p.Exec(ctx, fmt.Sprintf(
+			`UPDATE dimensional_components SET %s = $1 WHERE component_id = 'comp-cycle'`, tc.column), tc.value)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr, "%s must reject the outside value %q", tc.column, tc.value)
+		require.Equal(t, "23514", pgErr.Code, "%s violation must be a check_violation", tc.column)
+		require.Equal(t, tc.constraint, pgErr.ConstraintName)
+	}
+
+	// The monetary read contract: a further dimensional write leaves the
+	// money row bit-for-bit identical, and row_to_json keeps the timestamps.
 	var dimRow, moneyRow string
 	require.NoError(t, p.QueryRow(ctx,
 		`SELECT row_to_json(dc)::text FROM dimensional_components dc
@@ -72,34 +107,27 @@ func TestRun_DimensionalComponentsUpDownReupgrade(t *testing.T) {
 	require.NoError(t, p.QueryRow(ctx,
 		`SELECT row_to_json(rl)::text FROM request_logs rl
 		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRow))
-
-	// Down to 0034: the dimensional table is gone, the money row survives.
-	down1, err := Down(ctx, connStr, "sg", 34)
-	require.NoError(t, err, "downgrade to 0034 should succeed")
-	require.EqualValues(t, 34, down1.Version)
-	requireTableMissing(t, ctx, p, "dimensional_components",
-		"the 0035 down must drop the table (structural reverse)")
-	var moneyRowAfterDown string
+	require.Contains(t, moneyRow, `"created_at":`,
+		"the snapshot must carry the row's timestamps")
+	_, err = p.Exec(ctx, `INSERT INTO dimensional_components
+		(org_id, tenant_id, event_id, component_id, request_id, meter, unit, quantity_text,
+		 source_kind, source_ref, method, factor_version, event_time_unix, event_time_nanos,
+		 effective_time_unix, effective_time_nanos, boundary, precision_kind, lifecycle)
+		SELECT org_id, 'tenant-cycle', 'evt-cycle-2', 'comp-cycle-2', 'req-cycle', 'usage.cost', 'USD', '0.03',
+		 'gateway', 'resp-body', 'provider-report', 'tariff-2026-11', 1795515330, 123456789,
+		 1795515330, 123456789, 'measurement', 'exact', 'provisional'
+		FROM dimensional_components WHERE component_id = 'comp-cycle'`)
+	require.NoError(t, err, "a second dimensional observation must be admitted")
+	var dimRowAfter, moneyRowAfter string
+	require.NoError(t, p.QueryRow(ctx,
+		`SELECT row_to_json(dc)::text FROM dimensional_components dc
+		 WHERE dc.component_id = 'comp-cycle'`).Scan(&dimRowAfter))
 	require.NoError(t, p.QueryRow(ctx,
 		`SELECT row_to_json(rl)::text FROM request_logs rl
-		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRowAfterDown))
-	require.Equal(t, moneyRow, moneyRowAfterDown, "request_logs must survive the 0035 down unchanged")
-
-	// Re-upgrade to the embedded head: the table is back (empty), the money row
-	// is still bit-for-bit identical — created_at/updated_at untouched.
-	up2, err := Run(ctx, connStr, "sg")
-	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 45, up2.Version)
-	requireTableExists(t, connStr, "dimensional_components")
-	var dimCount int64
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT count(*) FROM dimensional_components`).Scan(&dimCount))
-	require.Zero(t, dimCount, "the re-upgraded table starts empty (down deleted its rows)")
-	var moneyRowAfterUp string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT row_to_json(rl)::text FROM request_logs rl
-		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRowAfterUp))
-	require.Equal(t, moneyRow, moneyRowAfterUp, "request_logs must survive the whole cycle unchanged")
+		 WHERE rl.request_id = 'req-cycle'`).Scan(&moneyRowAfter))
+	require.Equal(t, dimRow, dimRowAfter, "the seeded dimensional row must be untouched by the second write")
+	require.Equal(t, moneyRow, moneyRowAfter,
+		"request_logs must be untouched by dimensional writes (the monetary read contract)")
 }
 
 // seedDimensionalAndMoneyRow inserts one row per table with frozen literals.

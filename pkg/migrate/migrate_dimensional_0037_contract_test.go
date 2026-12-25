@@ -1,43 +1,43 @@
 package migrate
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
-// This checks the shipped SQL text, not PostgreSQL behavior or privileges.
+// TestDimensionalMetersSQLContract — the shipped SQL text of the
+// dimensional_meters final shape (embedded baseline, byte-synced with
+// migrations/ by TestEmbeddedMigrationsInSyncWithRoot), not PostgreSQL
+// behavior or privileges.
 func TestDimensionalMetersSQLContract(t *testing.T) {
-	up, err := os.ReadFile("migrations/0037_dimensional_meters.up.sql")
+	up, err := migrationsFS.ReadFile("migrations/0001_init.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
+	upSQL := string(up)
 	for _, clause := range []string{
-		"PRIMARY KEY (org_id, meter, version)",
+		"CREATE TABLE public.dimensional_meters (",
+		"CONSTRAINT dimensional_meters_org_id_fkey FOREIGN KEY (org_id)",
 		"REFERENCES public.organizations (id) ON DELETE CASCADE",
-		"CHECK (version > 0)",
+		"CONSTRAINT dimensional_meters_boundary_check",
 		"CHECK (boundary = ANY (ARRAY['measurement'::text, 'allocation'::text]))",
+		"CONSTRAINT dimensional_meters_version_check",
+		"CHECK (version > 0)",
 		"ALTER TABLE public.dimensional_meters ENABLE ROW LEVEL SECURITY;",
 		"ALTER TABLE public.dimensional_meters FORCE ROW LEVEL SECURITY;",
+		"CREATE POLICY org_isolation ON public.dimensional_meters",
 		"USING ((org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid))",
 		"WITH CHECK ((org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid))",
 	} {
-		if !strings.Contains(string(up), clause) {
-			t.Errorf("0037 up missing %q", clause)
+		if !strings.Contains(upSQL, clause) {
+			t.Errorf("baseline up is missing the dimensional_meters fragment %q", clause)
 		}
 	}
-	down, err := os.ReadFile("migrations/0037_dimensional_meters.down.sql")
+	down, err := migrationsFS.ReadFile("migrations/0001_init.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var statements []string
-	for _, line := range strings.Split(string(down), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "--") {
-			statements = append(statements, line)
-		}
-	}
-	if strings.Join(statements, " ") != "DROP TABLE IF EXISTS public.dimensional_meters;" {
-		t.Fatalf("unexpected 0037 down statements: %q", statements)
+	if !strings.Contains(string(down), "DROP TABLE IF EXISTS public.dimensional_meters CASCADE;") {
+		t.Fatal("the baseline down must drop dimensional_meters (structural reverse)")
 	}
 }

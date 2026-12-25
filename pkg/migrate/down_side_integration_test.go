@@ -16,16 +16,17 @@ import (
 
 // TestRun_DownLeavesDeletedDataDeleted is the live (real-Postgres) arm of the
 // packet's negative scenario: a down migration never restores deleted data.
-// The observable result — a probe row seeded into a table owned by an
-// incremental migration disappears across down → re-up and comes back in no
-// form, while the structure does:
+// The observable result — a probe row seeded into a baseline-owned table
+// disappears across down → re-up and comes back in no form, while the
+// structure does:
 //
 //  1. full upgrade to the embedded head (version pinned to
 //     jointScenario.headVersion, like TestRun_CleanInstallSeedRegression);
-//  2. seed a probe row into guard_pack_state (introduced by 0013, a plain
-//     single-row table with no FK or RLS dimension);
-//  3. downgrade to version 12 — the 0013 down drops the table, the probe
-//     row is gone;
+//  2. seed a probe row into guard_pack_state (created by the 0001 baseline
+//     itself, a plain single-row table with no FK or RLS dimension);
+//  3. downgrade to version 0 — the only downgrade target in the squashed
+//     set; the baseline down drops the table (CASCADE), the probe row is
+//     gone;
 //  4. re-upgrade — the structure returns;
 //  5. the probe row does NOT: the table exists and is empty, proving the
 //     down is a structural reverse and nothing in the migration set
@@ -33,9 +34,9 @@ import (
 //
 // The static half of the guard (no data-restoring statement classes in any
 // down file) is TestDownMigrationsNeverRestoreData; this test proves the
-// runtime behavior those classes forbid. If the embedded head moves past 15,
-// step 1 fails loudly and the probe versions must be re-pinned in the same
-// change that grows the set (same posture as the README head pin).
+// runtime behavior those classes forbid. If the embedded head moves, step 1
+// fails loudly and the probe versions must be re-pinned in the same change
+// that grows the set (same posture as the README head pin).
 func TestRun_DownLeavesDeletedDataDeleted(t *testing.T) {
 	if dups := duplicateUpVersions(); len(dups) > 0 {
 		t.Skipf("skipping: embedded migrations have duplicate version(s) %s — fix the numbering first", dups)
@@ -67,7 +68,7 @@ func TestRun_DownLeavesDeletedDataDeleted(t *testing.T) {
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
 	require.Equal(t, int64(jointScenario.headVersion), up1.Version,
-		"embedded head moved: re-pin the probe versions (0013 table, down target 12) in the same change")
+		"embedded head moved: re-pin the probe versions in the same change")
 
 	// 2) Seed the probe row the scenario will require to stay deleted.
 	p, err := pgxpool.New(ctx, connStr)
@@ -78,17 +79,14 @@ func TestRun_DownLeavesDeletedDataDeleted(t *testing.T) {
 	require.NoError(t, err, "seeding the probe row into guard_pack_state must succeed")
 	requireRowCount(t, ctx, p, "guard_pack_state", 1, "after seeding")
 
-	// 3) Downgrade to 12: the 0013 down drops the probe table; the set below
-	// the target must survive and the set above must be gone — down removes
-	// exactly what it says (no overshoot past the requested version).
-	down1, err := Down(ctx, connStr, "sg", 12)
-	require.NoError(t, err, "downgrade to version 12 should succeed")
-	require.Equal(t, int64(12), down1.Version, "version should be 12 after the downgrade")
+	// 3) Downgrade to 0: the only downgrade target in the squashed set. The
+	// baseline down drops the whole structure — down removes exactly what it
+	// says, and nothing survives below the target.
+	down1, err := Down(ctx, connStr, "sg", 0)
+	require.NoError(t, err, "downgrade to version 0 should succeed")
+	require.Equal(t, int64(0), down1.Version, "version should be 0 after the downgrade")
 	requireTableMissing(t, ctx, p, "guard_pack_state",
-		"the 0013 down must drop the table (structural reverse)")
-	// The 0012 tables must survive a downgrade to 12 — reverting stops at the
-	// requested version, it does not bulldoze past it.
-	requireTableExists(t, connStr, "sso_group_role_rules")
+		"the baseline down must drop the table (structural reverse)")
 
 	// 4) Re-upgrade: the structure returns.
 	up2, err := Run(ctx, connStr, "sg")

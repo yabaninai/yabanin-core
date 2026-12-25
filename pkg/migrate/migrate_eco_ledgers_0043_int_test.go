@@ -2,15 +2,17 @@
 
 package migrate
 
-// 0043_eco_units_carbon_credits lifecycle audit on a disposable database
-// (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
-//   - the up adds the eco unit and certificate tables with their FORCE RLS
-//     posture and named organization foreign keys,
+// 0043_eco_units_carbon_credits final-shape audit on a disposable database
+// (Docker/testcontainers, same gate as the other dimensional audits):
+//   - the squashed baseline installs the eco unit and certificate tables
+//     with their FORCE RLS posture and named organization foreign keys,
 //   - a constrained login sees each ledger's rows only inside its
 //     organization, and moves a certificate only there,
-//   - the immutability and no-delete triggers hold for ordinary writers,
-//   - the down to 0042 removes both and keeps every component quantity,
-//   - the re-upgrade restores empty structure.
+//   - the immutability and no-delete triggers hold for ordinary writers.
+//
+// The 2026-12-25 squash folded the 0043 expansion into the 0001_init
+// baseline, so the old down-to-0042/re-upgrade cycle has no target left:
+// the final shape below is what a fresh install gets.
 
 import (
 	"context"
@@ -27,9 +29,9 @@ import (
 // retirement, spelled here so the probe runs exactly that statement.
 const ledgerCycleRetire = `UPDATE carbon_credit_certificates SET status = $4, retirement_evidence_digest = $5, retired_at = $6 WHERE org_id = $1 AND registry_id = $2 AND serial = $3 AND status = $7`
 
-// TestRun_EcoLedgersUpDownReupgrade runs the 0043 cycle against a fresh
-// container.
-func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
+// TestRun_EcoLedgersFinalShape pins the baseline's eco ledgers against a
+// fresh container.
+func TestRun_EcoLedgersFinalShape(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -38,7 +40,7 @@ func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
 		testpostgres.WithUsername("postgres"),
 		testpostgres.WithPassword("postgres"),
 	)
-	require.NoError(t, err, "docker/testcontainers must be available for the 0043 cycle audit")
+	require.NoError(t, err, "docker/testcontainers must be available for the eco-ledger final-shape audit")
 	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	connStr := dimensional0038Connection(t, ctx, container)
 	p := mustPool(t, connStr)
@@ -46,7 +48,7 @@ func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 45, up1.Version, "the fresh install must land at the current head")
+	require.EqualValues(t, int64(jointScenario.headVersion), up1.Version, "the fresh install must land at the current head")
 	for _, table := range []string{"eco_units", "carbon_credit_certificates"} {
 		requireTableExists(t, connStr, table)
 		requireLedgerTableScoped(t, ctx, p, table)
@@ -72,30 +74,6 @@ func TestRun_EcoLedgersUpDownReupgrade(t *testing.T) {
 	probe := ledgerRLSProbe(t, ctx, p, connStr)
 	requireLedgerRowsScopedToOrganization(t, ctx, probe, orgID)
 	requireCertificateRetirementScopedToOrganization(t, ctx, probe, orgID)
-
-	// Down to 0042: both ledgers are gone, component quantities stay.
-	down1, err := Down(ctx, connStr, "sg", 42)
-	require.NoError(t, err, "downgrade to 0042 should succeed")
-	require.EqualValues(t, 42, down1.Version)
-	requireTableMissing(t, ctx, p, "eco_units", "the 0043 down must drop the unit ledger")
-	requireTableMissing(t, ctx, p, "carbon_credit_certificates", "the 0043 down must drop the certificate ledger")
-	var quantity string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT quantity_text FROM dimensional_components WHERE component_id = 'comp-cycle'`).Scan(&quantity))
-	require.Equal(t, "0.02", quantity, "a downgrade must keep component quantities")
-
-	up2, err := Run(ctx, connStr, "sg")
-	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 45, up2.Version)
-	for table, count := range map[string]string{
-		"eco_units":                  `SELECT count(*) FROM eco_units`,
-		"carbon_credit_certificates": `SELECT count(*) FROM carbon_credit_certificates`,
-	} {
-		requireTableExists(t, connStr, table)
-		var rows int64
-		require.NoError(t, p.QueryRow(ctx, count).Scan(&rows))
-		require.Zero(t, rows, table+": a down never restores data")
-	}
 }
 
 // requireLedgerTableScoped pins one ledger table's posture: FORCE row

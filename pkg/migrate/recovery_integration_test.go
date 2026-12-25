@@ -17,37 +17,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Recovery narrative on real stands: interruption, retry, resume, and
-// operator-assisted recovery of the schema-ownership seams, each staged the
-// honest way — the states a real interrupted deployment produces, created by
-// the driver itself rather than hand-made bookkeeping edits:
+// Recovery narrative on real stands: failure, refusal, operator-assisted
+// recovery, and the full down/up cycle across the schema-ownership seams,
+// each staged the honest way — the states a real interrupted deployment
+// produces, created by the driver itself rather than hand-made bookkeeping
+// edits:
 //
-//  1. an apply interrupted between versions (schema at a subset boundary,
-//     clean bookkeeping) resumes through the shipped runner to the embedded
-//     head with the pre-interruption probe data intact, the incremental
-//     structures completed, and nothing duplicated across the retry;
-//  2. a migration that fails mid-apply leaves the driver's own dirty record
-//     (version marked before execution, never cleaned after failure); the
-//     shipped runner refuses loudly on it, and after the operator clears the
-//     dirty position (the `migrate force` recovery, against the true schema
-//     position) the resume completes without re-running committed steps;
-//  3. a revert that fails mid-down leaves the same honest dirty record at
-//     the partially reverted position; the force-then-retry recovery lands
-//     exactly on the requested target, and the re-upgrade brings the
-//     dropped structure back empty.
+//  1. an apply that fails mid-flight (a poisoned 0001 up the server rejects
+//     before its first real statement) leaves the driver's own dirty record
+//     (version marked before execution, never cleaned after failure) and no
+//     partial structures; the shipped runner refuses loudly on it, and after
+//     the operator clears the dirty position to the true schema position
+//     (the `migrate force` recovery) the re-run applies the baseline cleanly;
+//  2. a revert that fails mid-down leaves the same honest dirty record on
+//     the requested target position, with the structure untouched; the
+//     force-then-retry recovery lands exactly on the requested target, and
+//     the re-upgrade brings the dropped structure back empty.
 //
 // The single-row bookkeeping contract pinned by the boundary corpus
 // (exactly one schema_migrations row at every versioned position) is asserted
 // at every step. Docker is a hard prerequisite: the stands are not skipped.
-// If the embedded head moves past 15, the version probes must be re-pinned
-// in the same change.
+//
+// The 2026-12-25 squash collapsed the 45-migration chain into the single
+// 0001_init pair, so the between-versions interruption class (a partial
+// subset applied, the shipped runner resuming from a clean intermediate
+// boundary) has no target left: there is no mid-chain position to interrupt
+// at, and the resume test was retired with it. If the embedded head moves,
+// the version probes must be re-pinned in the same change.
 
 // extractEmbeddedSubset writes the embedded migration pairs through the named
 // version (inclusive) into a fresh temp directory — the same file:// source
-// shape the shipped runner builds — and returns the source URL. Reserved-absent
-// versions (the reservedGaps set in mirror_numbering_test.go — 0018/0019 carry
-// no files) contribute nothing; the pair-count assertion is therefore per
-// PRESENT version, not per version number.
+// shape the shipped runner builds — and returns the source URL. A
+// reserved-absent version (a reservedGaps entry in mirror_numbering_test.go,
+// currently none) would contribute nothing; the pair-count assertion is
+// therefore per PRESENT version, not per version number.
 func extractEmbeddedSubset(t *testing.T, through int) string {
 	t.Helper()
 	tmpDir := t.TempDir()
@@ -125,61 +128,13 @@ func requireBookkeeping(t *testing.T, ctx context.Context, pool *pgxpool.Pool, w
 	require.Equal(t, wantDirty, dirty, append([]interface{}{"bookkeeping dirty flag"}, msgAndArgs...)...)
 }
 
-// TestRun_ResumesInterruptedApplyWithoutDuplicatesOrLosses — the apply
-// interrupted between versions: schema at the subset boundary, clean
-// bookkeeping, probe data in a baseline table — then the shipped runner
-// resumes to the embedded head and a retry is a no-op. No probe row is
-// duplicated or lost anywhere on the path.
-func TestRun_ResumesInterruptedApplyWithoutDuplicatesOrLosses(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
-	defer cancel()
-
-	dsn, pool, _ := spinBaselineStand(t, ctx)
-
-	// Interruption: the apply stops after the subset through version 5 —
-	// exactly the on-disk state of a deployment killed between versions.
-	subset := subsetMigrator(t, ctx, dsn, extractEmbeddedSubset(t, 5))
-	require.NoError(t, subset.Up(), "applying the subset through version 5 must succeed")
-	requireBookkeeping(t, ctx, pool, 5, false)
-
-	// Probe data written while the deployment was mid-flight.
-	_, err := pool.Exec(ctx,
-		`INSERT INTO organizations (name, slug) VALUES ('Recovery Org', 'recovery-org')`)
-	require.NoError(t, err, "seeding the recovery probe row must succeed")
-	requireRowCount(t, ctx, pool, "organizations", 1, "before the resume")
-
-	// Resume: the shipped runner takes the stand from 5 to the head in one
-	// call, over the interrupted position.
-	res, err := Run(ctx, dsn, "sg")
-	require.NoError(t, err, "the resume must complete the interrupted apply")
-	require.Equal(t, int64(jointScenario.headVersion), res.Version,
-		"embedded head moved: re-pin the recovery probes in the same change")
-	require.Equal(t, 1, res.Applied, "the single-row bookkeeping contract must hold after the resume")
-
-	// No losses: the probe row survived; the incremental structures the
-	// interrupted run had not reached are completed.
-	requireRowCount(t, ctx, pool, "organizations", 1,
-		"the probe row must survive the resume untouched")
-	requireTableExists(t, dsn, "guard_pack_state")
-	requireTableExists(t, dsn, "principal_delegations")
-
-	// Retry: a second Run is a no-op, the probe row is not duplicated, and
-	// the bookkeeping row stays exactly one.
-	retry, err := Run(ctx, dsn, "sg")
-	require.NoError(t, err, "the retry must be an idempotent no-op")
-	require.Equal(t, int64(jointScenario.headVersion), retry.Version)
-	require.Equal(t, 1, retry.Applied)
-	requireRowCount(t, ctx, pool, "organizations", 1,
-		"the retry must not duplicate the probe row")
-	requireBookkeeping(t, ctx, pool, int64(jointScenario.headVersion), false)
-}
-
-// TestRun_RecoversAfterRealFailedMigration — a migration that fails mid-apply
-// (a poisoned 0006 the server rejects before its first real statement): the
-// driver records version 6 dirty and never cleans it. The shipped runner
-// refuses loudly, the operator clears the dirty position with the force
-// recovery against the true schema position (5), and the resume completes
-// without re-running any committed step or losing the probe data.
+// TestRun_RecoversAfterRealFailedMigration — an apply that fails mid-flight
+// (a poisoned 0001 up the server rejects before its first real statement):
+// the driver records version 1 dirty and never cleans it, and no structure
+// of the baseline exists. The shipped runner refuses loudly, the operator
+// clears the dirty position with the force recovery against the true schema
+// position (0 — nothing applied), and the re-run applies the baseline
+// cleanly.
 func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
@@ -189,55 +144,48 @@ func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 	// The honest crash: golang-migrate marks the version dirty before running
 	// the file and leaves it dirty when the file fails.
 	poisoned := subsetMigrator(t, ctx, dsn,
-		corruptEmbeddedSubsetFile(t, 6, "0006_batch_files.up.sql"))
-	require.Error(t, poisoned.Up(), "the poisoned 0006 must fail the apply mid-run")
-	requireBookkeeping(t, ctx, pool, 6, true,
+		corruptEmbeddedSubsetFile(t, jointScenario.headVersion, "0001_init.up.sql"))
+	require.Error(t, poisoned.Up(), "the poisoned 0001 must fail the apply mid-run")
+	requireBookkeeping(t, ctx, pool, 1, true,
 		"the failed apply must leave the driver's own dirty record")
 
 	// The crashed apply must not have executed any statement of the poisoned
-	// file: the 0006 structures are absent (the failed file rolled back whole).
-	requireTableMissing(t, ctx, pool, "batch_files",
+	// file: no baseline structure exists (the failed file rolled back whole).
+	requireTableMissing(t, ctx, pool, "guard_pack_state",
 		"the rejected migration file must leave no partial structures")
 
-	// Probe data written while the deployment was broken.
-	_, err := pool.Exec(ctx,
-		`INSERT INTO organizations (name, slug) VALUES ('Broken Apply Org', 'broken-apply-org')`)
-	require.NoError(t, err)
-	requireRowCount(t, ctx, pool, "organizations", 1, "before the recovery")
-
 	// The shipped runner refuses loudly on the dirty record: no auto-heal.
-	_, err = Run(ctx, dsn, "sg")
+	_, err := Run(ctx, dsn, "sg")
 	require.Error(t, err, "the runner must refuse a dirty database")
-	require.Contains(t, err.Error(), "Dirty database version 6",
+	require.Contains(t, err.Error(), "Dirty database version 1",
 		"the refusal must name the dirty position")
-	requireBookkeeping(t, ctx, pool, 6, true,
+	requireBookkeeping(t, ctx, pool, 1, true,
 		"the refusal must not auto-heal the dirty record")
 
 	// Operator recovery: force the bookkeeping back to the true schema
-	// position (the `migrate force 5` step), then resume through the shipped
-	// runner.
+	// position (the `migrate force 0` step — nothing applied yet), then
+	// re-run through the shipped runner.
 	full := subsetMigrator(t, ctx, dsn, extractEmbeddedSubset(t, jointScenario.headVersion))
-	require.NoError(t, full.Force(5), "the force recovery must clear the dirty position")
-	requireBookkeeping(t, ctx, pool, 5, false)
+	require.NoError(t, full.Force(0), "the force recovery must clear the dirty position")
+	requireBookkeeping(t, ctx, pool, 0, false)
 
 	res, err := Run(ctx, dsn, "sg")
-	require.NoError(t, err, "the resume must complete from the recovered position")
+	require.NoError(t, err, "the re-run must apply the baseline from the recovered position")
 	require.Equal(t, int64(jointScenario.headVersion), res.Version)
+	require.Equal(t, 1, res.Applied)
 
-	// No duplicates, no losses: exactly one bookkeeping row, the probe row
-	// intact, the previously failing step now completed properly.
+	// No duplicates: exactly one bookkeeping row and the baseline structure
+	// present exactly once.
 	requireBookkeeping(t, ctx, pool, int64(jointScenario.headVersion), false)
-	requireRowCount(t, ctx, pool, "organizations", 1,
-		"the probe row must survive the recovery untouched")
-	requireTableExists(t, dsn, "batch_files")
+	requireTableExists(t, dsn, "guard_pack_state")
 }
 
 // TestDown_ResumesInterruptedRevert — a revert that fails mid-down (a
-// poisoned 0013 down file): versions 16, 15 and 14 have reverted, 13 is
-// marked dirty with its structure untouched. The runner refuses, the operator
-// forces the true position and retries, the revert lands exactly on the
-// requested target, and the re-upgrade completes the cycle with the dropped
-// structure back empty.
+// poisoned 0001 down file): the requested target position 0 is marked dirty
+// with the baseline structure untouched (the down never completed a
+// statement). The runner refuses, the operator forces the true position and
+// retries, the revert lands exactly on the requested target, and the
+// re-upgrade completes the cycle with the dropped structure back empty.
 func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
@@ -252,53 +200,45 @@ func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	require.NoError(t, err)
 	requireRowCount(t, ctx, pool, "organizations", 1, "before the interrupted revert")
 
-	// The honest mid-revert crash: the applied number line is 31, 30, 29, 28, 27, 26, 25,
-	// 24, 22, 21, 20, 19, 18, 17, 16, 15, 14 (the embedded set carries the reserved
-	// gap 0023 as a no-file version — 0024 is present via e03p01b and 0025
-	// via e04p01a — so the revert walks the applied
-	// versions, not the plain number line) — the poisoned 0013
-	// down fails and leaves the driver's dirty record on the failed step's
-	// target position (the driver marks the target dirty before running the
-	// file). The source carries every pair (the revert needs the
-	// 0014/0015/0016/0017/0018/0019/0020/0021/0022, 0024, 0025, 0026, 0027,
-	// 0028, 0029, 0030 and 0031 down files) —
-	// only the 0013 down body is poisoned. The true schema position stays
-	// 13: its down never completed a statement.
+	// The honest mid-revert crash: the driver marks the requested target
+	// position (0) dirty before running the down file, and the poisoned 0001
+	// down fails before its first real statement — the true schema position
+	// stays 1, with its structure untouched.
 	poisoned := subsetMigrator(t, ctx, dsn,
-		corruptEmbeddedSubsetFile(t, jointScenario.headVersion, "0013_guard_pack_state.down.sql"))
-	require.Error(t, poisoned.Migrate(uint(12)),
-		"the poisoned 0013 down must fail the revert at 13")
-	requireBookkeeping(t, ctx, pool, 12, true,
-		"the failed revert must leave the driver's dirty record on the failed step's target position")
-	requireTableMissing(t, ctx, pool, "principal_delegations",
-		"version 14 must have reverted before the failure")
+		corruptEmbeddedSubsetFile(t, jointScenario.headVersion, "0001_init.down.sql"))
+	require.Error(t, poisoned.Down(),
+		"the poisoned 0001 down must fail the revert before anything drops")
+	requireBookkeeping(t, ctx, pool, 0, true,
+		"the failed revert must leave the driver's dirty record on the requested target position")
 	requireTableExists(t, dsn, "guard_pack_state")
 	requireTableExists(t, dsn, "batch_files")
 
 	// The shipped runner refuses loudly on the dirty record.
 	_, err = Run(ctx, dsn, "sg")
 	require.Error(t, err, "the runner must refuse a dirty database mid-revert")
-	require.Contains(t, err.Error(), "Dirty database version 12")
+	require.Contains(t, err.Error(), "Dirty database version 0")
 
-	// Operator recovery: force the true position (13 — its down never
-	// completed), then retry the revert to the exact target with the real
-	// files.
+	// Operator recovery: force the true position (1 — its down never
+	// completed a statement), then retry the revert to the exact target with
+	// the real files.
 	full := subsetMigrator(t, ctx, dsn, extractEmbeddedSubset(t, jointScenario.headVersion))
-	require.NoError(t, full.Force(13), "the force recovery must clear the dirty position")
-	require.NoError(t, full.Migrate(uint(12)), "the retried revert must land on the target")
-	requireBookkeeping(t, ctx, pool, 12, false)
+	require.NoError(t, full.Force(1), "the force recovery must clear the dirty position")
+	require.NoError(t, full.Down(), "the retried revert must land on the target")
+	requireBookkeeping(t, ctx, pool, 0, false)
 	requireTableMissing(t, ctx, pool, "guard_pack_state",
 		"the retried revert must complete the drop")
-	requireTableExists(t, dsn, "batch_files")
+	requireTableMissing(t, ctx, pool, "organizations",
+		"the retried revert must drop the whole baseline structure")
 
 	// The cycle completes: re-upgrade to the head, structure back empty, probe
-	// data intact, bookkeeping single-row.
+	// row discarded by design (the full reset drops it with the structure —
+	// deleted data is not restored), bookkeeping single-row.
 	res, err := Run(ctx, dsn, "sg")
 	require.NoError(t, err)
 	require.Equal(t, int64(jointScenario.headVersion), res.Version)
 	requireBookkeeping(t, ctx, pool, int64(jointScenario.headVersion), false)
 	requireRowCount(t, ctx, pool, "guard_pack_state", 0,
 		"the re-created structure starts empty: deleted data is not restored")
-	requireRowCount(t, ctx, pool, "organizations", 1,
-		"the probe row must survive the whole interrupted cycle untouched")
+	requireRowCount(t, ctx, pool, "organizations", 0,
+		"the probe row is discarded by the full reset: deleted data is not restored")
 }

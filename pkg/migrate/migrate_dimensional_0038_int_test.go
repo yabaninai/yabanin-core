@@ -4,20 +4,33 @@ package migrate
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
-func TestRun_DimensionalCSVIdentityUniqueScopeAndRollback(t *testing.T) {
+// dimensional CSV identity final-shape audit on a disposable database
+// (Docker/testcontainers, same gate as the other dimensional audits): the
+// squashed baseline installs the partial unique identity index and the
+// CSV-only check, and ordinary writers observe exactly their scope —
+//   - an exact tuple repeat inside one organization is rejected with
+//     ux_dimensional_components_csv_identity,
+//   - changing any indexed component (tenant, meter, source kind, source
+//     reference, csv id) or moving to another organization admits the row,
+//   - rows with a NULL csv_external_id (legacy/JSON-shaped observations) are
+//     admitted in any number, never guessed into the identity.
+//
+// The 2026-12-25 squash folded the 0038 expansion into the 0001_init
+// baseline, so the old down-to-0037 rollback-guard narrative has no target
+// left: there is no intermediate version to roll back to, and the down side
+// of the baseline is covered by the down-side packet.
+func TestRun_DimensionalCSVIdentityUniqueScopeAndNullRows(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	container, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",
@@ -33,8 +46,10 @@ func TestRun_DimensionalCSVIdentityUniqueScopeAndRollback(t *testing.T) {
 	orgA := createCSVIdentityOrg(t, ctx, p, "csv-identity-a")
 	orgB := createCSVIdentityOrg(t, ctx, p, "csv-identity-b")
 
+	// The exact tuple repeat inside one organization is the one rejection.
 	insertCSVIdentity(t, ctx, p, orgA, "tenant-a", "meter-a", "source-a", "ref-a", "id-1", "event-1", "component-1")
 	insertCSVIdentityDuplicateError(t, ctx, p, orgA, "tenant-a", "meter-a", "source-a", "ref-a", "id-1", "event-2", "component-2")
+	// Each indexed component changed in isolation admits the row.
 	for i, tuple := range [][5]string{
 		{"tenant-b", "meter-a", "source-a", "ref-a", "id-1"},
 		{"tenant-a", "meter-b", "source-a", "ref-a", "id-1"},
@@ -43,92 +58,17 @@ func TestRun_DimensionalCSVIdentityUniqueScopeAndRollback(t *testing.T) {
 	} {
 		insertCSVIdentity(t, ctx, p, orgA, tuple[0], tuple[1], tuple[2], tuple[3], tuple[4], fmt.Sprintf("variation-%d", i), fmt.Sprintf("variation-component-%d", i))
 	}
+	// The identity scope is per organization.
 	insertCSVIdentity(t, ctx, p, orgB, "tenant-a", "meter-a", "source-a", "ref-a", "id-1", "other-org-event", "other-org-component")
+	// The csv id itself is part of the scope.
 	insertCSVIdentity(t, ctx, p, orgA, "tenant-a", "meter-a", "source-a", "ref-a", "id-2", "different-id-event", "different-id-component")
+	// NULL csv ids are legacy/JSON rows: admitted, in any number, never guessed.
 	insertCSVIdentityNull(t, ctx, p, orgA, "legacy-event-1", "legacy-component-1")
 	insertCSVIdentityNull(t, ctx, p, orgA, "legacy-event-2", "legacy-component-2")
 
-	_, err = Down(ctx, connStr, "sg", 37)
-	pgErr, ok := csvIdentityRollbackPgError(err)
-	require.True(t, ok, "rollback guard must surface as database.Error.OrigErr *pgconn.PgError")
-	require.Equal(t, "P0001", pgErr.Code)
-	require.Equal(t, csvIdentityRollbackGuardMessage, pgErr.Message)
-	requireCSVIdentityDirty(t, ctx, p)
-	requireCSVIdentityColumn(t, ctx, p, true)
 	requireCSVIdentityCount(t, ctx, p, orgA, 8)
-
-	// A rejected golang-migrate down marks its ledger dirty. Exercise the clean
-	// rollback on an independent fresh database; never retry the dirty one.
-	_, err = p.Exec(ctx, `CREATE DATABASE yabanin_csv_identity_nulls`)
-	require.NoError(t, err)
-	cleanConnStr := strings.Replace(connStr, "/yabanin?", "/yabanin_csv_identity_nulls?", 1)
-	requireCSVIdentityVersion(t, ctx, cleanConnStr)
-	clean := mustPool(t, cleanConnStr)
-	cleanOrg := createCSVIdentityOrg(t, ctx, clean, "csv-identity-null-rows")
-	insertCSVIdentityNull(t, ctx, clean, cleanOrg, "legacy-event-1", "legacy-component-1")
-	insertCSVIdentityNull(t, ctx, clean, cleanOrg, "legacy-event-2", "legacy-component-2")
-	down, err := Down(ctx, cleanConnStr, "sg", 37)
-	require.NoError(t, err)
-	require.EqualValues(t, 37, down.Version)
-	requireCSVIdentityColumn(t, ctx, clean, false)
-	requireCSVIdentityCount(t, ctx, clean, cleanOrg, 2)
+	requireCSVIdentityCount(t, ctx, p, orgB, 1)
 }
-
-func TestCSVIdentityRollbackPgErrorRequiresOriginalPostgresCause(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{
-			name: "postgres guard error",
-			err: database.Error{OrigErr: &pgconn.PgError{
-				Code: "P0001", Message: csvIdentityRollbackGuardMessage,
-			}},
-			want: true,
-		},
-		{
-			name: "wrong SQLSTATE",
-			err: database.Error{OrigErr: &pgconn.PgError{
-				Code: "23505", Message: csvIdentityRollbackGuardMessage,
-			}},
-		},
-		{
-			name: "wrong postgres message",
-			err:  database.Error{OrigErr: &pgconn.PgError{Code: "P0001", Message: "another server exception"}},
-		},
-		{
-			name: "statement echo is not the postgres cause",
-			err:  database.Error{OrigErr: errors.New("statement failed"), Query: []byte(csvIdentityRollbackGuardMessage)},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pgErr, ok := csvIdentityRollbackPgError(tt.err)
-			if !tt.want {
-				require.False(t, ok)
-				return
-			}
-			require.True(t, ok)
-			require.Equal(t, "P0001", pgErr.Code)
-			require.Equal(t, csvIdentityRollbackGuardMessage, pgErr.Message)
-		})
-	}
-}
-
-func csvIdentityRollbackPgError(err error) (*pgconn.PgError, bool) {
-	var migrationErr database.Error
-	if !errors.As(err, &migrationErr) {
-		return nil, false
-	}
-	pgErr, ok := migrationErr.OrigErr.(*pgconn.PgError)
-	if !ok || pgErr.Code != "P0001" || pgErr.Message != csvIdentityRollbackGuardMessage {
-		return nil, false
-	}
-	return pgErr, true
-}
-
-const csvIdentityRollbackGuardMessage = "cannot roll back dimensional CSV identity while CSV observations exist"
 
 func dimensional0038Connection(t *testing.T, ctx context.Context, container *testpostgres.PostgresContainer) string {
 	t.Helper()
@@ -144,7 +84,7 @@ func requireCSVIdentityVersion(t *testing.T, ctx context.Context, connStr string
 	t.Helper()
 	result, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 45, result.Version)
+	require.EqualValues(t, jointScenario.headVersion, result.Version)
 }
 
 func createCSVIdentityOrg(t *testing.T, ctx context.Context, p *pgxpool.Pool, name string) string {
@@ -179,28 +119,6 @@ func insertCSVIdentityNull(t *testing.T, ctx context.Context, p *pgxpool.Pool, o
 		VALUES ($1::uuid, 'tenant-a', $2, $3, 'request', 'meter-a', 'unit', 'source-a', 'ref-a',
 		 'method', 0, 0, 0, 0, 'measurement', 'exact', 'final', NULL)`, org, event, component)
 	require.NoError(t, err)
-}
-
-func requireCSVIdentityColumn(t *testing.T, ctx context.Context, p *pgxpool.Pool, want bool) {
-	t.Helper()
-	var count int
-	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
-		WHERE table_schema='public' AND table_name='dimensional_components' AND column_name='csv_external_id'`).Scan(&count))
-	if want {
-		require.Equal(t, 1, count)
-		return
-	}
-	require.Zero(t, count)
-}
-
-func requireCSVIdentityDirty(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
-	t.Helper()
-	var version int64
-	var dirty bool
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT version, dirty FROM public.schema_migrations`).Scan(&version, &dirty))
-	require.EqualValues(t, 37, version)
-	require.True(t, dirty, "failed down must leave the migration ledger dirty")
 }
 
 func requireCSVIdentityCount(t *testing.T, ctx context.Context, p *pgxpool.Pool, org string, want int) {

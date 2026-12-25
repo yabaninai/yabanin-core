@@ -15,7 +15,7 @@ import (
 // never bring rows back. A down migration that re-inserts "restored" or seed
 // rows fabricates data and lies about what a downgrade preserves, so the
 // contract is enforced here as always-on checks (same posture as
-// mirror_numbering_test.go and expand_contract_test.go):
+// mirror_numbering_test.go and embedded_scan_test.go):
 //
 //  1. no down migration contains a data-restoring statement class (INSERT
 //     INTO, SELECT … INTO, CREATE … AS SELECT, COPY … FROM);
@@ -29,7 +29,7 @@ import (
 // up → seed → down → re-up must return the structure without the deleted
 // rows. Note on scope: DELETE and UPDATE in a down migration are not
 // restoration — removing rows (e.g. un-seeding the rows the corresponding up
-// inserted, the shipped 0005 precedent) or correcting in place never
+// inserted, a pre-squash precedent) or correcting in place never
 // resurrects deleted data, so they stay outside this detector.
 
 // restorationStatementRes are the statement classes a down migration must not
@@ -167,7 +167,7 @@ func TestDownSideREADMEMatchesGuard(t *testing.T) {
 
 // TestDownSideDetectorCatchesRestorationClasses — sensitivity arm so the
 // down-side guard cannot pass vacuously (same pattern as
-// TestExpandContractDetectorCatchesViolationClasses): every restoration class
+// TestBaselineFinalShapeDetectorCatchesViolationClasses): every restoration class
 // is driven with a synthetic down migration and must be flagged with its
 // diagnosis and a line number; the legitimate down shapes (structural
 // reverse, seed-removal reversal) must pass; the README guard must reject a
@@ -185,13 +185,13 @@ func TestDownSideDetectorCatchesRestorationClasses(t *testing.T) {
 
 	seedReversal := downMigration{version: "0005", stem: "cloud_providers",
 		name: "0005_cloud_providers.down.sql",
-		content: "-- R108-02 down: restore the 18-value chk_provider and remove the\n" +
-			"-- cloud provider jurisdiction seed rows.\n" +
+		content: "-- Pre-squash precedent down: remove the seed rows the up inserted and\n" +
+			"-- restore the previous constraint definition.\n" +
 			"DELETE FROM public.provider_jurisdictions\n" +
 			"    WHERE provider IN ('azure-openai', 'bedrock', 'vertex');\n" +
 			"ALTER TABLE public.models_registry DROP CONSTRAINT chk_provider;\n"}
 	if hits := restorationStatements(seedReversal.content); len(hits) != 0 {
-		t.Fatalf("seed-removal reversal (shipped 0005 shape) must pass, got: %v", hits)
+		t.Fatalf("seed-removal reversal (pre-squash precedent shape) must pass, got: %v", hits)
 	}
 
 	classes := []struct {

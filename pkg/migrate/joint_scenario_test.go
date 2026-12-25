@@ -11,39 +11,34 @@ import (
 
 // Structural (static) arm of the packet's joint scenario. Without a database
 // it pins the anchors the live joint scenario walks — the head version, the
-// cohort stamp pair, the downgrade target and its below-target survivor, and
-// the probe table's create/reverse pair — so a head move or a probe-table
-// rename fails HERE first, before any container is booted. The live arm
-// (joint_scenario_integration_test.go, //go:build integration) runs the same
-// chain on real pgvector stands; the two arms live in separate files so real
-// and structural checks stay explicitly distinguished, and this file can
-// never stand in for the live one.
+// single shipped pair, and the probe table's create/reverse pair — so a head
+// move or a probe-table rename fails HERE first, before any container is
+// booted. The live arm (joint_scenario_integration_test.go,
+// //go:build integration) runs the same chain on real pgvector stands; the
+// two arms live in separate files so real and structural checks stay
+// explicitly distinguished, and this file can never stand in for the live one.
+//
+// The 2026-12-25 squash collapsed the 45-migration chain into the single
+// 0001_init pair: fresh install and the former stamp-1 cohort both converge
+// to head 1 by applying the same baseline, the only downgrade target is 0
+// (the documented full reset), and there is no below-target survivor schema.
 
-// jointScenarioWalk is the exact version walk of the live joint scenario:
-// fresh install (empty DB) and the stamp-1 cohort (baseline stamp) both
-// converge to the head, the downgrade target and the below-target survivor
-// are pinned by version, and the probe row lives in a table whose up creates
-// it and whose down is the structural reverse.
+// jointScenarioWalk is the exact walk of the live joint scenario: fresh
+// install and any pre-recorded stand converge to the head, and the probe row
+// lives in a table whose up creates it and whose down is the structural
+// reverse (the full reset that drops it).
 type jointScenarioWalk struct {
-	headVersion      int    // the embedded head both stories converge to
-	cohortStamp      int    // the baseline version the stamp-1 cohort stands at before upgrading
-	downTarget       int    // the intermediate downgrade target
-	belowTargetVer   int    // version at or below the target whose object must survive the downgrade
-	belowTargetTable string // that survivor object's table
-	probeTable       string // the table the live scenario seeds its probe row into
-	probeCreateVer   int    // version whose up creates the probe table
-	probeDropVer     int    // version whose down drops it (the structural reverse)
+	headVersion    int    // the embedded head the stories converge to
+	probeTable     string // the table the live scenario seeds its probe row into
+	probeCreateVer int    // version whose up creates the probe table
+	probeDropVer   int    // version whose down drops it (the structural reverse)
 }
 
 var jointScenario = jointScenarioWalk{
-	headVersion:      45,
-	cohortStamp:      1,
-	downTarget:       12,
-	belowTargetVer:   12,
-	belowTargetTable: "sso_group_role_rules",
-	probeTable:       "guard_pack_state",
-	probeCreateVer:   13,
-	probeDropVer:     13,
+	headVersion:    1,
+	probeTable:     "guard_pack_state",
+	probeCreateVer: 1,
+	probeDropVer:   1,
 }
 
 // jointCreateTableRe matches a CREATE TABLE statement (optionally
@@ -82,7 +77,7 @@ func jointEmbeddedSQL(t *testing.T, ver int, direction, stem string) string {
 // TestJointScenarioAnchorsPresent pins the embedded-set anchors the live
 // joint scenario depends on. When the head moves or a probe object is
 // renamed, this fails with the re-pin instruction in the same change that
-// grows the set (same posture as the README head pin and the live tests'
+// moves the set (same posture as the README head pin and the live tests'
 // runtime version pins).
 func TestJointScenarioAnchorsPresent(t *testing.T) {
 	scan := scanEmbeddedNumbering(t)
@@ -91,40 +86,22 @@ func TestJointScenarioAnchorsPresent(t *testing.T) {
 	}
 
 	// Head pin: the embedded head is exactly the version the live scenario
-	// converges to, and nothing stands above it.
+	// converges to, and the set is the single collapsed pair.
 	head := fmt.Sprintf("%04d", jointScenario.headVersion)
-	if len(scan.versions) == 0 || scan.versions[len(scan.versions)-1] != head {
-		t.Fatalf("embedded head moved: joint scenario pins head %s, embedded set tops out at %v — "+
-			"re-pin jointScenario (head, down target, probe versions) in the same change that grows the set",
+	if len(scan.versions) != 1 || scan.versions[len(scan.versions)-1] != head {
+		t.Fatalf("embedded head moved: joint scenario pins head %s, embedded set is %v — "+
+			"re-pin jointScenario (head, probe versions) in the same change that moves the set",
 			head, scan.versions)
 	}
 
-	// Cohort stamp: the baseline pair the live scenario applies through the
-	// subset source must exist with both directions.
-	stampStem := scan.stems[fmt.Sprintf("%04d", jointScenario.cohortStamp)]
-	if stampStem == "" {
-		t.Fatalf("cohort stamp version %04d missing from the embedded set", jointScenario.cohortStamp)
-	}
+	// Single pair: the one shipped version carries both directions (the
+	// numbering scan already flags a missing direction; this pin keeps the
+	// walk's precondition explicit).
 	for _, dir := range []string{"up", "down"} {
 		if _, err := fs.ReadFile(migrationsFS,
-			"migrations/"+fmt.Sprintf("%04d_%s.%s.sql", jointScenario.cohortStamp, stampStem, dir)); err != nil {
-			t.Fatalf("cohort stamp pair must exist in both directions: %v", err)
+			"migrations/"+fmt.Sprintf("%04d_%s.%s.sql", jointScenario.headVersion, scan.stems[head], dir)); err != nil {
+			t.Fatalf("the head pair must exist in both directions: %v", err)
 		}
-	}
-
-	// Downgrade target: landable (its up exists) and the below-target
-	// survivor object is created exactly there, so the live scenario's
-	// "reverting stops at the target" assertion has an anchor.
-	target := fmt.Sprintf("%04d", jointScenario.downTarget)
-	targetStem := scan.stems[target]
-	if targetStem == "" {
-		t.Fatalf("downgrade target version %s missing from the embedded set", target)
-	}
-	survivorVer := fmt.Sprintf("%04d", jointScenario.belowTargetVer)
-	survivorUp := jointEmbeddedSQL(t, jointScenario.belowTargetVer, "up", scan.stems[survivorVer])
-	if !slices.Contains(jointTableNames(jointCreateTableRe, survivorUp), jointScenario.belowTargetTable) {
-		t.Fatalf("below-target survivor table %s is not created by version %s — "+
-			"re-pin the joint scenario's below-target survivor", jointScenario.belowTargetTable, survivorVer)
 	}
 
 	// Probe pair: exactly one version creates the probe table, exactly one

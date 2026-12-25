@@ -31,10 +31,10 @@ import (
 //  4. a repeated migrate is a no-op success;
 //  5. a dirty schema_migrations fails loudly on every attempt (no auto-heal)
 //     and recovers only by explicit operator resolution;
-//  6. a pre-squash stand recorded at an unknown version (absent from the
-//     embedded set — forged into a reserved gap slot) fails loudly without
-//     touching data, and recovers via the explicit version stamp — never
-//     auto-healed.
+//  6. a pre-squash stand recorded at a version absent from the squashed set
+//     (the single 0001_init pair — any other recorded number has no
+//     migration files) fails loudly without touching data, and recovers via
+//     the explicit version stamp — never auto-healed.
 func TestRun_FailureBoundariesOnFreshDB(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -138,11 +138,9 @@ func TestRun_FailureBoundariesOnFreshDB(t *testing.T) {
 	require.Equal(t, int64(jointScenario.headVersion), recovered.Version)
 
 	// --- 6) Pre-squash stand: recorded version 23 is absent from the
-	// embedded set (head is jointScenario.headVersion; 0023 is the
-	// permanently-unused released
-	// slot; 0023 alone is a reserved gap; 0022 is present via e02p01a,
-	// 0024 via e03p01b and 0025 via e04p01a).
-	// Up and Down
+	// squashed set (the embedded head is jointScenario.headVersion — the
+	// single 0001_init pair — so every other recorded number, 23 here, has
+	// no migration files to walk to). Up and Down
 	// must fail loudly without touching data, and only an explicit operator
 	// stamp resolves it.
 	_, err = ownerPool.Exec(ctx, `
