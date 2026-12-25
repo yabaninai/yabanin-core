@@ -142,3 +142,96 @@ async function assertRequestTraversal(t: TestContext, location: URL, events: Eve
     assert.equal(location.hash, hash)
   }
 }
+
+it('delivers a Back traversal restore even when the recorded store snapshot is stale', async t => {
+  const location = new URL('https://example.test/#requests-explorer?org=o1&view=table')
+  const events = new EventTarget()
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    location,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    history: { replaceState: () => {} },
+  } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'))
+  const { subscribeRequestView, readRequestViewSnapshot } = await import('../hooks/useRequestView.ts')
+  // Client model of useSyncExternalStore on the page store: React records
+  // the snapshot at mount and re-syncs the recorded value only in a commit's
+  // passive effect. The failing journey measured those passives staying
+  // deferred across the whole write→Back sequence (the recorded value still
+  // held the mount-time snapshot), so a hash change must materialize a NEW
+  // snapshot object: the recorded value — however stale — then fails the
+  // identity check and the render is delivered.
+  const recorded = readRequestViewSnapshot()
+  const hashOf = (snapshot: string | { readonly hash: string }): string =>
+    typeof snapshot === 'string' ? snapshot : snapshot.hash
+  const rendered: string[] = []
+  t.after(subscribeRequestView(() => {
+    const snapshot = readRequestViewSnapshot()
+    if (!Object.is(recorded, snapshot)) rendered.push(hashOf(snapshot))
+  }))
+  const table = '#requests-explorer?org=o1&view=table'
+  const inspector = '#requests-explorer?org=o1&view=inspector&inspect=req-1&row_key=1'
+
+  // The app writes the inspector hash and announces the write; the write
+  // render commits but its passive effect stays deferred, so the recorded
+  // value keeps holding the mount-time hash.
+  location.hash = inspector
+  events.dispatchEvent(new Event('request-view-write'))
+  assert.deepEqual([...new Set(rendered)], [inspector], 'the announced write must open the inspector')
+
+  // Back restores the mount-time hash. Delivery must not depend on the
+  // recorded snapshot having caught up, and the browser's follow-up
+  // hashchange for the same traversal must deliver the same view again.
+  rendered.length = 0
+  location.hash = table
+  events.dispatchEvent(new Event('popstate'))
+  assert.deepEqual([...new Set(rendered)], [table],
+    'Back must deliver the restored view even when it equals the stale recorded snapshot')
+  events.dispatchEvent(new Event('hashchange'))
+  assert.deepEqual([...new Set(rendered)], [table],
+    'the follow-up hashchange for the same traversal must keep delivering the restored view')
+  assert.equal(location.hash, table)
+})
+
+it('reads the arrived hash on a remount after a traversal no subscriber witnessed', async t => {
+  const location = new URL('https://example.test/#requests-explorer?org=o1&view=inspector&inspect=req-1&row_key=1')
+  const events = new EventTarget()
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    location,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    history: { replaceState: () => {} },
+  } })
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'))
+  const { subscribeRequestView, readRequestViewSnapshot } = await import('../hooks/useRequestView.ts')
+  const hashOf = (snapshot: string | { readonly hash: string }): string =>
+    typeof snapshot === 'string' ? snapshot : snapshot.hash
+  const mounted = '#requests-explorer?org=o1&view=inspector&inspect=req-1&row_key=1'
+  const left = '#policy-decisions?org=o1'
+  const restored = '#requests-explorer?org=o1&view=table'
+
+  // First mount reads the inspector hash; the page store caches that read.
+  // The subscriber models a render: every adoption reads the store snapshot.
+  const stop = subscribeRequestView(() => { readRequestViewSnapshot() })
+  t.after(stop)
+  assert.equal(hashOf(readRequestViewSnapshot()), mounted)
+
+  // Navigating away runs the page store's adopt one last time with the new
+  // route, and that leaving render re-reads — and re-caches — the snapshot
+  // under the policy-decisions hash. Then the page unmounts.
+  location.hash = left
+  events.dispatchEvent(new Event('hashchange'))
+  assert.equal(hashOf(readRequestViewSnapshot()), left)
+  stop()
+
+  // A traversal restores the requests deep link with no page-store subscriber
+  // to adopt it.
+  location.hash = restored
+  events.dispatchEvent(new Event('popstate'))
+
+  // The requests page remounts. Its first store read must carry the current
+  // URL — the mount render parses it — never a snapshot left over from the
+  // previous mount's leaving render.
+  assert.equal(hashOf(readRequestViewSnapshot()), restored,
+    'a remount must read the arrived hash, not a snapshot cached by the previous mount')
+})

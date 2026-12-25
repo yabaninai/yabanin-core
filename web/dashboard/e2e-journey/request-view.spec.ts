@@ -311,7 +311,10 @@ test('AC-VIEW-ARRIVAL reads an arrived selected link only under the arrived org 
   await page.goForward()
   await expectDetail(page, tenantb)
   await expect(page).toHaveURL(arrivedUrl)
-  expectTable(page, b, tenantb)
+  // Awaited: un-awaited, this auto-retrying assertion outlived the test body
+  // and failed the case against the closing page (session-closed protocol
+  // error) instead of the state it was written to pin.
+  await expectTable(page, b, tenantb)
   expect(detailReads.length, 'the forward arrival must read its own row').toBeGreaterThanOrEqual(1)
   for (const read of detailReads) {
     expect(read.pathname).toBe(`/api/organizations/${b.org}/requests/${tenantb.request_id}`)

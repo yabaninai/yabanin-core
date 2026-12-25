@@ -30,12 +30,36 @@ export function subscribeRequestView(adopt: () => void): () => void {
   }
 }
 
+export type RequestViewSnapshot = Readonly<{ hash: string }>
+
+let viewSnapshot: RequestViewSnapshot | null = null
+
+// The page store snapshot as useSyncExternalStore reads it. Two facts shape
+// it. First, traversal can restore a hash the page already rendered (Back
+// after an in-app write), and React re-syncs its recorded snapshot only in a
+// commit's passive effect, so a raw hash snapshot would let a stale recorded
+// value that equals the restored hash silently drop the render. The snapshot
+// is therefore an identity-stable object per hash string: every hash change
+// materializes a NEW object, so the recorded value — however stale — fails
+// the identity check and the render is delivered. Second, a traversal can
+// land while no page-store subscriber is mounted (cross-route Back), so the
+// cache must follow the location's hash, not the document. Notifications
+// that do not change the hash return the identical object and stay no-ops,
+// exactly as the raw-hash comparison behaved.
+export function readRequestViewSnapshot(): RequestViewSnapshot {
+  const hash = currentHash()
+  if (viewSnapshot === null || viewSnapshot.hash !== hash) {
+    viewSnapshot = Object.freeze({ hash })
+  }
+  return viewSnapshot
+}
+
 export function useRequestView() {
-  const hash = useSyncExternalStore(subscribeRequestView, currentHash, currentHash)
+  const snapshot = useSyncExternalStore(subscribeRequestView, readRequestViewSnapshot, readRequestViewSnapshot)
   return useMemo(() => {
-    const { route, params } = splitViewHash(hash)
+    const { route, params } = splitViewHash(snapshot.hash)
     return parseViewState(route === REQUEST_VIEW_ROUTE ? params : new URLSearchParams())
-  }, [hash])
+  }, [snapshot.hash])
 }
 
 export function requestFiltersKey(scope: GlobalScopeState, query: ParsedRequestView['query']): string {
