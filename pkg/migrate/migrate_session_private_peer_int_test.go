@@ -251,7 +251,7 @@ func cmPrivateVerifyLedger(ctx context.Context, observer *pgxpool.Pool, database
 	if err != nil {
 		return err
 	}
-	if count != 1 || version != jointScenario.headVersion || dirty {
+	if count != 1 || version != int64(jointScenario.headVersion) || dirty {
 		return fmt.Errorf("independent ledger observation was not exactly clean version %d", jointScenario.headVersion)
 	}
 	return nil
