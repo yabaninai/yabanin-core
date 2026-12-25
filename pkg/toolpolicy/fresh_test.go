@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,4 +73,41 @@ func TestDecideFreshInvalidRulesFailClosed(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, d.Allowed)
 	require.Empty(t, d.Revision)
+}
+
+func TestDecideFreshBoundedArgumentNumbers(t *testing.T) {
+	// maxArgumentNumber is the 1,024-byte token limit and the ±1,024 exponent
+	// limit: an argument number exactly at either bound stays exact, one step
+	// beyond fails closed.
+	atTokenLimit := strings.Repeat("9", maxArgumentNumber)
+	beyondTokenLimit := strings.Repeat("9", maxArgumentNumber+1)
+	for _, tc := range []struct {
+		name string
+		args string
+		want any
+		err  string
+	}{
+		{"number token at the byte limit", `{"q":` + atTokenLimit + `}`,
+			map[string]any{"q": json.Number(atTokenLimit)}, ""},
+		{"number token beyond the byte limit", `{"q":` + beyondTokenLimit + `}`,
+			nil, "number exceeds exact evaluation limits"},
+		{"positive exponent at the limit", `{"q":1e1024}`,
+			map[string]any{"q": json.Number("1e1024")}, ""},
+		{"positive exponent beyond the limit", `{"q":1e1025}`,
+			nil, "number exceeds exact evaluation limits"},
+		{"negative exponent at the limit", `{"q":1e-1024}`,
+			map[string]any{"q": json.Number("1e-1024")}, ""},
+		{"negative exponent beyond the limit", `{"q":1e-1025}`,
+			nil, "number exceeds exact evaluation limits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := decodeFreshArgs([]byte(tc.args))
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, value)
+		})
+	}
 }
