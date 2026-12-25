@@ -280,7 +280,7 @@ func FrameEndsWithDoneLine(frame []byte) bool {
 }
 
 // Compact usage-only chunks are relayed verbatim and cannot establish a
-// measurement (N03P1T07-CS-05); other shapes, including errors, parse normally.
+// measurement; other shapes, including errors, parse normally.
 func compactSingleDataLine(frame []byte) bool {
 	f := bytes.TrimSuffix(frame, []byte("\n"))
 	return bytes.HasPrefix(f, []byte("data:")) && !bytes.HasPrefix(f, []byte("data: ")) && !bytes.ContainsRune(f, '\n')
