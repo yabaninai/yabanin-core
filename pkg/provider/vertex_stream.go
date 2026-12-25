@@ -47,29 +47,12 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 		if err := ctx.Err(); err != nil {
 			return tr.usage.usageOnError(), err
 		}
-		line := scanner.Bytes()
-		if !startsWith(line, "data: ") {
-			continue // SSE comments and non-data field lines carry no payload
-		}
-		payload := line[len("data: "):]
-		if len(payload) == 0 {
-			continue
-		}
-		chunks, done, terr := tr.translate(payload)
-		if terr != nil {
-			return tr.usage.usageOnError(), terr
-		}
-		for _, chunk := range chunks {
-			if _, werr := fmt.Fprintf(w, "data: %s\n\n", chunk); werr != nil {
-				return tr.usage.usageOnError(), fmt.Errorf("stream write failed: %w", werr)
-			}
-			flusher.Flush()
+		done, err := tr.relayEvent(w, flusher, scanner.Bytes())
+		if err != nil {
+			return tr.usage.usageOnError(), err
 		}
 		if done {
-			if derr := writeDone(w, flusher); derr != nil {
-				return tr.usage.usageOnError(), derr
-			}
-			return tr.finishUsage(), nil
+			return tr.finishStream(w, flusher)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -78,10 +61,52 @@ func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseW
 
 	// Upstream closed without a finishReason event (abrupt disconnect).
 	// Emit [DONE] so OpenAI clients terminate cleanly.
-	if derr := writeDone(w, flusher); derr != nil {
-		return tr.usage.usageOnError(), derr
+	return tr.finishStream(w, flusher)
+}
+
+// relayEvent maps one SSE line into client chunks; non-data lines carry no
+// payload. done reports the finishReason event; the caller then terminates
+// the client stream via finishStream.
+func (t *vertexStreamTranslator) relayEvent(w http.ResponseWriter, flusher http.Flusher, line []byte) (done bool, err error) {
+	payload, ok := vertexDataPayload(line)
+	if !ok {
+		return false, nil
 	}
-	return tr.finishUsage(), nil
+	chunks, done, err := t.translate(payload)
+	if err != nil {
+		return false, err
+	}
+	return done, writeChunks(w, flusher, chunks)
+}
+
+// vertexDataPayload extracts a data: line's payload. SSE comments and
+// non-data field lines carry none.
+func vertexDataPayload(line []byte) ([]byte, bool) {
+	if !startsWith(line, "data: ") {
+		return nil, false
+	}
+	payload := line[len("data: "):]
+	return payload, len(payload) > 0
+}
+
+// writeChunks forwards translated chunks as SSE data frames.
+func writeChunks(w http.ResponseWriter, flusher http.Flusher, chunks []string) error {
+	for _, chunk := range chunks {
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+			return fmt.Errorf("stream write failed: %w", err)
+		}
+		flusher.Flush()
+	}
+	return nil
+}
+
+// finishStream terminates the client stream with [DONE] and classifies the
+// accumulated usage for a stream that ended.
+func (t *vertexStreamTranslator) finishStream(w http.ResponseWriter, flusher http.Flusher) (Usage, error) {
+	if err := writeDone(w, flusher); err != nil {
+		return t.usage.usageOnError(), err
+	}
+	return t.finishUsage(), nil
 }
 
 // vertexStreamEvent is one SSE event's generateContentResponse shape (same
@@ -124,18 +149,28 @@ func newVertexStreamTranslator() *vertexStreamTranslator {
 	return &vertexStreamTranslator{msgID: "chatcmpl-vertex-" + vertexRandomHex(16)}
 }
 
+// decodeVertexStreamEvent decodes one generateContentResponse and rejects
+// provider errors and safety-blocked prompts with the upstream's message.
+func decodeVertexStreamEvent(payload []byte) (vertexStreamEvent, error) {
+	var ev vertexStreamEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return vertexStreamEvent{}, fmt.Errorf("vertex stream: decode event: %w", err)
+	}
+	if ev.Error != nil {
+		return vertexStreamEvent{}, fmt.Errorf("vertex stream error (status %s): %s", ev.Error.Status, ev.Error.Message)
+	}
+	if ev.PromptFeedback != nil && ev.PromptFeedback.BlockReason != "" {
+		return vertexStreamEvent{}, fmt.Errorf("vertex: prompt blocked by the upstream safety filters (blockReason %s)", ev.PromptFeedback.BlockReason)
+	}
+	return ev, nil
+}
+
 // translate processes one SSE event payload. done is true after the event
 // that carried the finishReason; the caller then writes [DONE].
 func (t *vertexStreamTranslator) translate(payload []byte) (chunks []string, done bool, err error) {
-	var ev vertexStreamEvent
-	if err := json.Unmarshal(payload, &ev); err != nil {
-		return nil, false, fmt.Errorf("vertex stream: decode event: %w", err)
-	}
-	if ev.Error != nil {
-		return nil, false, fmt.Errorf("vertex stream error (status %s): %s", ev.Error.Status, ev.Error.Message)
-	}
-	if ev.PromptFeedback != nil && ev.PromptFeedback.BlockReason != "" {
-		return nil, false, fmt.Errorf("vertex: prompt blocked by the upstream safety filters (blockReason %s)", ev.PromptFeedback.BlockReason)
+	ev, err := decodeVertexStreamEvent(payload)
+	if err != nil {
+		return nil, false, err
 	}
 	if ev.ModelVersion != "" {
 		t.model = ev.ModelVersion

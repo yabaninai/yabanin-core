@@ -190,6 +190,166 @@ func TestAnthropicStream_UsageFromMessageStart(t *testing.T) {
 	}, usage)
 }
 
+func TestAnthropicStreamHandler_ContextCancelStops(t *testing.T) {
+	// The ctx check precedes every line, so a pre-cancelled request relays
+	// nothing: no client bytes and no usage claim.
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	w, buf := newRecorder()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(ctx, w, w, resp)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, buf.String(), "a cancelled request must not relay any chunk")
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage)
+}
+
+func TestAnthropicStreamHandler_InBandDoneTerminates(t *testing.T) {
+	// A defensive in-band data: [DONE] terminates cleanly: exactly one
+	// terminator, without a message_stop, with usage observed so far.
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"canary\"}}\n\n" +
+		"data: [DONE]\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	w, buf := newRecorder()
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(context.Background(), w, w, resp)
+	require.NoError(t, err)
+	out := buf.String()
+	assert.Equal(t, 1, strings.Count(out, "data: [DONE]"), "exactly one terminator, got:\n%s", out)
+	assert.True(t, strings.HasSuffix(out, "data: [DONE]\n\n"), out)
+	assert.Contains(t, out, `"content":"canary"`)
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+// doneFailRecorder fails the client write only for the [DONE] terminator.
+type doneFailRecorder struct{ *recorderFlusher }
+
+func (w doneFailRecorder) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("data: [DONE]")) {
+		return 0, errors.New("pipe closed")
+	}
+	return w.recorderFlusher.Write(p)
+}
+
+// failAfterFirstWriteRecorder delivers the first write, then fails every
+// later one with a transport error.
+type failAfterFirstWriteRecorder struct {
+	*recorderFlusher
+	delivered bool
+}
+
+func (w *failAfterFirstWriteRecorder) Write(p []byte) (int, error) {
+	if w.delivered {
+		return 0, errClientGone
+	}
+	w.delivered = true
+	return w.recorderFlusher.Write(p)
+}
+
+var errClientGone = errors.New("client connection reset")
+
+func TestAnthropicStreamHandler_ClientWriteFailureStops(t *testing.T) {
+	// A failed chunk write ends the stream with the write error; usage
+	// observed before the failure stays returned.
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"canary\"}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	rec, buf := newRecorder()
+	w := &failAfterFirstWriteRecorder{recorderFlusher: rec}
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, errClientGone)
+	assert.Contains(t, err.Error(), "stream write failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"role":"assistant"`, "the chunk written before the failure stays delivered")
+	assert.NotContains(t, out, "canary")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+func TestAnthropicStreamHandler_ReadFailureReturnsTransportError(t *testing.T) {
+	// A mid-stream read failure surfaces as a stream read error: chunks
+	// delivered before the cut stay on the wire, no terminator is
+	// synthesized, usage observed so far is returned.
+	first := true
+	body := frameReadFunc(func(p []byte) (int, error) {
+		if first {
+			first = false
+			return copy(p, "event: message_start\n"+
+				"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n"+
+				"event: content_block_delta\n"+
+				"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"canary\"}}\n\n"), nil
+		}
+		return 0, io.ErrUnexpectedEOF
+	})
+	resp := &http.Response{Body: io.NopCloser(body)}
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	w, buf := newRecorder()
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Contains(t, err.Error(), "stream read failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"content":"canary"`)
+	assert.NotContains(t, out, "[DONE]")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+func TestAnthropicStreamHandler_FinalDoneWriteFailure(t *testing.T) {
+	// On a truncated run the handler still owes the client [DONE]; when that
+	// write fails, the write error replaces the incomplete-stream error and
+	// usage observed so far stays returned.
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"canary\"}}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	rec, buf := newRecorder()
+	w := doneFailRecorder{rec}
+
+	h := NewStreamHandler("anthropic", "claude-3")
+	usage, err := h.HandleStream(context.Background(), w, w, resp)
+	require.ErrorContains(t, err, "write [DONE] failed")
+	require.NotErrorIs(t, err, ErrStreamIncomplete)
+	out := buf.String()
+	assert.Contains(t, out, `"content":"canary"`)
+	assert.NotContains(t, out, "data: [DONE]")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
 func TestAnthropicStreamHandler_PingDoesNotEmitChunk(t *testing.T) {
 	const sse = "event: ping\ndata: {\"type\":\"ping\"}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"

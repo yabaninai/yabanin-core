@@ -26,11 +26,15 @@ also fit those columns; the separate wire total may exceed that range.
 Decimal and exponent spellings such as `1.0` and `1e3` are not integer counts.
 
 Streaming updates can report the two counts separately. An omitted usage
-member does not clear previous counts; a null or invalid usage update does.
-A later update re-reports each primary count authoritatively — an explicit
-zero replaces an earlier value and the last complete snapshot wins — while
-the cumulative cache-read and cache-creation counters ignore an explicit
-zero so an update cannot erase cache usage already observed. A compact
+member does not clear previous counts; a null, an empty usage object, or an
+invalid usage update does. A later update re-reports each primary count
+authoritatively — an explicit zero replaces an earlier value and the last
+complete snapshot wins. The cumulative cache-read and cache-creation
+counters follow the update shape: an update that merges into the running
+sample (Anthropic, Bedrock) ignores an explicit zero so it cannot erase
+cache usage already observed, while a complete snapshot (OpenAI-compatible,
+Vertex — both primary counts re-reported) is authoritative for every count
+it carries or omits, cache counters included. A compact
 usage-only chunk (a single `data:{...}` line with no choices) is relayed
 verbatim but cannot establish a measurement; a malformed one still
 invalidates previously reported counts. Unavailable usage is not a measured

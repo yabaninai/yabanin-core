@@ -460,50 +460,15 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLineBytes)
-	var pendingEventType string // Anthropic SSE: "event: X\n data: Y"
+	relay := anthropicStreamRelay{tr: tr}
 
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return usage, err
 		}
-
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			// Blank line is the frame separator; the event/data pair for this
-			// frame is complete. Reset pending event type.
-			pendingEventType = ""
-			continue
-		}
-
-		// Anthropic SSE format: "event: message_start\ndata: {...}\n\n"
-		// Scanner reads one line at a time, so we accumulate the event type
-		// then translate when we hit the data: line.
-		if startsWith(line, "event: ") {
-			pendingEventType = string(line[len("event: "):])
-			continue
-		}
-		if !startsWith(line, "data: ") {
-			// Unexpected line format — skip silently rather than fail the stream.
-			continue
-		}
-		payload := string(line[len("data: "):])
-		if payload == "[DONE]" {
-			// Anthropic doesn't send [DONE] but be defensive: terminate cleanly.
-			return usage, writeDone(w, flusher)
-		}
-
-		chunk, done, terr := tr.Translate(pendingEventType, payload)
-		if terr != nil {
-			return usage, fmt.Errorf("translate anthropic event %q: %w", pendingEventType, terr)
-		}
-		if chunk != "" {
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
-				return usage, fmt.Errorf("stream write failed: %w", err)
-			}
-			flusher.Flush()
-		}
-		if done {
-			return usage, writeDone(w, flusher)
+		terminated, err := relay.relayLine(w, flusher, scanner.Bytes())
+		if terminated || err != nil {
+			return usage, err
 		}
 	}
 
@@ -512,7 +477,7 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 	}
 
 	// Stream ended without an explicit message_stop — the upstream truncated
-	// the run (H3 saw-terminal contract). Emit [DONE] so OpenAI clients
+	// the run (saw-terminal contract). Emit [DONE] so OpenAI clients
 	// terminate cleanly (the client already saw stream frames; a dangling
 	// stream is worse than a synthesized terminator), but report the run as
 	// incomplete: the gateway must not cache the prefix and must not account
@@ -521,6 +486,57 @@ func (h *anthropicStreamHandler) HandleStream(ctx context.Context, w http.Respon
 		return usage, err
 	}
 	return usage, fmt.Errorf("anthropic stream ended without message_stop: %w", ErrStreamIncomplete)
+}
+
+// anthropicStreamRelay carries the state shared by the lines of one SSE
+// frame: the translator and the event: line seen before the data: payload.
+type anthropicStreamRelay struct {
+	tr               *AnthropicStreamTranslator
+	pendingEventType string // Anthropic SSE frame: "event: X\ndata: Y"
+}
+
+// relayLine processes one SSE line: it tracks the frame's event type,
+// translates data payloads and forwards the resulting chunk. It writes the
+// client [DONE] for both an upstream in-band [DONE] and a translated
+// message_stop; terminated reports a complete client stream.
+func (r *anthropicStreamRelay) relayLine(w http.ResponseWriter, flusher http.Flusher, line []byte) (terminated bool, err error) {
+	if len(line) == 0 {
+		r.pendingEventType = "" // blank line completes the frame's event/data pair
+		return false, nil
+	}
+	if startsWith(line, "event: ") {
+		r.pendingEventType = string(line[len("event: "):])
+		return false, nil
+	}
+	if !startsWith(line, "data: ") {
+		// Unexpected line format — skip silently rather than fail the stream.
+		return false, nil
+	}
+	payload := string(line[len("data: "):])
+	if payload == "[DONE]" {
+		// Anthropic doesn't send [DONE] but be defensive: terminate cleanly.
+		return true, writeDone(w, flusher)
+	}
+	return r.relayEvent(w, flusher, payload)
+}
+
+// relayEvent translates one data payload and forwards the chunk it produces,
+// emitting [DONE] on the translated terminal event.
+func (r *anthropicStreamRelay) relayEvent(w http.ResponseWriter, flusher http.Flusher, payload string) (terminated bool, err error) {
+	chunk, done, terr := r.tr.Translate(r.pendingEventType, payload)
+	if terr != nil {
+		return false, fmt.Errorf("translate anthropic event %q: %w", r.pendingEventType, terr)
+	}
+	if chunk != "" {
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+			return false, fmt.Errorf("stream write failed: %w", err)
+		}
+		flusher.Flush()
+	}
+	if !done {
+		return false, nil
+	}
+	return true, writeDone(w, flusher)
 }
 
 // writeDone emits the OpenAI stream terminator. Returns the underlying write
