@@ -106,6 +106,13 @@ func TestMigrationSessionTLSProvenanceAndPublicSchema(t *testing.T) {
 	result, err := Run(ctx, u.String(), "eu")
 	require.NoError(t, err)
 	require.EqualValues(t, jointScenario.headVersion, result.Version)
+	// The extension is part of the baseline DDL (the 0001 up creates it in
+	// public under the alternate search_path), so the schema check must run
+	// while the head is applied: the squashed set's only below-head target is
+	// the full reset at 0, which drops the extension with the structure.
+	var extensionSchema string
+	require.NoError(t, owner.QueryRow(ctx, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'").Scan(&extensionSchema))
+	require.Equal(t, "public", extensionSchema)
 	_, err = Run(ctx, u.String(), "eu")
 	require.NoError(t, err, "maxconns=1 no-change must release before metadata")
 	_, err = Down(ctx, u.String(), "eu", jointScenario.headVersion)
@@ -126,9 +133,6 @@ func TestMigrationSessionTLSProvenanceAndPublicSchema(t *testing.T) {
 	var alternate bool
 	require.NoError(t, owner.QueryRow(ctx, "SELECT to_regclass('alternate.schema_migrations') IS NOT NULL").Scan(&alternate))
 	require.False(t, alternate)
-	var extensionSchema string
-	require.NoError(t, owner.QueryRow(ctx, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'").Scan(&extensionSchema))
-	require.Equal(t, "public", extensionSchema)
 	// Host verification and CA failures must fail before touching the ledger.
 	badHost := *u
 	badHost.Host = net.JoinHostPort("localhost", u.Port())

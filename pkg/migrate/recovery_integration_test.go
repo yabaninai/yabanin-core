@@ -27,11 +27,17 @@ import (
 //     before its first real statement) leaves the driver's own dirty record
 //     (version marked before execution, never cleaned after failure) and no
 //     partial structures; the shipped runner refuses loudly on it, and after
-//     the operator clears the dirty position to the true schema position
-//     (the `migrate force` recovery) the re-run applies the baseline cleanly;
-//  2. a revert that fails mid-down leaves the same honest dirty record on
-//     the requested target position, with the structure untouched; the
-//     force-then-retry recovery lands exactly on the requested target, and
+//     the operator clears the dirty position to the true schema position —
+//     the driver's NilVersion, written by `migrate force -1` — the re-run
+//     applies the baseline cleanly. A forced 0 names a version the squashed
+//     source does not carry, and the runner fail-closes on that ledger row,
+//     which the test pins too;
+//  2. a revert that fails mid-down leaves the driver's honest dirty record —
+//     for the only shipped pair the interrupted full revert is recorded as
+//     dirty at NilVersion (the postgres driver re-writes the nil version
+//     with the dirty flag for exactly this case, golang-migrate#330) — with
+//     the structure untouched; the force-then-retry recovery lands exactly
+//     on the requested target (the empty ledger the full reset pins), and
 //     the re-upgrade brings the dropped structure back empty.
 //
 // The single-row bookkeeping contract pinned by the boundary corpus
@@ -42,8 +48,12 @@ import (
 // 0001_init pair, so the between-versions interruption class (a partial
 // subset applied, the shipped runner resuming from a clean intermediate
 // boundary) has no target left: there is no mid-chain position to interrupt
-// at, and the resume test was retired with it. If the embedded head moves,
-// the version probes must be re-pinned in the same change.
+// at, and the resume test was retired with it. The former dirty-at-0
+// intermediate record is gone with the chain: an interrupted revert of the
+// single pair records dirty at NilVersion, and a forced-0 ledger row names a
+// version no migration defines, which the runner fail-closes on. If the
+// embedded head moves, the version probes must be re-pinned in the same
+// change.
 
 // extractEmbeddedSubset writes the embedded migration pairs through the named
 // version (inclusive) into a fresh temp directory — the same file:// source
@@ -133,8 +143,10 @@ func requireBookkeeping(t *testing.T, ctx context.Context, pool *pgxpool.Pool, w
 // the driver records version 1 dirty and never cleans it, and no structure
 // of the baseline exists. The shipped runner refuses loudly, the operator
 // clears the dirty position with the force recovery against the true schema
-// position (0 — nothing applied), and the re-run applies the baseline
-// cleanly.
+// position (the driver's NilVersion — nothing applied — because the squashed
+// source carries no version 0 for a `migrate force 0` row to name, and the
+// runner fail-closes on that row instead of proceeding), and the re-run
+// applies the baseline cleanly.
 func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
@@ -162,12 +174,25 @@ func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 	requireBookkeeping(t, ctx, pool, 1, true,
 		"the refusal must not auto-heal the dirty record")
 
-	// Operator recovery: force the bookkeeping back to the true schema
-	// position (the `migrate force 0` step — nothing applied yet), then
-	// re-run through the shipped runner.
+	// Operator recovery: the squashed source carries no version 0, so the
+	// plausible `migrate force 0` row is a position no migration defines —
+	// the runner must fail closed on it, never silently proceed. The true
+	// schema position is the driver's NilVersion (`migrate force -1`), which
+	// removes the ledger row entirely; the re-run then applies the baseline
+	// from scratch.
 	full := subsetMigrator(t, ctx, dsn, extractEmbeddedSubset(t, jointScenario.headVersion))
-	require.NoError(t, full.Force(0), "the force recovery must clear the dirty position")
+	require.NoError(t, full.Force(0), "the forced-0 recovery attempt must write the ledger row")
 	requireBookkeeping(t, ctx, pool, 0, false)
+	_, err = Run(ctx, dsn, "sg")
+	require.Error(t, err, "the runner must refuse a ledger row the migration source cannot migrate from")
+	require.Contains(t, err.Error(), "no migration found for version 0",
+		"the forced-0 refusal must name the undefined version")
+	requireBookkeeping(t, ctx, pool, 0, false,
+		"the refusal must leave the forced-0 row untouched")
+	require.NoError(t, full.Force(-1), "the true schema position is NilVersion: force -1 must clear the row")
+	var ledgerRows int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&ledgerRows))
+	require.Equal(t, 0, ledgerRows, "force -1 must remove the ledger row entirely (NilVersion)")
 
 	res, err := Run(ctx, dsn, "sg")
 	require.NoError(t, err, "the re-run must apply the baseline from the recovered position")
@@ -181,11 +206,15 @@ func TestRun_RecoversAfterRealFailedMigration(t *testing.T) {
 }
 
 // TestDown_ResumesInterruptedRevert — a revert that fails mid-down (a
-// poisoned 0001 down file): the requested target position 0 is marked dirty
-// with the baseline structure untouched (the down never completed a
-// statement). The runner refuses, the operator forces the true position and
-// retries, the revert lands exactly on the requested target, and the
-// re-upgrade completes the cycle with the dropped structure back empty.
+// poisoned 0001 down file): the interrupted full revert of the only shipped
+// pair is recorded dirty at the driver's NilVersion (the postgres driver
+// re-writes the nil version with the dirty flag before running the down
+// file, golang-migrate#330 — the former intermediate 0 row is gone with the
+// squashed chain), with the baseline structure untouched (the down never
+// completed a statement). The runner refuses, the operator forces the true
+// position and retries, the revert lands exactly on the requested target —
+// the empty ledger the full reset pins — and the re-upgrade completes the
+// cycle with the dropped structure back empty.
 func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
@@ -200,23 +229,24 @@ func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	require.NoError(t, err)
 	requireRowCount(t, ctx, pool, "organizations", 1, "before the interrupted revert")
 
-	// The honest mid-revert crash: the driver marks the requested target
-	// position (0) dirty before running the down file, and the poisoned 0001
-	// down fails before its first real statement — the true schema position
-	// stays 1, with its structure untouched.
+	// The honest mid-revert crash: the driver marks the reverted-to position
+	// (NilVersion for a full reset of the only pair) dirty before running the
+	// down file, and the poisoned 0001 down fails before its first real
+	// statement — the true schema position stays 1, with its structure
+	// untouched.
 	poisoned := subsetMigrator(t, ctx, dsn,
 		corruptEmbeddedSubsetFile(t, jointScenario.headVersion, "0001_init.down.sql"))
 	require.Error(t, poisoned.Down(),
 		"the poisoned 0001 down must fail the revert before anything drops")
-	requireBookkeeping(t, ctx, pool, 0, true,
-		"the failed revert must leave the driver's dirty record on the requested target position")
+	requireBookkeeping(t, ctx, pool, -1, true,
+		"the failed revert must leave the driver's dirty record at the reverted-to NilVersion position")
 	requireTableExists(t, dsn, "guard_pack_state")
 	requireTableExists(t, dsn, "batch_files")
 
 	// The shipped runner refuses loudly on the dirty record.
 	_, err = Run(ctx, dsn, "sg")
 	require.Error(t, err, "the runner must refuse a dirty database mid-revert")
-	require.Contains(t, err.Error(), "Dirty database version 0")
+	require.Contains(t, err.Error(), "Dirty database version -1")
 
 	// Operator recovery: force the true position (1 — its down never
 	// completed a statement), then retry the revert to the exact target with
@@ -224,7 +254,10 @@ func TestDown_ResumesInterruptedRevert(t *testing.T) {
 	full := subsetMigrator(t, ctx, dsn, extractEmbeddedSubset(t, jointScenario.headVersion))
 	require.NoError(t, full.Force(1), "the force recovery must clear the dirty position")
 	require.NoError(t, full.Down(), "the retried revert must land on the target")
-	requireBookkeeping(t, ctx, pool, 0, false)
+	var ledgerRows int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&ledgerRows))
+	require.Equal(t, 0, ledgerRows,
+		"the retried revert must land on the requested target: the full reset leaves no ledger row")
 	requireTableMissing(t, ctx, pool, "guard_pack_state",
 		"the retried revert must complete the drop")
 	requireTableMissing(t, ctx, pool, "organizations",
