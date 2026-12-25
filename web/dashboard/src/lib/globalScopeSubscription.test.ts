@@ -41,6 +41,71 @@ it('adopts navigation missed before the first scope subscription without rewriti
     await assertRequestTraversal(t, location, events)
     assert.deepEqual(writes, [])
   })
+
+  await t.test('a selected traversal arrival reads detail only under the arrived org and pinned window', async t => {
+    const start = '#requests-explorer?org=B&period=7d&view=inspector&inspect=request:r9&row_key=3'
+    const arrived = '#requests-explorer?org=A&from=2026-12-01T10%3A00%3A00Z&to=2026-12-01T11%3A00%3A00Z&view=inspector&inspect=request:r1&row_key=17'
+    const { subscribeRequestView, useRequestView, readRequestDetailKey, createRequestViewFlight } = await import('../hooks/useRequestView.ts')
+    const { readDrawerDetail } = await import('../pages/requestInspectorSelection.ts')
+    function Probe() {
+      const { org } = useGlobalScope()
+      const { window, view, selected } = useRequestView()
+      return `${org}/${view}/${window?.period ?? ''}/${window?.period === 'custom' ? window.from : ''}/` +
+        `${window?.period === 'custom' ? window.to : ''}/${selected?.id ?? ''}/${selected?.rowKeys.join(',') ?? ''}`
+    }
+    const render = () => renderToStaticMarkup(createElement(Probe))
+    const observed: string[] = []
+    t.after(subscribeRequestView(() => observed.push(render())))
+    const calls: Array<{ path: string; signal: AbortSignal; reply: (response: Response) => void }> = []
+    t.mock.method(globalThis, 'fetch', (path: string, options: RequestInit) => new Promise<Response>(reply => {
+      calls.push({ path, signal: options.signal!, reply })
+    }))
+    // Traversal lands on the org-B selected entry first.
+    observed.length = 0
+    location.hash = start
+    events.dispatchEvent(new Event('popstate'))
+    assert.deepEqual([...new Set(observed)], ['B/inspector/7d///r9/3'])
+    // A detail read for that scope is already in flight when the next
+    // traversal lands on a different org with a hand-pinned window.
+    const staleFlight = createRequestViewFlight(readRequestDetailKey(), readRequestDetailKey)
+    t.after(staleFlight.connect())
+    const staleRead = staleFlight.start()
+    assert.ok(staleRead)
+    const publications: Array<{ selection: string; detail: unknown; failure: string | null }> = []
+    const stalePending = readDrawerDetail(staleRead, 'B', 'r9', ['3'], readRequestDetailKey(), result => publications.push(result))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].path, '/api/organizations/B/requests/r9?row_key=3')
+    observed.length = 0
+    location.hash = arrived
+    events.dispatchEvent(new Event('popstate'))
+    assert.deepEqual([...new Set(observed)], ['A/inspector/custom/2026-12-01T10:00:00Z/2026-12-01T11:00:00Z/r1/17'],
+      'no subscriber sees the arriving view with stale scope')
+    assert.equal(calls[0].signal.aborted, true, 'the stale-scope read must be cancelled by the arrival')
+    assert.equal(location.hash, arrived)
+    assert.deepEqual(writes, [], 'the arrived URL survives without rewrite')
+    // The late stale reply cannot publish into the arrived drawer.
+    calls[0].reply(Response.json({ error: 'late old detail' }, { status: 404 }))
+    await stalePending
+    assert.deepEqual(publications, [])
+    // The first detail read of the arrived selection uses the arrived org and row key.
+    const flight = createRequestViewFlight(readRequestDetailKey(), readRequestDetailKey)
+    t.after(flight.connect())
+    const read = flight.start()
+    assert.ok(read)
+    const arrivedKey = readRequestDetailKey()
+    const arrivedPending = readDrawerDetail(read, 'A', 'r1', ['17'], arrivedKey, result => publications.push(result))
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].path, '/api/organizations/A/requests/r1?row_key=17')
+    const row = {
+      request_id: 'r1', org_id: 'A', model_requested: '', model_used: '', method: 'POST', created_at: '',
+      home_region: '', status_code: 200, duration_ms: 0, tokens_in: 0, tokens_out: 0,
+      counterfactual_cost_usd: 0, cost_in_usd: 0, tool_calls: [], tool_call_invocations: [],
+      first_token_ms: null, attempt_count: null, retry_count: null,
+    }
+    calls[1].reply(Response.json(row))
+    await arrivedPending
+    assert.deepEqual(publications, [{ selection: arrivedKey, detail: row, failure: null }])
+  })
 })
 
 async function assertRequestTraversal(t: TestContext, location: URL, events: EventTarget) {

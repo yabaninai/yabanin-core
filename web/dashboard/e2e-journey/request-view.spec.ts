@@ -207,6 +207,67 @@ test('AC-VIEW-HISTORY restores the selection-free list on Back and the same insp
   expectOpenRowUrl(page, applied, served, rowKey)
 })
 
+test('AC-VIEW-ARRIVAL reads an arrived selected link only under the arrived org and window', async ({ page, baseURL }) => {
+  const { served, tenantb } = fixture.rows
+  const a = scope(fixture.orgs.a.id, served, seedTime, 10)
+  const b = scope(fixture.orgs.b.id, tenantb, seedTime, 7)
+  // Both rows' physical keys come from their own organizations' list reads.
+  const [rowKeyB] = await Promise.all([
+    verifyListRead(page, b, tenantb),
+    page.goto(`/#requests-explorer?${new URLSearchParams({ ...b, view: 'table' })}`),
+  ])
+  await expectTable(page, b, tenantb)
+  const [rowKeyA] = await Promise.all([
+    verifyListRead(page, a, served),
+    page.goto(`/#requests-explorer?${new URLSearchParams({ ...a, view: 'table' })}`),
+  ])
+  await expectTable(page, a, served)
+  await openRowFromList(page, served)
+  expectOpenRowUrl(page, a, served, rowKeyA)
+  const orgADrawerUrl = page.url()
+
+  // The inspector read is a scoped fetch: after arriving at a selected link
+  // under a different org and window, every detail read must target the
+  // arrived scope's exact selector — never the pre-arrival drawer's.
+  const detailReads: URL[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/^\/api\/organizations\/[^/]+\/requests\/[^/?]+$/.test(url.pathname) && !url.pathname.endsWith('/stats')) {
+      detailReads.push(url)
+    }
+  })
+
+  const arrivedParams = new URLSearchParams({ ...b, view: 'inspector', inspect: `request:${tenantb.request_id}`, row_key: rowKeyB })
+  const arrivedUrl = new URL(`/#requests-explorer?${arrivedParams}`, baseURL).href
+  await page.evaluate(hash => { location.hash = hash }, `#requests-explorer?${arrivedParams}`)
+  await expectDetail(page, tenantb)
+  await expectTable(page, b, tenantb)
+  await expect(page).toHaveURL(arrivedUrl)
+  expect(detailReads.length, 'the arrived drawer must read its own row').toBeGreaterThanOrEqual(1)
+  for (const read of detailReads) {
+    expect(read.pathname).toBe(`/api/organizations/${b.org}/requests/${tenantb.request_id}`)
+    expect(read.searchParams.getAll('row_key')).toEqual([rowKeyB])
+  }
+
+  // Back restores the org-A selected entry as its own deep link; the drawer
+  // reads org A again and the arrived URL is not rewritten.
+  detailReads.length = 0
+  await page.goBack()
+  await expectDetail(page, served)
+  await expect(page).toHaveURL(orgADrawerUrl)
+  expectOpenRowUrl(page, a, served, rowKeyA)
+  expect(detailReads.length).toBeGreaterThanOrEqual(1)
+  for (const read of detailReads) {
+    expect(read.pathname).toBe(`/api/organizations/${a.org}/requests/${served.request_id}`)
+    expect(read.searchParams.getAll('row_key')).toEqual([rowKeyA])
+  }
+
+  await page.goForward()
+  await expectDetail(page, tenantb)
+  await expect(page).toHaveURL(arrivedUrl)
+  expectTable(page, b, tenantb)
+})
+
 test('AC-VIEW-RELOAD opens an exact deep link without requiring the row to be in the list', async ({ page, baseURL }) => {
   const { served, zero } = fixture.rows
   const applied = scope(fixture.orgs.a.id, served, seedTime, 10)

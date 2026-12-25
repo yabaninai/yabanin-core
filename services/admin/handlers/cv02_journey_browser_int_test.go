@@ -46,6 +46,7 @@ var cv02RequiredJourneyCases = []string{
 	"AC-REQUEST-VIEW",
 	"AC-REJECTED-FILTER",
 	"AC-VIEW-HISTORY",
+	"AC-VIEW-ARRIVAL",
 	"AC-VIEW-RELOAD",
 }
 
