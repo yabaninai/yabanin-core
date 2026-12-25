@@ -2,12 +2,12 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 import { readGlobalScope, scopeKey, subscribeGlobalScope, type GlobalScopeState } from '../lib/globalScope.ts'
 import { parseYQL } from '../lib/queryLang.ts'
 import { createRequestFlight } from '../lib/requestFlight.ts'
-import { parseViewState } from '../lib/viewStateQuery.ts'
 import { announceHashWrite, currentHashIsAppWrite } from '../lib/urlProvenance.ts'
 import {
   clearRequestSelection, isViewResourceId, REQUEST_VIEW_ROUTE, serializeViewState, splitViewHash, writeViewQuery,
   type ParsedRequestView, type RequestSelection, type ViewWindow,
 } from '../lib/viewState.ts'
+import { parseViewState } from '../lib/viewStateQuery.ts'
 
 const VIEW_WRITE = 'request-view-write'
 

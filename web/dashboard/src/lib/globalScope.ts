@@ -19,6 +19,7 @@
 import { useSyncExternalStore } from 'react'
 import { isPeriodPreset, PERIOD_PRESETS, presetRange, type PeriodPreset } from './periodPresets.ts'
 import { readLastOrg, rememberOrg } from './orgScope.ts'
+import { announceHashWrite } from './urlProvenance.ts'
 import { clearRequestSelection, readViewOrg, readViewWindow, REQUEST_VIEW_ROUTE, splitViewHash } from './viewState.ts'
 
 /** The unified period presets (plan «Единые пресеты периода»). */
@@ -154,8 +155,6 @@ export function scopeKey(s: GlobalScopeState): string {
  * («#analytics» → «##analytics» → …) and a reload then resolves the page id
  * to the bare overview.
  */
-import { announceHashWrite } from './urlProvenance.ts'
-
 function writeOrgQuery(q: URLSearchParams, org: string, explicit: boolean): void {
   if (org || explicit || q.has('org')) q.set('org', org)
 }

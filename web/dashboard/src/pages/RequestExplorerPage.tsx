@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { applyRequestQuery, clearMissingRequestSelection, readRequestDetailKey, requestDetailKey, requestFiltersKey,
-  setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
+import { applyRequestQuery, clearMissingRequestSelection, currentUrlIsAppWrite, readRequestDetailKey,
+  requestDetailKey, requestFiltersKey, setRequestView, useRequestView, useRequestViewFlight } from '../hooks/useRequestView'
 import { usePermissions } from '../hooks/usePermissions'
 import { RequestExchange } from './RequestExchange'
 import { CorrelationDecisions } from './CorrelationDecisions'
 import { requestBodyText } from './requestBodyText'
 import { checkRequestSelection, readDrawerDetail, selectedDrawerDetail, selectionIsMissing,
   type DetailFailure, type DrawerResult, type SelectionCheck } from './requestInspectorSelection'
-import { currentUrlIsAppWrite } from '../hooks/useRequestView.ts'
 import { answerStatusText } from './answerStatusText'
 import type { RequestDetail, RequestRow } from '../api/client'
 import { currentHashQuery, relatedListHref, selectedRequestRowId } from '../lib/inspectUrl'

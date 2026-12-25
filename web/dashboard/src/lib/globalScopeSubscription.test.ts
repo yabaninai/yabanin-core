@@ -42,7 +42,7 @@ it('adopts navigation missed before the first scope subscription without rewriti
     assert.deepEqual(writes, [])
   })
 
-  await t.test('a selected traversal arrival reads detail only under the arrived org and pinned window', async t => {
+  await t.test('a selected traversal arrival adopts the arrived org and pinned window and cancels the stale in-flight read', async t => {
     const start = '#requests-explorer?org=B&period=7d&view=inspector&inspect=request:r9&row_key=3'
     const arrived = '#requests-explorer?org=A&from=2026-12-01T10%3A00%3A00Z&to=2026-12-01T11%3A00%3A00Z&view=inspector&inspect=request:r1&row_key=17'
     const { subscribeRequestView, useRequestView, readRequestDetailKey, createRequestViewFlight } = await import('../hooks/useRequestView.ts')
@@ -87,7 +87,9 @@ it('adopts navigation missed before the first scope subscription without rewriti
     calls[0].reply(Response.json({ error: 'late old detail' }, { status: 404 }))
     await stalePending
     assert.deepEqual(publications, [])
-    // The first detail read of the arrived selection uses the arrived org and row key.
+    // Nothing reads on its own in this static render: the test issues the
+    // arrived selection's first detail read itself ('A', 'r1', ['17']) and
+    // pins that it uses the arrived org and row key.
     const flight = createRequestViewFlight(readRequestDetailKey(), readRequestDetailKey)
     t.after(flight.connect())
     const read = flight.start()

@@ -152,18 +152,18 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   await page.goBack()
   await expectDetail(page, served)
   await drawer.evaluate(node => { node.setAttribute('data-mounted', 'kept') })
-  const carried = hashParams(page)
-  carried.delete('query')
-  await page.evaluate(hash => { location.hash = hash }, `#requests-explorer?${carried}`)
+  // Both commits go through the app's FilterBar: an in-app write is announced,
+  // so the carried selection is re-checked against the new results. A raw
+  // location.hash write would arrive unannounced as a deep link, which keeps
+  // its selection even off-list (AC-VIEW-RELOAD pins that below).
+  await page.getByLabel('Query (YQL)').fill('')
   await expect(drawer).toContainText('Loading record…')
   await expectDetail(page, served)
   expect(await drawer.getAttribute('data-mounted'), 'the drawer stayed mounted while the carried selection resolved').toBe('kept')
   expect(hashParams(page).get('view')).toBe('inspector')
   expect(hashParams(page).get('inspect')).toBe(`request:${served.request_id}`)
-  // Only results that exclude the row close it.
-  const excluded = hashParams(page)
-  excluded.set('query', 'status = 502')
-  await page.evaluate(hash => { location.hash = hash }, `#requests-explorer?${excluded}`)
+  // Only an in-app commit whose results exclude the row closes the drawer.
+  await page.getByLabel('Query (YQL)').fill('status = 502')
   await expect(drawer).toHaveCount(0)
   await expect(page).not.toHaveURL(/[?&](view|inspect|selected|row_key)=/)
   await expectTable(page, { ...a, query: 'status = 502' }, zero)
@@ -307,10 +307,16 @@ test('AC-VIEW-ARRIVAL reads an arrived selected link only under the arrived org 
     expect(read.searchParams.getAll('row_key')).toEqual([rowKeyA])
   }
 
+  detailReads.length = 0
   await page.goForward()
   await expectDetail(page, tenantb)
   await expect(page).toHaveURL(arrivedUrl)
   expectTable(page, b, tenantb)
+  expect(detailReads.length, 'the forward arrival must read its own row').toBeGreaterThanOrEqual(1)
+  for (const read of detailReads) {
+    expect(read.pathname).toBe(`/api/organizations/${b.org}/requests/${tenantb.request_id}`)
+    expect(read.searchParams.getAll('row_key')).toEqual([rowKeyB])
+  }
 })
 
 test('AC-VIEW-RELOAD opens an exact deep link without requiring the row to be in the list', async ({ page, baseURL }) => {
@@ -332,6 +338,23 @@ test('AC-VIEW-RELOAD opens an exact deep link without requiring the row to be in
   await expectDetail(page, served)
   await expectTable(page, filtered, zero)
   await expect(page).toHaveURL(deepLink)
+
+  // Reproducer: two history entries select the same physical row under
+  // different filters. Back from the on-list entry to the off-list deep link
+  // is a traversal arrival — a deep link keeps its selection even though the
+  // row is not in the filtered table below.
+  const onList = new URL(`/#requests-explorer?${new URLSearchParams({ ...applied, view: 'inspector',
+    inspect: `request:${served.request_id}`, row_key: rowKey }).toString().replaceAll('+', '%20')}`, baseURL).href
+  await page.goto(onList)
+  await expectDetail(page, served)
+  await expectTable(page, applied, served)
+  await page.goBack()
+  // Back must not erase the off-list deep link's selection: the drawer still
+  // holds the same row under the deep link's own filter.
+  await expectDetail(page, served)
+  await expectTable(page, filtered, zero)
+  await expect(page).toHaveURL(deepLink)
+
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Request details' })).toHaveCount(0)
   await expectTable(page, filtered, zero)
