@@ -16,13 +16,21 @@ export interface SelectionCheck {
   status: 'deep-link' | 'pending' | 'matched'
 }
 
+// `carried` distinguishes an in-app carried selection (filter/scope change
+// while the drawer is open) from a traversal-arrived one (Back/Forward,
+// pasted link): a carried selection must be re-checked against the new
+// results, while an arrived URL keeps its deep-link rights and loads by
+// physical row key even when the list below cannot show it.
 export function checkRequestSelection(previous: SelectionCheck | null, filtersKey: string, target: string | undefined,
-  match: boolean): SelectionCheck | null {
+  match: boolean, carried = true): SelectionCheck | null {
   if (target === undefined) return null
   if (previous?.target !== target) return { filtersKey, target, status: match ? 'matched' : 'deep-link' }
   // The first page alone cannot disprove a fresh deep link, but a carried
   // selection must be checked against the new results before showing detail.
-  if (previous.filtersKey !== filtersKey) return { filtersKey, target, status: match ? 'matched' : 'pending' }
+  if (previous.filtersKey !== filtersKey) {
+    if (!carried) return { filtersKey, target, status: 'deep-link' }
+    return { filtersKey, target, status: match ? 'matched' : 'pending' }
+  }
   return match && previous.status !== 'matched' ? { ...previous, status: 'matched' } : previous
 }
 

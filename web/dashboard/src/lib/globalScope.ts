@@ -154,6 +154,8 @@ export function scopeKey(s: GlobalScopeState): string {
  * («#analytics» → «##analytics» → …) and a reload then resolves the page id
  * to the bare overview.
  */
+import { announceHashWrite } from './urlProvenance.ts'
+
 function writeOrgQuery(q: URLSearchParams, org: string, explicit: boolean): void {
   if (org || explicit || q.has('org')) q.set('org', org)
 }
@@ -180,6 +182,8 @@ export function writeGlobalScope(scope: GlobalScopeState, explicitOrg = false): 
     }
     if (scope.tz) q.set('tz', scope.tz); else q.delete('tz')
     const qs = q.toString()
+    // Announce before the write so renders can classify this URL as app-written.
+    announceHashWrite(`#${path}${qs ? `?${qs}` : ''}`)
     window.history.replaceState(
       null, '',
       `${window.location.pathname}${window.location.search}#${path}${qs ? `?${qs}` : ''}`,

@@ -526,6 +526,60 @@ describe('request view hook URL binding', () => {
     assert.equal(writes.length, 2)
   })
 
+  it('a traversal-arrived selection keeps deep-link rights across Back and Forward', async t => {
+    const entry1 = '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17&locale=en'
+    const { location, writes, events } = stubRequestLocation(t, entry1)
+    const { applyRequestQuery, currentUrlIsAppWrite } = await import('../hooks/useRequestView.ts')
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    // Deep-link arrival: the committed query excludes the selected request.
+    const arrived = checkRequestSelection(null, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(arrived?.status, 'deep-link')
+    // An in-app query commit carries the selection into the new results.
+    applyRequestQuery('status = 200')
+    assert.equal(currentUrlIsAppWrite(), true, 'an in-app URL write classifies as app-written')
+    const carried = checkRequestSelection(arrived, 'status = 200', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(carried?.status, 'pending')
+    const matched = checkRequestSelection(carried, 'status = 200', 'r1/17', true, currentUrlIsAppWrite())
+    assert.equal(matched?.status, 'matched')
+    // Back replays the first entry as traversal: the selection must not be
+    // demoted to pending, or off-list results would rewrite the arrived URL.
+    location.hash = entry1
+    events.dispatchEvent(new Event('hashchange'))
+    assert.equal(currentUrlIsAppWrite(), false, 'traversal is not an app write')
+    const back = checkRequestSelection(matched, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(back?.status, 'deep-link')
+    assert.equal(selectionIsMissing(back, true, false), false, 'an arrived selection cannot be cleaned up')
+    assert.equal(location.hash, entry1)
+    assert.equal(writes.length, 1)
+    // Forward replays the second entry as traversal too: the announcement
+    // expired at Back, so it must not classify the restored URL as app-written.
+    location.hash = writes[0]
+    events.dispatchEvent(new Event('hashchange'))
+    assert.equal(currentUrlIsAppWrite(), false, 'a stale announcement must not survive traversal')
+    const forward = checkRequestSelection(back, 'status = 200', 'r1/17', true, currentUrlIsAppWrite())
+    assert.equal(forward?.status, 'deep-link')
+    assert.equal(selectionIsMissing(forward, true, false), false)
+  })
+
+  it('a scope commit while the drawer is open stays a carried selection', async t => {
+    const { writes } = stubRequestLocation(t,
+      '#requests-explorer?org=A&period=30d&query=status+%3D+503&view=inspector&inspect=request:r1&row_key=17&locale=en')
+    // @ts-expect-error — only the scope memory writes are needed.
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    t.after(() => Reflect.deleteProperty(globalThis, 'localStorage'))
+    const { currentUrlIsAppWrite } = await import('../hooks/useRequestView.ts')
+    const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
+    const arrived = checkRequestSelection(null, 'status = 503', 'r1/17', false, currentUrlIsAppWrite())
+    writeGlobalScope({ org: 'A', period: '30d', from: '', to: '', tz: 'UTC' })
+    assert.equal(currentUrlIsAppWrite(), true, 'a scope commit is an in-app write')
+    // The commit changed the scope (hence the filters key) under the open
+    // drawer: it must stay carried, keeping missing-selection cleanup alive.
+    const carried = checkRequestSelection(arrived, 'status = 503/tz=UTC', 'r1/17', false, currentUrlIsAppWrite())
+    assert.equal(carried?.status, 'pending')
+    assert.equal(selectionIsMissing(carried, true, false), true, 'a carried selection is still checked against results')
+    assert.equal(writes.length, 1)
+  })
+
   it('a selection-free history entry cannot be disproved by list results', async () => {
     const { checkRequestSelection, selectionIsMissing } = await import('../pages/requestInspectorSelection.ts')
     const opened = checkRequestSelection(null, 'status = 503', 'r1/17', true)

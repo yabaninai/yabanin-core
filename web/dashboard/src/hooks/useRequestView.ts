@@ -3,6 +3,7 @@ import { readGlobalScope, scopeKey, subscribeGlobalScope, type GlobalScopeState 
 import { parseYQL } from '../lib/queryLang.ts'
 import { createRequestFlight } from '../lib/requestFlight.ts'
 import { parseViewState } from '../lib/viewStateQuery.ts'
+import { announceHashWrite, currentHashIsAppWrite } from '../lib/urlProvenance.ts'
 import {
   clearRequestSelection, isViewResourceId, REQUEST_VIEW_ROUTE, serializeViewState, splitViewHash, writeViewQuery,
   type ParsedRequestView, type RequestSelection, type ViewWindow,
@@ -97,7 +98,10 @@ export function applyRequestQuery(query: string): void {
 
 function replaceRequestView(route: string, params: URLSearchParams): void {
   const suffix = params.size ? `?${params}` : ''
-  window.history.replaceState(window.history.state, '', `${route}${suffix}`)
+  const hash = `${route}${suffix}`
+  // Announce before the write so renders can classify this URL as app-written.
+  announceHashWrite(hash)
+  window.history.replaceState(window.history.state, '', hash)
   window.dispatchEvent(new Event(VIEW_WRITE))
 }
 
@@ -123,7 +127,15 @@ function navigateRequestView(state: ReturnType<typeof parseViewState>, base: URL
   const params = serializeViewState({ ...state, org, window: windowScope }, base)
   const hash = `${REQUEST_VIEW_ROUTE}?${params}`
   if (currentHash() === hash) return
+  // Announce before the write so renders can classify this URL as app-written.
+  announceHashWrite(hash)
   window.location.hash = hash
   // Supersede reads now; the browser delivers hashchange asynchronously.
   window.dispatchEvent(new Event(VIEW_WRITE))
+}
+
+// Whether the current URL was written by this app (in-app navigation or a
+// scope commit) rather than arrived by traversal (Back/Forward, paste, edit).
+export function currentUrlIsAppWrite(): boolean {
+  return typeof window === 'undefined' ? false : currentHashIsAppWrite(window.location.hash)
 }

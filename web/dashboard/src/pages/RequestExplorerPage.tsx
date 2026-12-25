@@ -8,6 +8,7 @@ import { CorrelationDecisions } from './CorrelationDecisions'
 import { requestBodyText } from './requestBodyText'
 import { checkRequestSelection, readDrawerDetail, selectedDrawerDetail, selectionIsMissing,
   type DetailFailure, type DrawerResult, type SelectionCheck } from './requestInspectorSelection'
+import { currentUrlIsAppWrite } from '../hooks/useRequestView.ts'
 import { answerStatusText } from './answerStatusText'
 import type { RequestDetail, RequestRow } from '../api/client'
 import { currentHashQuery, relatedListHref, selectedRequestRowId } from '../lib/inspectUrl'
@@ -678,7 +679,7 @@ function useExplorerSelection(view: RequestViewState['view'], selected: RequestS
   const [previous, setPrevious] = useState<SelectionCheck | null>(null)
   const target = selected && JSON.stringify(selected)
   const rowId = selected && selectedRequestRowId(selected.id, selected.rowKeys, rows)
-  const next = checkRequestSelection(previous, filtersKey, target, rowId !== undefined)
+  const next = checkRequestSelection(previous, filtersKey, target, rowId !== undefined, currentUrlIsAppWrite())
   if (next !== previous) setPrevious(next)
   const missing = selectionIsMissing(next, hasResult, rowId !== undefined)
   useEffect(() => {
