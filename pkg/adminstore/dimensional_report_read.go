@@ -18,16 +18,23 @@ type dimensionalReportObservation struct {
 	ambiguousCorrection          bool
 }
 
-// A refused window feeds zero rows to measurement, lineage and attribution work.
+// A refused window feeds zero rows to measurement, lineage and attribution
+// work. The window bounds compare the int64 whole-second carrier
+// event_time_unix_i: under row-level security only leakproof operators
+// promote into index quals (restriction_is_securely_promotable) and the
+// numeric operators are not leakproof, so the numeric second carrier would
+// demote every window bound to a filter and force a whole-prefix scan. The
+// int8/int4 row comparison is leakproof, seeks the window index, and orders
+// it exactly.
 const dimensionalReportSQL = `WITH bounded AS MATERIALIZED (
   SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
          d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
          d.event_time_unix, d.lifecycle, d.corrects_event_id, d.corrects_component_id
   FROM dimensional_components d
   WHERE d.org_id = $1::uuid AND d.tenant_id = $2 AND d.meter = $3
-    AND (d.event_time_unix, d.event_time_nanos) >= ($5::numeric, $6::int)
-    AND (d.event_time_unix, d.event_time_nanos) < ($7::numeric, $8::int)
-  ORDER BY d.event_time_unix, d.event_time_nanos
+    AND (d.event_time_unix_i, d.event_time_nanos) >= ($5::bigint, $6::int)
+    AND (d.event_time_unix_i, d.event_time_nanos) < ($7::bigint, $8::int)
+  ORDER BY d.event_time_unix_i, d.event_time_nanos
   LIMIT $11::int
 ), cap AS (SELECT count(*) >= $11 AS exceeded FROM bounded),
 eligible AS MATERIALIZED (
@@ -127,7 +134,11 @@ func (s *Store) QueryDimensionalReport(ctx context.Context, orgID string, q Dime
 }
 
 func readDimensionalReport(ctx context.Context, tx auditTx, org string, q DimensionalReportQuery, result *DimensionalReport) error {
-	rows, err := tx.Query(ctx, dimensionalReportSQL, dimensionalReportArgs(org, q)...)
+	args, err := dimensionalReportArgs(org, q)
+	if err != nil {
+		return fmt.Errorf("bind dimensional report window: %w", err)
+	}
+	rows, err := tx.Query(ctx, dimensionalReportSQL, args...)
 	if err != nil {
 		return fmt.Errorf("read dimensional report: %w", err)
 	}
@@ -157,10 +168,37 @@ func readDimensionalReport(ctx context.Context, tx auditTx, org string, q Dimens
 	return aggregate.finish(result)
 }
 
-func dimensionalReportArgs(org string, q DimensionalReportQuery) []any {
-	args := appendWindowBound([]any{org, q.TenantID, q.Meter, q.Unit}, q.From)
-	args = appendWindowBound(args, q.To)
-	return append(args, q.Pool, string(q.Slice), maxDimensionalReportRows+1, maxDimensionalLineage)
+// dimensionalReportArgs binds the report query. The window seconds bind as
+// int64 so the bounds compare with the leakproof int8 operators: under
+// row-level security only leakproof quals promote into index quals, and the
+// numeric operators are not leakproof. The seconds carrier is the true
+// mathematical second; instants below the int64 second floor (where
+// time.Time.Unix wraps) have no int64 bound and are refused — their stored
+// rows carry a NULL event_time_unix_i and no int64-bounded window can
+// address them.
+func dimensionalReportArgs(org string, q DimensionalReportQuery) ([]any, error) {
+	fromSec, err := dimensionalWindowSeconds(q.From)
+	if err != nil {
+		return nil, err
+	}
+	toSec, err := dimensionalWindowSeconds(q.To)
+	if err != nil {
+		return nil, err
+	}
+	args := []any{org, q.TenantID, q.Meter, q.Unit, fromSec, dimensionalFractionNanos(q.From),
+		toSec, dimensionalFractionNanos(q.To)}
+	return append(args, q.Pool, string(q.Slice), maxDimensionalReportRows+1, maxDimensionalLineage), nil
+}
+
+// dimensionalWindowSeconds returns the instant's exact floored second as the
+// int64 window carrier. time.Time.Unix is exact for every instant at or above
+// dimensionalSecondFloor; below it the Unix second wraps mod 2^64 and the true
+// second no longer fits int64.
+func dimensionalWindowSeconds(t time.Time) (int64, error) {
+	if t.Before(dimensionalSecondFloor) {
+		return 0, fmt.Errorf("instant %s is below the int64 window-second floor", t)
+	}
+	return t.Unix(), nil
 }
 
 func (o *dimensionalReportObservation) setDay() error {

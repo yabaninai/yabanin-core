@@ -50,9 +50,16 @@ func checkDimensionalPlan(t *testing.T, store *Store, org string, q DimensionalR
 	t.Helper()
 	q.Slice = tc.slice
 	q.To = q.From.Add(time.Duration(tc.seconds)*time.Second - time.Nanosecond)
-	args := dimensionalReportArgs(org, q)
-	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args, "product")
+	args, err := dimensionalReportArgs(org, q)
+	require.NoError(t, err)
+	// Take the baseline before the product plan. On a fresh stand the first
+	// execution of the window seek touches pages the warm repeats never touch
+	// again, and the ceiling must bound the seek shape, not the cache state.
+	// The peak of three runs then includes that cold cost; the product runs
+	// after, warm, over the same index range, so a bounded seek stays inside
+	// the peak and only the four-block plan-shape variance separates them.
 	ceiling := dimensionalPlanCeiling(t, store, org, reportRangeBaselineSQL, reportRangeBaselineArgs(args), tc.scanned, "range baseline")
+	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args, "product")
 	require.Equal(t, tc.rows, plan.Rows)
 	assertDimensionalRangeWork(t, plan, ceiling, tc.scanned)
 	if tc.capExceeded {
@@ -119,23 +126,37 @@ FROM generate_series(0, 16383) g`, org, reportPlanRequest)
 }
 
 // The baseline projects the same heap payload so an index-only baseline cannot understate range work.
-// Its bounds are the exact (unix, nanos) row carrier the window index seeks, so a passing baseline
-// is a bounded index seek and the ceiling it establishes is honest.
+// Its bounds are the exact (int64 seconds, int4 nanos) carrier the window index seeks, spelled with
+// the same leakproof operators the product query uses, so a passing baseline is a bounded index seek
+// and the ceiling it establishes is honest.
 const reportRangeBaselineSQL = `SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
  d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
  d.event_time_unix, d.lifecycle, d.corrects_event_id, d.corrects_component_id
 FROM dimensional_components d
 WHERE d.org_id = $1::uuid AND d.tenant_id = $2 AND d.meter = $3
- AND (d.event_time_unix, d.event_time_nanos) >= ($4::numeric, $5::int)
- AND (d.event_time_unix, d.event_time_nanos) < ($6::numeric, $7::int)
-ORDER BY d.event_time_unix, d.event_time_nanos LIMIT $8::int`
+ AND (d.event_time_unix_i, d.event_time_nanos) >= ($4::bigint, $5::int)
+ AND (d.event_time_unix_i, d.event_time_nanos) < ($6::bigint, $7::int)
+ORDER BY d.event_time_unix_i, d.event_time_nanos LIMIT $8::int`
 
 func reportRangeBaselineArgs(args []any) []any {
 	return []any{args[0], args[1], args[2], args[4], args[5], args[6], args[7], args[10]}
 }
 
-const reportHistoryBaselineSQL = `SELECT id, model_used FROM request_logs
-WHERE org_id = $1::uuid AND request_id = $2 AND COALESCE(ab_group, '') <> 'shadow' LIMIT 2`
+// The history baseline seeks the same (org_id, request_id, home_region) probe
+// the product's correlation performs, so its plan carries all three keys as
+// index quals. Driving the keys through a materialized one-row CTE keeps the
+// row estimate join-based: with the analyzed request_logs seed, a literal
+// request_id spells an MCV frequency (4096 of 16384 rows share the fixture
+// request) and a param-free scan flips to a cost-based Seq Scan, while the
+// correlated spelling the product itself uses estimates a handful of rows and
+// seeks regardless of custom or generic plan mode.
+const reportHistoryBaselineSQL = `WITH probe AS MATERIALIZED (SELECT $1::uuid AS org_id, $2::text AS request_id)
+SELECT r.id, r.model_used FROM probe p
+JOIN request_logs r
+  ON r.org_id = p.org_id AND r.request_id = p.request_id
+   AND r.home_region = current_setting('app.region'::text, true)
+WHERE COALESCE(r.ab_group, '') <> 'shadow'
+LIMIT 2`
 
 type dimensionalExplainNode struct {
 	Type      string                   `json:"Node Type"`
@@ -143,6 +164,7 @@ type dimensionalExplainNode struct {
 	Alias     string                   `json:"Alias"`
 	CTE       string                   `json:"CTE Name"`
 	Subplan   string                   `json:"Subplan Name"`
+	OneTime   string                   `json:"One-Time Filter"`
 	Index     string                   `json:"Index Name"`
 	IndexCond string                   `json:"Index Cond"`
 	Filter    string                   `json:"Filter"`
@@ -171,10 +193,9 @@ func (n dimensionalExplainNode) blocks() int { return n.Hit + n.Read }
 
 func (n dimensionalExplainNode) rejected() int { return (n.Removed + n.Rechecked) * n.Loops }
 
-// logPlanTree prints one compact line per plan node so a plan-contract
-// failure can be diagnosed from the test log without re-running EXPLAIN.
-func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode) {
-	t.Helper()
+// describe renders the node's plan shape: node type, relation or CTE binding,
+// the owning subplan, and the index used.
+func (n dimensionalExplainNode) describe() string {
 	desc := n.Type
 	if n.Relation != "" {
 		desc += " on " + n.Relation
@@ -188,9 +209,18 @@ func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode
 	if n.Subplan != "" {
 		desc += " [subplan " + n.Subplan + "]"
 	}
+	if n.OneTime != "" {
+		desc += " one-time={" + n.OneTime + "}"
+	}
 	if n.Index != "" {
 		desc += " via " + n.Index
 	}
+	return desc
+}
+
+// details renders the node's work evidence: the index condition and the
+// residual filter a failing plan must be diagnosed from.
+func (n dimensionalExplainNode) details() string {
 	extra := ""
 	if n.IndexCond != "" {
 		extra += " index-cond={" + n.IndexCond + "}"
@@ -198,8 +228,15 @@ func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode
 	if n.Filter != "" {
 		extra += " filter={" + n.Filter + "}"
 	}
+	return extra
+}
+
+// logPlanTree prints one compact line per plan node so a plan-contract
+// failure can be diagnosed from the test log without re-running EXPLAIN.
+func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode) {
+	t.Helper()
 	t.Logf("%s%s plan-rows=%d rows=%d loops=%d blocks=%d removed=%d rechecked=%d%s",
-		label+strings.Repeat("  ", depth), desc, n.PlanRows, n.Rows, n.Loops, n.blocks(), n.Removed, n.Rechecked, extra)
+		label+strings.Repeat("  ", depth), n.describe(), n.PlanRows, n.Rows, n.Loops, n.blocks(), n.Removed, n.Rechecked, n.details())
 	for _, child := range n.Plans {
 		logPlanTree(t, "", depth+1, child)
 	}
