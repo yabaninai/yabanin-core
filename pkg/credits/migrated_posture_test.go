@@ -9,47 +9,48 @@ import (
 )
 
 // TestMigratedCreditsPostureIntact pins the shared stand's PUBLIC schema to
-// the real 0029-contracted migration posture. Alphabetical file order places
-// it after every pre-overshoot raw-DDL sibling and before
+// the shipped baseline credits posture (final shape). Alphabetical file
+// order places it after every raw-DDL sibling and before
 // overshoot_int_test.go, so it trips both regressions this package must
 // never relive: a fixture teardown or destructive drop leaking out of its
 // isolated schema onto public (missing tables — the overshoot 42P01s), or an
-// interim-shape restore that reinstalls the obsolete global usage index
-// contracted away by 0029. Overshoot measures production migrations and
-// keeps running directly on this public schema.
+// interim-shape restore that reinstalls the obsolete global usage index the
+// shipped unique scopes supersede. Overshoot measures production migrations
+// and keeps running directly on this public schema.
 func TestMigratedCreditsPostureIntact(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.Postgres(t)
 
-	mp29PublicTablesPresent(ctx, t, pool)
+	mpPublicTablesPresent(ctx, t, pool)
 
-	// Qualified pg_catalog reads: no search_path dependence. 0028 expand
-	// shipped (domain-split arbiters live) and 0029 contract held (the
-	// superseded global usage index is not restored).
-	have := mp29UsageIndexSet(ctx, t, pool)
+	// Qualified pg_catalog reads: no search_path dependence. The shipped
+	// unique scopes are the domain-split arbiters (legacy rows vs
+	// invocation-bound rows) and the superseded global usage index must not
+	// come back.
+	have := mpUsageIndexSet(ctx, t, pool)
 	for _, want := range []string{"uniq_credit_transactions_usage_legacy", "uniq_credit_transactions_invocation"} {
 		if !have[want] {
-			t.Fatalf("0028 index %s missing on public.credit_transactions: the contracted migration posture drifted", want)
+			t.Fatalf("shipped index %s missing on public.credit_transactions: the baseline posture drifted", want)
 		}
 	}
 	if have["uniq_credit_transactions_usage_request_id"] {
-		t.Fatal("obsolete global index uniq_credit_transactions_usage_request_id is restored on public.credit_transactions: 0029 contracted it away and the illustrative interim posture must stay inside isolated fixture schemas")
+		t.Fatal("obsolete global index uniq_credit_transactions_usage_request_id is restored on public.credit_transactions: the shipped unique scopes supersede it and the illustrative interim posture must stay inside isolated fixture schemas")
 	}
 
-	if !mp29InvocationColumnPresent(ctx, t, pool) {
-		t.Fatal("credit_transactions.invocation_id missing on public: the 0028 expand posture drifted")
+	if !mpInvocationColumnPresent(ctx, t, pool) {
+		t.Fatal("credit_transactions.invocation_id missing on public: the shipped baseline posture drifted")
 	}
 
-	if mp29ChargeKeyConstraintPresent(ctx, t, pool) {
-		t.Fatal("superseded settlement_jobs_charge_key constraint is back on public.settlement_jobs: 0029 contracted it away")
+	if mpChargeKeyConstraintPresent(ctx, t, pool) {
+		t.Fatal("superseded settlement_jobs_charge_key constraint is back on public.settlement_jobs: the shipped unique scopes supersede it")
 	}
 }
 
-// mp29PublicTablesPresent fails the test when either contracted credits
+// mpPublicTablesPresent fails the test when either contracted credits
 // table is missing from public — the signature of raw-DDL fixture work
 // leaking out of its isolated schema (the 9d6d29b TestOvershoot_* 42P01
 // poisoning).
-func mp29PublicTablesPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+func mpPublicTablesPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, table := range []string{"org_credits", "credit_transactions"} {
 		var present bool
@@ -63,9 +64,9 @@ func mp29PublicTablesPresent(ctx context.Context, t *testing.T, pool *pgxpool.Po
 	}
 }
 
-// mp29UsageIndexSet reads every index name on public.credit_transactions
+// mpUsageIndexSet reads every index name on public.credit_transactions
 // straight from pg_index (no search_path dependence).
-func mp29UsageIndexSet(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]bool {
+func mpUsageIndexSet(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]bool {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
 		SELECT i.relname
@@ -92,9 +93,9 @@ func mp29UsageIndexSet(ctx context.Context, t *testing.T, pool *pgxpool.Pool) ma
 	return have
 }
 
-// mp29InvocationColumnPresent reports whether credit_transactions carries
-// the 0028 invocation_id column on public.
-func mp29InvocationColumnPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
+// mpInvocationColumnPresent reports whether credit_transactions carries
+// the invocation_id column on public.
+func mpInvocationColumnPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	var hasInvocationCol bool
 	if err := pool.QueryRow(ctx, `
@@ -108,9 +109,9 @@ func mp29InvocationColumnPresent(ctx context.Context, t *testing.T, pool *pgxpoo
 	return hasInvocationCol
 }
 
-// mp29ChargeKeyConstraintPresent reports whether the superseded
+// mpChargeKeyConstraintPresent reports whether the superseded
 // settlement_jobs_charge_key constraint exists on public.settlement_jobs.
-func mp29ChargeKeyConstraintPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
+func mpChargeKeyConstraintPresent(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	var hasChargeKey bool
 	if err := pool.QueryRow(ctx, `

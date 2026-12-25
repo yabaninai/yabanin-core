@@ -140,7 +140,7 @@ func TestPeriodOpenBoundaryRefusal(t *testing.T) {
 }
 
 func TestSelectionDigestStability(t *testing.T) {
-	stamp := SchemaStamp{MigrationHead: 16, FamiliesSchemaVersion: FamiliesSchemaVersion}
+	stamp := SchemaStamp{MigrationHead: 1, FamiliesSchemaVersion: FamiliesSchemaVersion}
 	sel, err := NewSelection("org-1", "team-7", closedPeriod(),
 		[]Family{FamilyToolCalls, FamilyRequestLogs}, SelectionFilters{Model: "glm-5"}, testNow)
 	require.NoError(t, err)
@@ -177,7 +177,7 @@ func TestSelectionDigestStability(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, d1, dOp, "the operation is part of the digest")
 
-	dStamp, err := SelectionDigest(OpArchiveCopy, sel, SchemaStamp{MigrationHead: 17, FamiliesSchemaVersion: FamiliesSchemaVersion})
+	dStamp, err := SelectionDigest(OpArchiveCopy, sel, SchemaStamp{MigrationHead: 2, FamiliesSchemaVersion: FamiliesSchemaVersion})
 	require.NoError(t, err)
 	assert.NotEqual(t, d1, dStamp, "a new migration head changes the digest")
 

@@ -102,7 +102,7 @@ func (s writeOnlyStore) Write(ctx context.Context, key string, data []byte) erro
 // digest computed against the live DB stamp (seeded head 16).
 func archiveJob(t *testing.T, ctx context.Context, pool testPGPool, orgID string, sel Selection, dest string) *Job {
 	t.Helper()
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stamp, err := SchemaStampFromDB(ctx, pool)
 	require.NoError(t, err)
 	digest, err := SelectionDigest(OpArchiveCopy, sel, stamp)
@@ -566,7 +566,7 @@ func TestArchiveCopyEngineWiring_Integration(t *testing.T) {
 	insertRequestLog(t, ctx, pool, orgID, "req-e2",
 		time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC), strptr(`{"v":2}`))
 
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stampFn := func(ctx context.Context) (SchemaStamp, error) { return SchemaStampFromDB(ctx, pool) }
 
 	store := newMapStore()
@@ -646,7 +646,7 @@ func TestArchiveCopySnapshotDrift_Integration(t *testing.T) {
 	insertRequestLog(t, ctx, pool, orgID, "req-drift-a2",
 		time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC), strptr(`{"v":2}`))
 
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stampFn := func(ctx context.Context) (SchemaStamp, error) { return SchemaStampFromDB(ctx, pool) }
 
 	store := newMapStore()
@@ -676,10 +676,10 @@ func TestArchiveCopySnapshotDrift_Integration(t *testing.T) {
 	require.NoError(t, err)
 
 	// A migration lands between enqueue and execute: the live stamp head
-	// moves 16 -> 17, so the presented digest no longer matches.
-	_, err = pool.Exec(ctx, `INSERT INTO schema_migrations (version, dirty) VALUES (17, false)`)
+	// moves 1 -> 2, so the presented digest no longer matches.
+	_, err = pool.Exec(ctx, `INSERT INTO schema_migrations (version, dirty) VALUES (2, false)`)
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 17`) })
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 2`) })
 
 	more, err := engine.ExecuteNext(ctx, "worker-archive-drift")
 	require.NoError(t, err)

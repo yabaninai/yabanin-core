@@ -31,7 +31,7 @@
 //
 // Deferred by design:
 //   - durable job persistence: the JobStore seam accepts a SQL-backed store;
-//     that store needs migration 0017 (historyops_jobs) and is therefore NOT
+//     that store needs a future migration (historyops_jobs) and is therefore NOT
 //     delivered here (STOP-AND-REPORT item). MemoryJobStore is the reference
 //     in-process implementation used by tests and callers without a store.
 //   - purge confirmation verification: purge enqueue is refused wholesale

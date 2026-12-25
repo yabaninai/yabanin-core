@@ -9,7 +9,7 @@ import (
 )
 
 // JobStore persists managed jobs. The interface is the durable-persistence
-// seam: a SQL-backed store (migration 0017, historyops_jobs) plugs in here
+// seam: a SQL-backed store (a future historyops_jobs migration) plugs in here
 // without touching the engine. MemoryJobStore below is the reference
 // implementation.
 //

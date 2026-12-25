@@ -488,9 +488,9 @@ func generateSessionID() string {
 	return "sess_" + hex.EncodeToString(b)
 }
 
-// the admin_users.sessions_changed_at watermark for the user, or the zero
-// time when none is recorded. Stores that predate the watermark accessor
-// store exposes the accessor once migration 0024 is applied.
+// adminSessionsInvalidatedAt returns the admin_users.sessions_changed_at
+// watermark for the user, or the zero time when none is recorded. Stores
+// without the watermark accessor keep the unguarded behavior.
 func (h *AdminHandlers) adminSessionsInvalidatedAt(ctx context.Context, userID string) (time.Time, error) {
 	watermarked, ok := h.store.(interface {
 		GetAdminUserSessionsInvalidatedAt(ctx context.Context, userID string) (time.Time, error)

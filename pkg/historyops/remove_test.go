@@ -27,7 +27,7 @@ import (
 // as archiveJob but digested for the destructive op.
 func removeJob(t *testing.T, ctx context.Context, pool testPGPool, orgID string, sel Selection, dest string) *Job {
 	t.Helper()
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stamp, err := SchemaStampFromDB(ctx, pool)
 	require.NoError(t, err)
 	digest, err := SelectionDigest(OpArchiveRemoveHot, sel, stamp)
@@ -755,7 +755,7 @@ func TestArchiveRemoveHotEngineFailClosed_Integration(t *testing.T) {
 	insertRequestLog(t, ctx, pool, orgID, "req-fc",
 		time.Date(2026, 3, 2, 1, 0, 0, 0, time.UTC), strptr(`{"v":1}`))
 
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stampFn := func(ctx context.Context) (SchemaStamp, error) { return SchemaStampFromDB(ctx, pool) }
 
 	store := newMapStore()
@@ -814,7 +814,7 @@ func TestArchiveRemoveHotEngineProtectedCapture_Integration(t *testing.T) {
 	insertToolCallRM(t, ctx, pool, orgID, "req-ec-open", time.Date(2026, 3, 3, 1, 0, 30, 0, time.UTC))
 	seedActiveGrant(t, ctx, pool, orgID, "req-ec-prot", 24*time.Hour)
 
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stampFn := func(ctx context.Context) (SchemaStamp, error) { return SchemaStampFromDB(ctx, pool) }
 
 	store := newMapStore()

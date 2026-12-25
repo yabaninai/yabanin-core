@@ -1,6 +1,6 @@
 package consumer
 
-// Worker-path fencing acceptance (0028/0029 invocation ledger, disposable
+// Worker-path fencing acceptance (invocation ledger, disposable
 // migrated PG): a worker whose claim was superseded — by a NEWER claim
 // (attempts bumped) or by LEASE RECOVERY while its token still matches
 // (status flipped to 'retry', attempts UNCHANGED) — must not touch those
@@ -46,7 +46,7 @@ func fencingSeedWorld(ctx context.Context, t *testing.T, pool *pgxpool.Pool, org
 }
 
 // fencingSeedInvocationJob inserts a pending resale job carrying the
-// billed invocation identity (the 0028+ claim projection shape).
+// billed invocation identity (the shipped claim projection shape).
 func fencingSeedInvocationJob(ctx context.Context, t *testing.T, pool *pgxpool.Pool, org, requestID, invocationID string, amount money.MicroUSD) int64 {
 	t.Helper()
 	payload, err := json.Marshal(resaleChargePayload{Model: "m", TokensIn: 1, TokensOut: 2, CostUSD: 0.003, ResaleUSD: 0.0045})

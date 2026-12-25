@@ -64,8 +64,8 @@ func (d *Deductor) ProcessDeduction(ctx context.Context, orgID, modelUsed, reque
 
 // ProcessDeductionInvocation performs one credit-deduction attempt for a
 // completed request, keyed by the billed invocation when one exists.
-// invocationID must be either empty (legacy request-keyed domain — the
-// pre-0028 idempotency key) or a canonical uuid minted at admission; the
+// invocationID must be either empty (legacy request-keyed idempotency
+// domain) or a canonical uuid minted at admission; the
 // credits store rejects anything else instead of silently downgrading a
 // present-but-malformed identity onto the legacy key.
 func (d *Deductor) ProcessDeductionInvocation(ctx context.Context, orgID, modelUsed, requestID, invocationID string, amount money.MicroUSD, state money.QuoteState, tokensIn, tokensOut int64) error {

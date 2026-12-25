@@ -1,7 +1,6 @@
 package handlers
 
-// prompts / versions / labels / partials over the adminstore prompt surface
-// (migration 0010).
+// prompts / versions / labels / partials over the adminstore prompt surface.
 //
 // The store is the narrow PromptStudioStore capability (*adminstore.Store
 // satisfies it — compile pin, pkg/adminstore/promptstudio.go). Versioning

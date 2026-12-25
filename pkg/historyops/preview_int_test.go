@@ -40,7 +40,7 @@ func previewSelection(orgID string, families ...Family) Selection {
 
 func newIntPreviewer(t *testing.T, pool testPGPool) *Previewer {
 	t.Helper()
-	seedSchemaMigrations(t, context.Background(), pool, 16)
+	seedSchemaMigrations(t, context.Background(), pool, 1)
 	return NewPreviewer(pool, func(ctx context.Context) (SchemaStamp, error) {
 		return SchemaStampFromDB(ctx, pool)
 	}, previewNow)

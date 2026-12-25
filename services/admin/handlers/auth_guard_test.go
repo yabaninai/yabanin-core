@@ -16,7 +16,7 @@ import (
 
 // watermarkStore records per-user invalidation times, standing in for the
 // admin_users.sessions_changed_at column that the password-change write
-// updates (migration 0024).
+// updates.
 type watermarkStore struct {
 	*csrfHashStore
 	mu  sync.Mutex
@@ -199,7 +199,7 @@ func TestPasswordChangeInvalidatesIssuedSession(t *testing.T) {
 
 func TestStoreWithoutWatermarkAccessorKeepsUnguardedBehavior(t *testing.T) {
 	hh, _ := newWatermarkTestHandlers(t)
-	// Strip the accessor: the plain store predates migration 0024.
+	// Strip the accessor: the plain store predates the watermark column.
 	plain := hh.store.(*watermarkStore).csrfHashStore
 	hh2 := New(plain, sessionKey(), "", nil)
 	hh2.logger = quietLogger()

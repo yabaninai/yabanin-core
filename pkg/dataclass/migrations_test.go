@@ -2,8 +2,6 @@ package dataclass
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,23 +10,21 @@ import (
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
 
-// TestMigration0025UpDownUpCycle pins the 0025 pair the same way the 0021
-// and 0022 deliveries pinned their own: the production set applies
-// through head 25 (testdb bootstrap), the 0025 down drops ONLY the
-// taxonomy table (verified against the catalog, not a SELECT that would
-// error), the 0025 up re-creates it with the exact column vocabulary and
-// the house org_isolation RLS posture, a live row lands and survives the
-// re-up empty-recreate rule (down data is not restored), and a second
-// down→up converges to the same shape. Pattern: pkg/inventory
-// TestMigration0022UpDownUpCycle, itself the pkg/secevents 0021
-// precedent.
-func TestMigration0025UpDownUpCycle(t *testing.T) {
-	pool := testdb.Postgres(t) // full production set incl. 0025_dataclass_taxonomies
+// TestDataclassTaxonomiesBaselineFinalShape pins the shipped taxonomy table
+// on a baseline stand: the exact column vocabulary and order, the house RLS
+// posture (ENABLE, deliberately without FORCE — bypass roles keep access by
+// design) and the single org_isolation policy, plus a live row with the
+// version default. The former down→up cycle legs retired with the mid-chain
+// target they exercised: the squashed set ships one pair whose down side is
+// the full schema reset, covered by pkg/migrate's down-side guards rather
+// than a per-table reversal. Pattern: pkg/inventory
+// TestInventoryAssetsBaselineFinalShape, itself the pkg/secevents precedent.
+func TestDataclassTaxonomiesBaselineFinalShape(t *testing.T) {
+	pool := testdb.Postgres(t) // full baseline incl. dataclass_taxonomies
 	ctx := context.Background()
-	up, down := migrationFiles(t)
 
 	require.True(t, tableExists(t, pool, "dataclass_taxonomies"),
-		"head-25 stand must carry the taxonomy table")
+		"baseline stand must carry the taxonomy table")
 
 	// Vocabulary and RLS posture as shipped.
 	require.Equal(t, []string{"org_id", "version", "labels", "updated_at", "updated_by"},
@@ -38,22 +34,7 @@ func TestMigration0025UpDownUpCycle(t *testing.T) {
 	require.Equal(t, []string{"org_isolation"}, tablePolicies(t, pool, "dataclass_taxonomies"),
 		"exactly the house org_isolation policy (the 0001 pattern)")
 
-	// Down: only the taxonomy table goes.
-	_, err := pool.Exec(ctx, string(down))
-	require.NoError(t, err, "0025 down must apply cleanly")
-	require.False(t, tableExists(t, pool, "dataclass_taxonomies"), "0025 down must drop the table")
-	// Down: only the taxonomy table goes. (testdb applies migrations/*.up.sql
-	// directly — no golang-migrate bookkeeping table exists in this stand.)
-	for _, survivor := range []string{"organizations", "tool_policies"} {
-		require.True(t, tableExists(t, pool, survivor),
-			"the down must not touch unrelated tables (%s)", survivor)
-	}
-
-	// Up again: the table is back, a live row lands, defaults hold.
-	_, err = pool.Exec(ctx, string(up))
-	require.NoError(t, err, "0025 up must re-apply cleanly")
-	require.True(t, tableExists(t, pool, "dataclass_taxonomies"))
-
+	// A live row lands, defaults hold.
 	var orgID string
 	require.NoError(t, pool.QueryRow(ctx,
 		`INSERT INTO organizations (name, slug) VALUES ('dc-cycle', 'dc-cycle') RETURNING id::text`).Scan(&orgID))
@@ -66,29 +47,6 @@ func TestMigration0025UpDownUpCycle(t *testing.T) {
 		VALUES ($1::uuid, '[{"key":"a"}]'::jsonb, 'cycle-test')
 		RETURNING version`, orgID).Scan(&version))
 	require.Equal(t, int64(1), version, "version defaults to 1 (bigint NOT NULL DEFAULT 1)")
-
-	// Second down→up converges; the recreate starts empty (house rule:
-	// down migrations never restore data).
-	_, err = pool.Exec(ctx, string(down))
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, string(up))
-	require.NoError(t, err)
-	require.True(t, tableExists(t, pool, "dataclass_taxonomies"))
-	var rows int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM dataclass_taxonomies`).Scan(&rows))
-	require.Zero(t, rows, "the recreate starts empty — down data is not restored")
-}
-
-// migrationFiles reads the root-tree 0025 pair (walk up to go.mod).
-func migrationFiles(t *testing.T) (up, down string) {
-	t.Helper()
-	dir := filepath.Join(repoRoot(t), "migrations")
-	var err error
-	upB, err := os.ReadFile(filepath.Join(dir, "0025_dataclass_taxonomies.up.sql")) //nolint:gosec // G304: repo-relative migration fixture
-	require.NoError(t, err, "the 0025 up pair must exist in migrations/")
-	downB, err := os.ReadFile(filepath.Join(dir, "0025_dataclass_taxonomies.down.sql")) //nolint:gosec // G304: repo-relative migration fixture
-	require.NoError(t, err, "the 0025 down pair must exist in migrations/")
-	return string(upB), string(downB)
 }
 
 func tableExists(t *testing.T, pool *pgxpool.Pool, name string) bool {

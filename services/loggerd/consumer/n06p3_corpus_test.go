@@ -53,7 +53,7 @@ func (t *ppCaptureTx) Exec(_ context.Context, query string, args ...any) (pgconn
 func (t *ppCaptureTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 	// The only legitimate row read on this surface is the settlement
 	// schema probe (legacy intents resolve their arbiter through the
-	// delivery transaction). Answer it as a pre-0028 schema; anything
+	// delivery transaction). Answer it as a legacy schema (no invocation column); anything
 	// else remains a hard failure.
 	if strings.Contains(query, "information_schema.columns") {
 		return &fakeRow{vals: []any{0}}

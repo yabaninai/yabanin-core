@@ -8,7 +8,7 @@ package handlers
 //     already holds, so knowing the group names admits an attacker to
 //     nothing;
 //  2. corrupted rule rows (roles the store would never declare, empty-role
-//     grant rows migration-0012 permits, unknown effect values) cannot
+//     grant rows the shipped schema permits, unknown effect values) cannot
 //     widen or move a membership — the write-side ValidOrgRole gates refuse
 //     them and the login still succeeds;
 //  3. the IdP never mints console-root: a mapped org-admin grant yields an

@@ -172,10 +172,19 @@ var requestLogsBaseColumns = []HistoryColumn{
 	{Name: "user_id", DBType: "uuid", Kind: KindAuthz},
 	{Name: "api_key_id", DBType: "uuid", Kind: KindAuthz},
 	{Name: "session_key_id", DBType: "uuid", Kind: KindMetadata},
+	{
+		Name: "invocation_id",
+		// Server-minted per-invocation identity: durable accounting and
+		// settlement dedupe key it; legacy rows are NULL. Metadata, not
+		// authz — the payload-authorization predicates do not filter on it
+		// (pinned by TestAuthzColumnsPinned).
+		DBType: "uuid",
+		Kind:   KindMetadata,
+	},
 }
 
 // SanctionedRequestLogsAdd records one migration that adds request_logs
-// columns outside the 0001 CREATE TABLE. Migration is the exact migration
+// columns outside the baseline CREATE TABLE. Migration is the exact migration
 // filename; DDL is the exact ALTER statement byte-for-byte as it appears in
 // that file; Column is the appended manifest entry. The contract test
 // (TestNoLateColumnAddsToRequestLogs) fails on ANY request_logs ADD COLUMN
@@ -188,23 +197,12 @@ type SanctionedRequestLogsAdd struct {
 }
 
 // SanctionedRequestLogsAdds is the sanctioned additive-migration registry,
-// in migration (filename) order. The cumulative manifest is the base 0001
-// columns plus these columns, appended in registry order — the same column
-// order a fully migrated database carries (0001 columns in CREATE order,
-// then each ALTER ADD appended).
-var SanctionedRequestLogsAdds = []SanctionedRequestLogsAdd{{
-	Migration: "0028_request_invocations.up.sql",
-	DDL:       "ALTER TABLE public.request_logs ADD COLUMN invocation_id uuid;",
-	Column: HistoryColumn{
-		Name: "invocation_id",
-		// Server-minted per-invocation identity (0028): durable accounting
-		// and settlement dedupe key it; legacy rows are NULL. Metadata, not
-		// authz — the payload-authorization predicates do not filter on it
-		// (pinned by TestAuthzColumnsPinned).
-		DBType: "uuid",
-		Kind:   KindMetadata,
-	},
-}}
+// in migration (filename) order. The 0001_init baseline ships the full
+// request_logs shape (invocation_id included) in its CREATE TABLE, so the
+// registry is empty today; the cumulative manifest is the baseline columns
+// plus these columns, appended in registry order — the same column order a
+// migrated database carries.
+var SanctionedRequestLogsAdds = []SanctionedRequestLogsAdd{}
 
 // HistoryColumns is the ordered history-record manifest: the exact column
 // list a fully migrated deployment's request_logs carries — 0001's CREATE

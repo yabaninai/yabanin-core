@@ -152,7 +152,7 @@ func newTestHarness(t *testing.T, batches [][]string, ids ...string) *testHarnes
 	store := NewMemoryJobStore(clock.Now)
 	journal := &MemoryJournaler{}
 	runner := newScriptedRunner(batches, ids...)
-	stamp := SchemaStamp{MigrationHead: 16, FamiliesSchemaVersion: FamiliesSchemaVersion}
+	stamp := SchemaStamp{MigrationHead: 1, FamiliesSchemaVersion: FamiliesSchemaVersion}
 	engine := NewEngine(store, journal, EngineConfig{
 		LeaseTTL:    30 * time.Second,
 		MaxAttempts: 3,

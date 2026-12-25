@@ -4,8 +4,6 @@ package fleet
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -248,13 +246,16 @@ func TestCapsStore_RevokedIsTerminal(t *testing.T) {
 	assert.Equal(t, "operator", got.RevocationReason)
 }
 
-func TestCapsStore_DownCleansUpAndUpRestores(t *testing.T) {
+// TestCapsStore_RegistryPostureFreshStand pins the shipped fleet registry
+// posture on a fresh baseline stand: the table exists, ENABLE+FORCE row
+// level security and the org_isolation policy shipped with it, and the
+// store works against the stand. The former down→up cycle legs retired
+// with the mid-chain target they exercised: the squashed set ships one pair
+// whose down side is the full schema reset, covered by pkg/migrate's
+// down-side guards rather than a per-table reversal.
+func TestCapsStore_RegistryPostureFreshStand(t *testing.T) {
 	su, _ := fsCapsStoreFixture(t)
 	ctx := context.Background()
-	down, err := os.ReadFile(filepath.Join("..", "..", "migrations", "0024_fleet_registry.down.sql"))
-	require.NoError(t, err)
-	up, err := os.ReadFile(filepath.Join("..", "..", "migrations", "0024_fleet_registry.up.sql"))
-	require.NoError(t, err)
 
 	tableThere := func() bool {
 		var there bool
@@ -263,28 +264,24 @@ func TestCapsStore_DownCleansUpAndUpRestores(t *testing.T) {
 		).Scan(&there))
 		return there
 	}
+	require.True(t, tableThere(), "the baseline stand must carry the registry table")
 
-	// Up is already applied by the stand; drop via the SHIPPED down and
-	// verify it removes the table, the policy and the posture together.
-	require.True(t, tableThere())
-	_, err = su.Exec(ctx, string(down))
-	require.NoError(t, err, "the shipped down.sql must apply cleanly")
-	require.False(t, tableThere(), "down must remove the registry table")
 	var policies int
 	require.NoError(t, su.QueryRow(ctx,
 		`SELECT count(*) FROM pg_policies WHERE tablename = 'fleet_installations'`).Scan(&policies))
-	assert.Zero(t, policies, "down must remove the policy with the table")
+	assert.Equal(t, 1, policies, "the shipped org_isolation policy must exist on the registry table")
 
-	// The re-up restores a working registry (structure only — data is
-	// gone, the rollback contract) and the store works against it.
-	_, err = su.Exec(ctx, string(up))
-	require.NoError(t, err, "the shipped up.sql must re-apply cleanly")
-	require.True(t, tableThere())
+	var rlsEnabled, rlsForced bool
+	require.NoError(t, su.QueryRow(ctx,
+		`SELECT relrowsecurity, relforcerowsecurity FROM pg_catalog.pg_class WHERE relname = 'fleet_installations'`,
+	).Scan(&rlsEnabled, &rlsForced))
+	assert.True(t, rlsEnabled, "the registry must ship with row level security enabled")
+	assert.True(t, rlsForced, "the registry must ship with row level security forced")
 
 	store := NewCapsStore(su) // superuser: bypass path of the writer law
 	now := time.Date(2026, 11, 8, 13, 0, 0, 0, time.UTC)
-	require.NoError(t, store.UpsertCaps(ctx, "reup-org", "deploy-1", fsTestCaps(t), now))
-	got, ok, err := store.Get(ctx, "reup-org", "deploy-1")
+	require.NoError(t, store.UpsertCaps(ctx, "posture-org", "deploy-1", fsTestCaps(t), now))
+	got, ok, err := store.Get(ctx, "posture-org", "deploy-1")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, StateEnrolled, got.State)

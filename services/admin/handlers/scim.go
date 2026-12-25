@@ -2,7 +2,7 @@ package handlers
 
 // (RFC 7644 subset) under /scim/v2, authenticated by org-scoped SCIM bearer
 // tokens (NOT the admin session — mounted on the public router, its own
-// bearer guard). Migration 0012_scim backs the store side
+// bearer guard). The adminstore SCIM store backs the server side
 // (pkg/adminstore/scim.go).
 //
 //

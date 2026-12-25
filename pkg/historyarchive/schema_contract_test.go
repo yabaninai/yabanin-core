@@ -82,7 +82,8 @@ func parseSanctionedAdd(t *testing.T, ddl string) HistoryColumn {
 }
 
 // TestHistoryColumns_MatchMigratedSchema is the schema-fix tooth: the
-// manifest must equal the cumulative migrated schema byte-for-byte — 0001's
+// manifest must equal the cumulative migrated schema byte-for-byte — the
+// baseline's
 // CREATE TABLE columns in order, then each sanctioned additive migration's
 // column in migration order. A schema change that does not update the
 // manifest in the same change fails here, which is exactly how N10-P02-T02
@@ -111,7 +112,7 @@ func TestHistoryColumns_MatchMigratedSchema(t *testing.T) {
 }
 
 // TestNoLateColumnAddsToRequestLogs closes the ALTER TABLE loophole: no
-// migration may add request_logs columns outside the 0001 CREATE TABLE
+// migration may add request_logs columns outside the baseline CREATE TABLE
 // unless it is a registered sanctioned add — exact filename, exact DDL
 // bytes. Anything else (unknown file, unknown statement, edited bytes)
 // fails here, so a column can never silently reach the live schema without
@@ -143,25 +144,17 @@ func TestNoLateColumnAddsToRequestLogs(t *testing.T) {
 	}
 }
 
-// legacyManifestDigest is the manifest digest of generation 1 — the
-// 46-column pre-invocation manifest shipped at 03cfedc — pinned as an
-// external literal (independently computed from that revision). It anchors
-// history: no edit to the base column list, the freezing logic or the
-// digest function can silently rewrite what generation 1 was.
-const legacyManifestDigest = "4e8d9ee60cbd0f4285d4ccc40ff22ebef74db2145ab209ceb39f86a6ed32d207"
-
 // TestSchemaGenerationRegistry pins the version-handling half of the
-// contract: generation 1 equals the externally pinned legacy digest and
-// column count, every generation validates, older generations are strict
-// prefixes of newer ones (evolution appends only), digests are distinct,
-// the current generation is HistoryColumns, historical generations resolve
-// by digest (contract-scope artifact resolution — Core ships no live batch
-// writer/reader today), and unknown digests fail closed.
+// contract: generation 1 is the baseline manifest, every generation
+// validates, older generations are strict prefixes of newer ones (evolution
+// appends only), digests are distinct, the current generation is
+// HistoryColumns, historical generations resolve by digest (contract-scope
+// artifact resolution — Core ships no live batch writer/reader today), and
+// unknown digests fail closed. With an empty sanctioned registry (the
+// squashed baseline ships the full shape) exactly one generation exists.
 func TestSchemaGenerationRegistry(t *testing.T) {
 	gs := Generations()
 	require.Len(t, gs, len(SanctionedRequestLogsAdds)+1)
-	require.Equal(t, legacyManifestDigest, gs[0].Digest)
-	require.Len(t, gs[0].Columns, 46)
 	for i, g := range gs {
 		require.Equal(t, i+1, g.Version)
 		digest, err := ValidateManifest(g.Columns)
@@ -179,48 +172,50 @@ func TestSchemaGenerationRegistry(t *testing.T) {
 	}
 	require.Equal(t, HistoryColumns, CurrentGeneration().Columns)
 	require.Equal(t, Digest(HistoryColumns), CurrentGeneration().Digest)
-	_, err := GenerationForDigest(legacyManifestDigest + "00")
+	require.Equal(t, HistoryColumns, gs[0].Columns)
+	_, err := GenerationForDigest(Digest(HistoryColumns) + "00")
 	require.Error(t, err)
 }
 
 func TestReturnedGenerationColumnsAreIsolated(t *testing.T) {
-	old, err := GenerationForDigest(legacyManifestDigest)
+	shipped := CurrentGeneration().Digest
+	old, err := GenerationForDigest(shipped)
 	require.NoError(t, err)
 	old.Columns[0].Name = "caller edit"
 	CurrentGeneration().Columns[0].DBType = "caller edit"
 	for _, g := range Generations() {
 		g.Columns[0].Name = "caller edit"
 	}
-	fresh, err := GenerationForDigest(legacyManifestDigest)
+	fresh, err := GenerationForDigest(shipped)
 	require.NoError(t, err)
-	require.Equal(t, legacyManifestDigest, Digest(fresh.Columns))
+	require.Equal(t, shipped, Digest(fresh.Columns))
 	require.Equal(t, HistoryColumns, CurrentGeneration().Columns)
 }
 
-// TestInvocationIdentityPinned pins the 0028 addition's manifest shape:
-// invocation_id is the appended (last) column, uuid, metadata — never an
+// TestInvocationIdentityPinned pins the baseline manifest shape:
+// invocation_id is the final column, uuid, metadata — never an
 // authz column, since the payload-authorization predicates do not filter
 // on it (TestAuthzColumnsPinned holds the exact authz set).
 func TestInvocationIdentityPinned(t *testing.T) {
 	last := HistoryColumns[len(HistoryColumns)-1]
 	if last.Name != "invocation_id" || last.DBType != "uuid" || last.Kind != KindMetadata {
-		t.Fatalf("invocation_id must be the appended uuid metadata column, got %+v", last)
+		t.Fatalf("invocation_id must be the final uuid metadata column, got %+v", last)
 	}
 	if c, ok := Column("invocation_id"); !ok || c.Kind != KindMetadata || c.DBType != "uuid" {
 		t.Fatalf("Column(invocation_id) = %+v, %v — must resolve as uuid metadata", c, ok)
 	}
-	// The pre-invocation generation (what archive batches written before
-	// 0028 carry) must not know the column.
+	// The single shipped generation (the 0001_init baseline) IS the current
+	// manifest and carries the column.
 	v1 := Generations()[0]
-	if _, ok := func() (HistoryColumn, bool) {
-		for _, c := range v1.Columns {
-			if c.Name == "invocation_id" {
-				return c, true
-			}
+	found := false
+	for _, c := range v1.Columns {
+		if c.Name == "invocation_id" {
+			found = true
+			break
 		}
-		return HistoryColumn{}, false
-	}(); ok {
-		t.Fatalf("generation 1 must not carry invocation_id — it predates 0028")
+	}
+	if !found {
+		t.Fatalf("generation 1 must carry invocation_id — the baseline ships it")
 	}
 }
 

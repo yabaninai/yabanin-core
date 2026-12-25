@@ -36,7 +36,7 @@ var purgeSeedAt = time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 // org-admin rights (purge needs none beyond org-admin) and the grant guard.
 func newPurgeHarness(t *testing.T, pool testPGPool, batchSize int) (*Engine, *MemoryJournaler) {
 	t.Helper()
-	seedSchemaMigrations(t, context.Background(), pool, 16)
+	seedSchemaMigrations(t, context.Background(), pool, 1)
 	clock := newFakeClock()
 	clock.Advance(8 * 24 * time.Hour) // 2026-03-10T11:30Z: previewPeriod closed
 	journal := &MemoryJournaler{}
@@ -461,7 +461,7 @@ func TestPurgeAuditChain_Integration(t *testing.T) {
 
 	store := adminstore.New(pool, slog.Default(), nil)
 	journaler := NewAuditJournaler(store.InsertAuditLogEntry)
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	clock := newFakeClock()
 	clock.Advance(8 * 24 * time.Hour)
 	engine := NewEngine(NewMemoryJobStore(clock.Now), journaler, EngineConfig{

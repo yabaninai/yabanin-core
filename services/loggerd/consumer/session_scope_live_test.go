@@ -26,7 +26,7 @@ var (
 	// two orgs sharing one id collide on the sessions primary key.
 	sscopeSharedUUID = "3f9d5c2a-7b1e-4c8f-9a2d-6e4b8a1c0d3f"
 	sscopeSharedSes  = "ses_sscope-shared"
-	// The pre-0032 GLOBAL registry mapping of sscopePreexistingSes — the
+	// The legacy GLOBAL registry mapping of sscopePreexistingSes — the
 	// literal row id a pre-upgrade row carries (uuid5 under the frozen
 	// namespace over the raw id only, no org). Explicit on purpose: the
 	// physical control pins recorded history, it does not recompute it.
@@ -220,7 +220,7 @@ func TestSessionScopeLive_SharedNonUUIDStaysPerOrg(t *testing.T) {
 	assert.Equal(t, int64(-2_000), sscopeSettleAndWallet(t, ctx, pool, sscopeOrgB))
 }
 
-// Same-tenant preservation: a registry row written by the pre-0032 mapping
+// Same-tenant preservation: a registry row written by the legacy mapping
 // keeps its recorded row id (the explicit literal below) when the same org
 // delivers again — the (org_id, client_session) arbiter returns the
 // preexisting row, so stored request_logs references never move. A different
@@ -233,7 +233,7 @@ func TestSessionScopeLive_PreexistingSameTenantRowKeepsID(t *testing.T) {
 		INSERT INTO sessions (id, org_id, client_session)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (id) DO NOTHING`, sscopeLegacyRowID, sscopeOrgA, sscopePreexistingSes)
-	require.NoError(t, err, "seed the pre-0032 registry row")
+	require.NoError(t, err, "seed the legacy registry row")
 
 	reqA := sscopeRequestID("p1")
 	sscopeDeliver(t, ctx, c, sscopeOrgA, sscopePreexistingSes, reqA, "0.001")
@@ -245,7 +245,7 @@ func TestSessionScopeLive_PreexistingSameTenantRowKeepsID(t *testing.T) {
 		sscopeOrgA, sscopePreexistingSes).Scan(&orgARows))
 	assert.Equal(t, int64(1), orgARows, "the same-tenant delivery must reuse the preexisting row, not mint a derived twin")
 	assert.Equal(t, sscopeLegacyRowID, sscopeRegistryID(t, ctx, pool, sscopeOrgA, sscopePreexistingSes),
-		"the preserved row keeps its recorded pre-0032 id")
+		"the preserved row keeps its recorded legacy id")
 
 	// The sibling org still cannot resolve onto the preserved row.
 	reqB := sscopeRequestID("p2")
@@ -301,7 +301,7 @@ func sscopeShadowEvent(org, requestID, invocationID, session, policyJSON string)
 
 // Recovery-first shadow policy decision with a positive primary control:
 // the shadow mirror is delivered BEFORE the primary. Both decision rows must
-// land (invocation-bound identity — 0034), each request row references the
+// land (invocation-bound identity), each request row references the
 // org's committed registry row, the mirror bills nothing while the primary
 // charges exactly its own quote, and the ledger names the primary
 // invocation. The pre-B9 probe (org_id, request_id) would have suppressed
