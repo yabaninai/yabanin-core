@@ -125,9 +125,9 @@ type vertexGenerationConfig struct {
 // — Gemini generateContent response wire shapes —
 
 type vertexGenerateResponse struct {
-	Candidates    []vertexCandidate    `json:"candidates"`
-	UsageMetadata *vertexUsageMetadata `json:"usageMetadata"`
-	ModelVersion  string               `json:"modelVersion"`
+	Candidates    []vertexCandidate `json:"candidates"`
+	UsageMetadata json.RawMessage   `json:"usageMetadata"`
+	ModelVersion  string            `json:"modelVersion"`
 	// Error carries an in-band Google error object (same shape the stream
 	// path's vertexStreamEvent already surfaces). Vertex normally reports
 	// failures via HTTP status, but a refusal delivered inside a 200 body
@@ -192,31 +192,15 @@ func (p vertexRespPart) kind() string {
 	}
 }
 
-// vertexUsageMetadata is the Gemini usage object, shared by the non-streaming
-// response translation, the stream translator and ParseUsage.
-type vertexUsageMetadata struct {
-	PromptTokenCount        int64 `json:"promptTokenCount"`
-	CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
-	TotalTokenCount         int64 `json:"totalTokenCount"`
-	CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
-}
-
-// toUsage applies the canonical fold: PromptTokens is promptTokenCount
-// (Vertex reports it inclusive of cached content, matching the canonical
-// Usage semantics), CacheReadTokens is cachedContentTokenCount,
-// CompletionTokens is candidatesTokenCount.
-func (m *vertexUsageMetadata) toUsage() Usage {
-	u := Usage{
-		PromptTokens:     m.PromptTokenCount,
-		CompletionTokens: m.CandidatesTokenCount,
-		TotalTokens:      m.TotalTokenCount,
-		CacheReadTokens:  m.CachedContentTokenCount,
-		Source:           UsageSourceProvider,
+func decodeVertexUsage(raw json.RawMessage) (tokenSample, error) {
+	var u struct {
+		Input  tokenCount `json:"promptTokenCount"`
+		Output tokenCount `json:"candidatesTokenCount"`
+		Total  tokenCount `json:"totalTokenCount"`
+		Read   tokenCount `json:"cachedContentTokenCount"`
 	}
-	if u.TotalTokens == 0 {
-		u.TotalTokens = u.PromptTokens + u.CompletionTokens
-	}
-	return u
+	err := json.Unmarshal(raw, &u)
+	return tokenSample{input: u.Input, output: u.Output, total: u.Total, read: u.Read}, err
 }
 
 // TranslateRequest converts an OpenAI ChatCompletionRequest into the
@@ -682,59 +666,11 @@ func vertexToChatResponse(body []byte) ([]byte, error) {
 
 	choices := make([]any, 0, len(out.Candidates))
 	for i, cand := range out.Candidates {
-		index := int(cand.Index)
-		if cand.Index == 0 {
-			index = i
-		}
-		var (
-			text      strings.Builder
-			reasoning strings.Builder
-			toolCalls []any
-		)
-		if cand.Content != nil {
-			for _, part := range cand.Content.Parts {
-				switch part.kind() {
-				case "text":
-					if part.Thought {
-						reasoning.WriteString(*part.Text)
-					} else {
-						text.WriteString(*part.Text)
-					}
-				case "functionCall":
-					toolCalls = append(toolCalls, map[string]any{
-						"id":   "call_" + vertexRandomHex(8),
-						"type": "function",
-						"function": map[string]any{
-							"name":      part.FunctionCall.Name,
-							"arguments": vertexArgsString(part.FunctionCall.Args),
-						},
-					})
-				case "":
-					// Empty part object: nothing to map.
-				default:
-					return nil, fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
-				}
-			}
-		}
-		finish, err := vertexFinishReason(cand.FinishReason, len(toolCalls) > 0)
+		choice, err := vertexChatChoice(i, cand)
 		if err != nil {
 			return nil, err
 		}
-		msg := map[string]any{
-			"role":    "assistant",
-			"content": any(text.String()),
-		}
-		if reasoning.Len() > 0 {
-			msg["reasoning_content"] = reasoning.String()
-		}
-		if len(toolCalls) > 0 {
-			msg["tool_calls"] = toolCalls
-		}
-		choices = append(choices, map[string]any{
-			"index":         index,
-			"message":       msg,
-			"finish_reason": finish,
-		})
+		choices = append(choices, choice)
 	}
 
 	resp := map[string]any{
@@ -744,22 +680,76 @@ func vertexToChatResponse(body []byte) ([]byte, error) {
 		"model":   out.ModelVersion,
 		"choices": choices,
 	}
-	// Omit the usage block when Vertex reported none: a zero usage object
-	// would masquerade as provider-reported metering downstream
-	// (ParseUsage shape-sniffs and would read prompt_tokens=0 as real).
-	if out.UsageMetadata != nil {
-		u := out.UsageMetadata.toUsage()
-		usage := map[string]any{
-			"prompt_tokens":     u.PromptTokens,
-			"completion_tokens": u.CompletionTokens,
-			"total_tokens":      u.TotalTokens,
-		}
-		if u.CacheReadTokens > 0 {
-			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
-		}
-		resp["usage"] = usage
+	if sample, err := decodeVertexUsage(out.UsageMetadata); err == nil {
+		addChatTokenUsage(resp, withComputedTotal(sample.usage()))
 	}
 	return json.Marshal(resp)
+}
+
+// vertexAppendChoicePart accumulates one response part into the choice
+// builders: thought text, answer text, and complete tool calls. An empty
+// part object contributes nothing.
+func vertexAppendChoicePart(text, reasoning *strings.Builder, toolCalls *[]any, part vertexRespPart) error {
+	switch part.kind() {
+	case "text":
+		if part.Thought {
+			reasoning.WriteString(*part.Text)
+		} else {
+			text.WriteString(*part.Text)
+		}
+	case "functionCall":
+		*toolCalls = append(*toolCalls, map[string]any{
+			"id":   "call_" + vertexRandomHex(8),
+			"type": "function",
+			"function": map[string]any{
+				"name":      part.FunctionCall.Name,
+				"arguments": vertexArgsString(part.FunctionCall.Args),
+			},
+		})
+	case "":
+		// Empty part object: nothing to map.
+	default:
+		return fmt.Errorf("vertex: response candidate carries unsupported part kind %q; refusing to map it to an OpenAI choice", part.kind())
+	}
+	return nil
+}
+
+func vertexChatChoice(i int, cand vertexCandidate) (map[string]any, error) {
+	index := int(cand.Index)
+	if cand.Index == 0 {
+		index = i
+	}
+	var (
+		text      strings.Builder
+		reasoning strings.Builder
+		toolCalls []any
+	)
+	if cand.Content != nil {
+		for _, part := range cand.Content.Parts {
+			if err := vertexAppendChoicePart(&text, &reasoning, &toolCalls, part); err != nil {
+				return nil, err
+			}
+		}
+	}
+	finish, err := vertexFinishReason(cand.FinishReason, len(toolCalls) > 0)
+	if err != nil {
+		return nil, err
+	}
+	msg := map[string]any{
+		"role":    "assistant",
+		"content": any(text.String()),
+	}
+	if reasoning.Len() > 0 {
+		msg["reasoning_content"] = reasoning.String()
+	}
+	if len(toolCalls) > 0 {
+		msg["tool_calls"] = toolCalls
+	}
+	return map[string]any{
+		"index":         index,
+		"message":       msg,
+		"finish_reason": finish,
+	}, nil
 }
 
 // vertexFinishReason maps Gemini finishReason values to OpenAI

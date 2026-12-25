@@ -329,6 +329,19 @@ func TestVertexRegression_NonStreamUsageBoundaries(t *testing.T) {
 		assert.Equal(t, Usage{Source: UsageSourceProvider}, got,
 			"present usageMetadata with zeros is a reported fact, not absence")
 	})
+
+	t.Run("missing candidatesTokenCount stays unmeasured", func(t *testing.T) {
+		t.Parallel()
+		// Gemini omits candidatesTokenCount while a generation is still
+		// streaming; a non-streaming body without it has no measured output
+		// count, so prompt+total alone must not price the request.
+		raw := []byte(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}],` +
+			`"usageMetadata":{"promptTokenCount":7,"totalTokenCount":7}}`)
+		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(raw))
+		out, err := (&Vertex{}).TranslateResponse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(out))
+	})
 }
 
 // — Aspect 3: ADC workload identity refresh boundaries —

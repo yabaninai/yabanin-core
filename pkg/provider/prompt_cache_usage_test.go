@@ -214,4 +214,18 @@ func TestOpenAIParseUsage_MalformedCacheFields_NoFabricatedCredit(t *testing.T) 
 		assert.Zero(t, u.CacheReadTokens)
 		assert.Equal(t, int64(1000), u.PromptTokens)
 	})
+	t.Run("fractional cached_tokens", func(t *testing.T) {
+		u := openAIParseUsage([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":10,` +
+			`"total_tokens":1010,"prompt_tokens_details":{"cached_tokens":1.5}}}`))
+		assert.Zero(t, u.CacheReadTokens, "a wrong-typed cached_tokens must not fabricate a credit")
+		assert.Equal(t, int64(1000), u.PromptTokens, "known fields must still parse")
+		assert.Equal(t, UsageSourceProvider, u.Source)
+	})
+	t.Run("numeric prompt_tokens_details", func(t *testing.T) {
+		u := openAIParseUsage([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":10,` +
+			`"total_tokens":1010,"prompt_tokens_details":5}}`))
+		assert.Zero(t, u.CacheReadTokens)
+		assert.Equal(t, int64(1000), u.PromptTokens)
+		assert.Equal(t, UsageSourceProvider, u.Source)
+	})
 }

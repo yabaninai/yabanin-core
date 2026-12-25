@@ -1,45 +1,112 @@
 package provider
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
-// openAIParseUsage extracts token counts from an OpenAI-shaped (or any
-// OpenAI-compatible: Sakana/Sarvam/Mistral/...) non-streaming response body.
-// Shared by all OpenAI-compat adapters — sovereign and local — so usage
-// parsing stays in one place and every adapter parses back the same fields
-// the provider actually sends (billing must follow real usage).
-//
-// Cache-read sources, mirroring the SSE parser (stream.go RM-03):
-//   - prompt_tokens_details.cached_tokens — OpenAI, DeepSeek (current),
-//     GLM/Z.ai, vLLM automatic prefix caching;
-//   - prompt_cache_hit_tokens — the legacy DeepSeek field, used only when
-//     prompt_tokens_details is absent so a provider reporting both is never
-//     double-counted.
-func openAIParseUsage(respBody []byte) Usage {
-	var resp struct {
-		Usage *struct {
-			PromptTokens        int64 `json:"prompt_tokens"`
-			CompletionTokens    int64 `json:"completion_tokens"`
-			TotalTokens         int64 `json:"total_tokens"`
-			PromptTokensDetails *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-			PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
-		} `json:"usage"`
+type usageEnvelope struct {
+	Usage json.RawMessage `json:"usage"`
+}
+
+type chatCachePolicy uint8
+
+const (
+	strictChatCache chatCachePolicy = iota
+	legacyChatCache
+)
+
+func openAIParseUsage(body []byte) Usage {
+	var envelope usageEnvelope
+	if json.Unmarshal(body, &envelope) != nil {
+		return Usage{Source: UsageSourceNone}
 	}
-	_ = json.Unmarshal(respBody, &resp)
-	var u Usage
-	if resp.Usage != nil {
-		u.PromptTokens = resp.Usage.PromptTokens
-		u.CompletionTokens = resp.Usage.CompletionTokens
-		u.TotalTokens = resp.Usage.TotalTokens
-		u.Source = UsageSourceProvider
-		if resp.Usage.PromptTokensDetails != nil {
-			u.CacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
-		} else if resp.Usage.PromptCacheHitTokens > 0 {
-			u.CacheReadTokens = resp.Usage.PromptCacheHitTokens
-		}
-	} else {
-		u.Source = UsageSourceNone
+	// OpenAI-compatible JSON bodies have historically priced valid primary
+	// counts without granting cache credit for malformed cache details.
+	s, err := decodeChatUsage(envelope.Usage, legacyChatCache)
+	if err != nil {
+		return Usage{Source: UsageSourceNone}
+	}
+	return s.usage()
+}
+
+func withDefaultChatTotal(raw json.RawMessage) Usage {
+	s, err := decodeOpenAIUsage(raw)
+	if err != nil {
+		return Usage{Source: UsageSourceNone}
+	}
+	u := s.usage()
+	if !s.total.seen {
+		u = withComputedTotal(u)
 	}
 	return u
+}
+
+func parseChatTokenUsage(raw json.RawMessage) Usage {
+	s, err := decodeOpenAIUsage(raw)
+	if err != nil {
+		return Usage{Source: UsageSourceNone}
+	}
+	return s.usage()
+}
+
+func decodeOpenAIUsage(raw json.RawMessage) (tokenSample, error) {
+	return decodeChatUsage(raw, strictChatCache)
+}
+
+func decodeChatUsage(raw json.RawMessage, cachePolicy chatCachePolicy) (tokenSample, error) {
+	var u struct {
+		Input      tokenCount      `json:"prompt_tokens"`
+		Output     tokenCount      `json:"completion_tokens"`
+		Total      tokenCount      `json:"total_tokens"`
+		Details    json.RawMessage `json:"prompt_tokens_details"`
+		LegacyRead json.RawMessage `json:"prompt_cache_hit_tokens"`
+	}
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return tokenSample{}, err
+	}
+	s := tokenSample{input: u.Input, output: u.Output, total: u.Total}
+	var err error
+	s.read, s.creation, err = decodeChatCache(u.Details, u.LegacyRead)
+	// A wrong-typed optional cache detail must not void valid primary counts:
+	// non-streaming bodies are priced from the measured fields with no cache
+	// credit, whatever wrong type the detail carries.
+	var typeErr *json.UnmarshalTypeError
+	if cachePolicy == legacyChatCache && errors.As(err, &typeErr) {
+		return s, nil
+	}
+	return s, err
+}
+
+func decodeChatCache(details, legacy json.RawMessage) (read, creation tokenCount, err error) {
+	// An explicit details object takes precedence over the legacy DeepSeek count.
+	if len(details) != 0 && string(details) != "null" {
+		var d struct {
+			Read     tokenCount `json:"cached_tokens"`
+			Creation tokenCount `json:"cache_creation_input_tokens"`
+		}
+		if err = json.Unmarshal(details, &d); err != nil {
+			return tokenCount{}, tokenCount{}, err
+		}
+		return d.Read, d.Creation, nil
+	}
+	if len(legacy) != 0 {
+		err = json.Unmarshal(legacy, &read)
+	}
+	return read, creation, err
+}
+
+func parseOpenAIChunkUsage(line []byte, sample *tokenSample, acceptSnapshot bool) {
+	if !startsWith(line, "data: ") || isDoneDataLine(line) {
+		return
+	}
+	var chunk usageEnvelope
+	if json.Unmarshal(line[len("data: "):], &chunk) == nil && len(chunk.Usage) != 0 {
+		next, err := decodeOpenAIUsage(chunk.Usage)
+		// Compact usage-only chunks cannot establish a measurement, but bad
+		// metering still invalidates a previously reported sample.
+		if acceptSnapshot || err != nil || next.empty() || !next.fitsStorage() {
+			sample.mergeSnapshot(next, err)
+		}
+	}
 }

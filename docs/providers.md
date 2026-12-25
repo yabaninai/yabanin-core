@@ -17,6 +17,41 @@ Streaming uses the separate `StreamHandler` interface in
 `pkg/provider/stream.go`; its factory selects translation or passthrough.
 It is not a seventh method on `Provider`.
 
+### Chat usage provenance
+
+`provider` means both input and output counts were explicitly reported as
+non-negative JSON integers (zero is valid) and fit the request-log signed
+32-bit columns. Cache counts and the input total after any cache fold must
+also fit those columns; the separate wire total may exceed that range.
+Decimal and exponent spellings such as `1.0` and `1e3` are not integer counts.
+
+Streaming updates can report the two counts separately. An omitted usage
+member does not clear previous counts; a null, an empty usage object, or an
+invalid usage update does. A later update re-reports each primary count
+authoritatively — an explicit zero replaces an earlier value and the last
+complete snapshot wins. The cumulative cache-read and cache-creation
+counters follow the update shape: an update that merges into the running
+sample (Anthropic, Bedrock) ignores an explicit zero so it cannot erase
+cache usage already observed, while a complete snapshot (OpenAI-compatible,
+Vertex — both primary counts re-reported) is authoritative for every count
+it carries or omits, cache counters included. A compact
+usage-only chunk (a single `data:{...}` line with no choices) is relayed
+verbatim but cannot establish a measurement; a malformed one still
+invalidates previously reported counts. Unavailable usage is not a measured
+zero: the existing OpenAI-compatible stream estimate is marked `estimated`,
+and paths without an estimate use `none`. Translated responses keep
+delivering content when usage is invalid; any emitted usage-only chunk
+carries `usage: null` rather than fabricated counts, and translated
+non-streaming responses omit `usage` entirely when no measurement exists.
+Native and OpenAI-compatible passthrough do not rewrite the upstream body.
+For compatibility, non-streaming OpenAI-compatible responses with a
+wrong-typed cache detail — numeric or otherwise — can retain validated
+input/output counts without granting cache credit; null or negative cache
+counts still make the sample unavailable, and a streaming chunk with an
+invalid cache detail clears reported counts. Vertex `usageMetadata` without
+`candidatesTokenCount` is never a measurement (Gemini omits that member
+mid-generation), even when prompt and total counts are present.
+
 The adapter factory (`pkg/provider/factory.go`) resolves provider names at runtime via `New(name)`. The upstream pool (`pkg/upstream/pool.go`) creates one `*Client` per `(provider, URL)` pair, each carrying its own adapter.
 
 ### Z.AI GLM Coding Plan (`zai-coding`)

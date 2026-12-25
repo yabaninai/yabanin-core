@@ -265,51 +265,21 @@ func vertexUpstreamURL(baseURL, location, path string) (string, error) {
 	return scheme + "://" + host + path, nil
 }
 
-// ParseUsage extracts token usage from a response body, shape-sniffing
-// pointer-wise exactly like the bedrock adapter: native Gemini bodies carry
-// usageMetadata (camelCase), while the gateway parses usage from the
-// TRANSLATED chat.completion body — prompt_tokens/completion_tokens plus
-// prompt_tokens_details (whose cached_tokens must survive the translation
-// round-trip for cache billing). A body with neither shape means the
-// provider reported nothing — UsageSourceNone, not provider-reported zeros.
-func (*Vertex) ParseUsage(respBody []byte) Usage {
-	var native struct {
-		UsageMetadata *vertexUsageMetadata `json:"usageMetadata"`
+// ParseUsage accepts native Gemini or translated OpenAI usage.
+func (*Vertex) ParseUsage(body []byte) Usage {
+	var resp struct {
+		usageEnvelope
+		UsageMetadata json.RawMessage `json:"usageMetadata"`
 	}
-	if err := json.Unmarshal(respBody, &native); err == nil && native.UsageMetadata != nil {
-		return native.UsageMetadata.toUsage()
-	}
-	var translated struct {
-		Usage *struct {
-			PromptTokens     *int64 `json:"prompt_tokens"`
-			CompletionTokens *int64 `json:"completion_tokens"`
-			OpenAITotal      *int64 `json:"total_tokens"`
-			Details          *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(respBody, &translated); err != nil || translated.Usage == nil || translated.Usage.PromptTokens == nil {
+	if json.Unmarshal(body, &resp) != nil {
 		return Usage{Source: UsageSourceNone}
 	}
-	u := translated.Usage
-	prompt := *u.PromptTokens
-	completion := int64(0)
-	if u.CompletionTokens != nil {
-		completion = *u.CompletionTokens
+	if len(resp.UsageMetadata) == 0 {
+		return withDefaultChatTotal(resp.Usage)
 	}
-	total := prompt + completion
-	if u.OpenAITotal != nil {
-		total = *u.OpenAITotal
+	s, err := decodeVertexUsage(resp.UsageMetadata)
+	if err != nil {
+		return Usage{Source: UsageSourceNone}
 	}
-	usage := Usage{
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
-		TotalTokens:      total,
-		Source:           UsageSourceProvider,
-	}
-	if u.Details != nil {
-		usage.CacheReadTokens = u.Details.CachedTokens
-	}
-	return usage
+	return withComputedTotal(s.usage())
 }

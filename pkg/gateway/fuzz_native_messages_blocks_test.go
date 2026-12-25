@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -70,7 +71,7 @@ const (
 	// A usage-bearing start on a lone-CR line, a comment, then the LF
 	// separator: the comment forwards at once and the frame closes with
 	// the separator's missing LF.
-	seedStartDataLine      = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}"
+	seedStartDataLine      = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}"
 	seedInterleavedComment = seedStartDataLine + "\r:c\n\n"
 	seedInterleavedClosed  = ":c\n" + seedStartDataLine + "\r\n\n"
 )
@@ -495,58 +496,65 @@ func seedTailRun(written string) (run int, hang bool) {
 	return run, hang
 }
 
-// seedUsageModel mirrors the relay's usage accumulator: merge replaces the
-// fields the payload carries.
-type seedUsageModel struct {
-	input, output, cacheRead, cacheCreate int64
-	seen                                  bool
-}
+type seedUsageModel map[string]int64
 
-// seedNoteUsage merges one event's usage payload: only message_start and
-// message_delta carry usage; a top-level usage wins over the nested one;
-// unparsable payloads are dropped.
 func seedNoteUsage(u *seedUsageModel, ev seedEvent) {
-	switch seedEventName(ev) {
-	case "message_start", "message_delta":
-	default:
+	name := seedEventName(ev)
+	if name != "message_start" && name != "message_delta" {
 		return
 	}
 	var doc struct {
 		Message struct {
-			Usage *seedRawUsage `json:"usage"`
+			Usage json.RawMessage `json:"usage"`
 		} `json:"message"`
-		Usage *seedRawUsage `json:"usage"`
+		Usage json.RawMessage `json:"usage"`
 	}
 	if json.Unmarshal([]byte(ev.data), &doc) != nil {
+		*u = nil
 		return
 	}
-	raw := doc.Usage
-	if raw == nil {
-		raw = doc.Message.Usage
+	if doc.Usage == nil {
+		doc.Usage = doc.Message.Usage
 	}
-	if raw == nil {
+	if doc.Usage == nil {
 		return
 	}
-	u.seen = true
-	if raw.Input != nil {
-		u.input = *raw.Input
-	}
-	if raw.Output != nil {
-		u.output = *raw.Output
-	}
-	if raw.CacheRead != nil {
-		u.cacheRead = *raw.CacheRead
-	}
-	if raw.CacheCreate != nil {
-		u.cacheCreate = *raw.CacheCreate
+	if !seedMergeCounts(u, doc.Usage) {
+		*u = nil
 	}
 }
 
-type seedRawUsage struct {
-	Input       *int64 `json:"input_tokens"`
-	Output      *int64 `json:"output_tokens"`
-	CacheRead   *int64 `json:"cache_read_input_tokens"`
-	CacheCreate *int64 `json:"cache_creation_input_tokens"`
+func seedMergeCounts(u *seedUsageModel, raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	if *u == nil {
+		*u = seedUsageModel{}
+	}
+	found := false
+	for key, value := range fields {
+		kind := strings.ToLower(key)
+		switch kind {
+		case "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens":
+			n, err := strconv.ParseInt(string(value), 10, 32)
+			if err != nil || n < 0 {
+				return false
+			}
+			(*u)[kind], found = n, true
+		}
+	}
+	return found
+}
+
+func (u seedUsageModel) settled() (int64, int64, bool) {
+	in, inputSeen := u["input_tokens"]
+	out, outputSeen := u["output_tokens"]
+	prompt := in + u["cache_read_input_tokens"] + u["cache_creation_input_tokens"]
+	if !inputSeen || !outputSeen || prompt > math.MaxInt32 {
+		return 0, 0, false
+	}
+	return prompt, out, true
 }
 
 // seedModelRun is one independent run of the relay state machine against a
@@ -804,10 +812,7 @@ type seedRelayExpectation struct {
 	terminal           string
 }
 
-// seedModelRelay runs the independent model twice — bare writer and armed
-// hold with release — over one read schedule, deriving settled usage as
-// the production decoder does: prompt = input + cache read + creation,
-// completion = output.
+// seedModelRelay runs the independent model with and without a terminal hold.
 func seedModelRelay(stream string, reads []int) seedRelayExpectation {
 	bare := &seedModelRun{open: map[int]struct{}{}}
 	bare.drain(stream, reads)
@@ -815,12 +820,13 @@ func seedModelRelay(stream string, reads []int) seedRelayExpectation {
 	armed := &seedModelRun{open: map[int]struct{}{}, armed: true}
 	armed.drain(stream, reads)
 	armed.settle()
+	prompt, completion, measured := bare.usage.settled()
 	return seedRelayExpectation{
 		bare:       bare.finish(),
 		armed:      armed.finish(),
-		prompt:     bare.usage.input + bare.usage.cacheRead + bare.usage.cacheCreate,
-		completion: bare.usage.output,
-		seen:       bare.usage.seen,
+		prompt:     prompt,
+		completion: completion,
+		seen:       measured,
 		terminal:   bare.terminalName(),
 	}
 }
@@ -936,12 +942,10 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		armed:  seedUsage73Stream + seedSynthesizedErrorFrame,
 		prompt: 7, completion: 3, seen: true,
 		terminal: "error"},
-	// Signed negative counters: the decoder accepts and settles them
-	// verbatim.
+	// Negative metering must not turn a relayed prefix into measured usage.
 	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n",
-		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
-		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
-		prompt: -4, completion: 2, seen: true,
+		bare:     "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
+		armed:    "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-4,\"output_tokens\":2}}}\n\n" + seedSynthesizedErrorFrame,
 		terminal: "error"},
 	// Unparsable usage payload: dropped, no usage source.
 	{stream: "data: {bad\n\n",
@@ -978,9 +982,9 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		terminal: "message_stop"},
 	// Salvaged usage frame: message_start on a lone-CR line, boundary-
 	// aligned end, settled usage, synthesized close.
-	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r",
-		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r\r\n" + seedSynthesizedErrorFrame,
-		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\r\r\n" + seedSynthesizedErrorFrame,
+	{stream: "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\r",
+		bare:   "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\r\r\n" + seedSynthesizedErrorFrame,
+		armed:  "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\r\r\n" + seedSynthesizedErrorFrame,
 		prompt: 1, completion: 0, seen: true,
 		terminal: "error"},
 	// Unknown field lines ride the frame verbatim; content_block_stop only
@@ -1066,7 +1070,7 @@ var seedRelayVectorsLiteral = []seedRelayVector{
 		seen:     true,
 		terminal: "error",
 		records: []seedEvent{
-			{data: `{"type":"message_start","message":{"usage":{"input_tokens":7}}}`},
+			{data: `{"type":"message_start","message":{"usage":{"input_tokens":7,"output_tokens":0}}}`},
 			{name: "error", data: `{"type":"error","error":{"type":"api_error","message":"seed"}}`},
 		}},
 }
@@ -1414,11 +1418,11 @@ func seedRelayWriteSeamScenario(t *testing.T) {
 	require.Equal(t, 0, latch.flushes, "a failed write must not reach the flush")
 	require.ErrorIs(t, rl.werr, errClientGoneWrite)
 
-	rl.writeFrame([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":4}}}\n\n"))
+	rl.writeFrame([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\n"))
 	require.ErrorIs(t, rl.werr, errClientGoneWrite, "the latch must hold")
 	require.Equal(t, 1, latch.writes, "writes must stop after the latch")
 	require.Equal(t, 0, latch.flushes)
-	require.Equal(t, int64(4), rl.acc.input, "usage settles from what was read")
+	require.Equal(t, int64(4), rl.acc.Usage().PromptTokens, "usage settles from what was read")
 	require.Empty(t, rl.lifecycle.open, "lifecycle tracks only client-delivered events")
 }
 
@@ -1427,7 +1431,7 @@ func seedRelayWriteSeamScenario(t *testing.T) {
 // close, and a failing writer aborts mid-close yet still flushes.
 func seedRelayTailSeamScenario(t *testing.T) {
 	t.Helper()
-	const deltaFrame = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\r"
+	const deltaFrame = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":0,\"output_tokens\":7}}\r"
 
 	ok := httptest.NewRecorder()
 	tail := &ssePassthroughTail{w: ok}
@@ -1496,10 +1500,10 @@ func seedCloseSeamScenario(t *testing.T) {
 func TestMessagesNativeSeedBlocks_UsageNoteMalformedDropped(t *testing.T) {
 	var u anthStreamUsage
 	u.note(apiformat.SSEEvent{Event: "message_delta", Data: "{not-json"})
-	require.Equal(t, provider.UsageSourceNone, u.usage().Source)
+	require.Equal(t, provider.UsageSourceNone, u.Usage().Source)
 
-	u.note(apiformat.SSEEvent{Event: "message_start", Data: `{"type":"message_start","message":{"usage":{"input_tokens":9}}}`})
-	usage := u.usage()
+	u.note(apiformat.SSEEvent{Event: "message_start", Data: `{"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":0}}}`})
+	usage := u.Usage()
 	require.NotEqual(t, provider.UsageSourceNone, usage.Source)
 	require.Equal(t, "provider", usage.Source, "a parsable usage payload must settle the provider source")
 	require.Equal(t, int64(9), usage.PromptTokens)
@@ -2147,16 +2151,13 @@ func seedUsageMergeScenario(t *testing.T) {
 	t.Helper()
 	var u anthStreamUsage
 	u.note(apiformat.SSEEvent{Event: "message_delta", Data: `{"type":"message_delta","delta":{}}`})
-	require.Equal(t, provider.UsageSourceNone, u.usage().Source, "a usage-less event must merge nothing")
+	require.Equal(t, provider.UsageSourceNone, u.Usage().Source, "a usage-less event must merge nothing")
 
 	u.note(apiformat.SSEEvent{Event: "message_start",
 		Data: `{"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":4,"cache_read_input_tokens":11,"cache_creation_input_tokens":13}}}`})
-	usage := u.usage()
+	usage := u.Usage()
 	require.NotEqual(t, provider.UsageSourceNone, usage.Source)
 	require.Equal(t, "provider", usage.Source, "a usage record must settle the provider source")
-	// The seam re-marshals the accumulator and re-parses it with the
-	// provider contract, whose canonical prompt_tokens includes the cache
-	// read and creation portions (9+11+13).
 	require.Equal(t, int64(33), usage.PromptTokens)
 	require.Equal(t, int64(4), usage.CompletionTokens)
 	require.Equal(t, int64(11), usage.CacheReadTokens)
