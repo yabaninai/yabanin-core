@@ -21,7 +21,7 @@ what would settle it.
   (`pkg/gateway/gateway.go:163`-`:171`; `pkg/requestid/requestid.go:56`-`:70`). It groups records;
   it does not identify one invocation (section 2.1).
 - **Invocation** — one server-side handling of a logical request, identified by the server-minted
-  `invocation_id` (`pkg/migrate/migrations/0001_init.up.sql:1844`).
+  `invocation_id` (`pkg/migrate/migrations/0001_init.up.sql:1847`).
 - **Hop** — one candidate of the chain, numbered in the order its callback runs: hop 1 is the
   first candidate whose callback runs, which is the primary candidate unless a provider hint
   reorders the chain (`pkg/router/fallback.go:241`, `:422`-`:444`). Its **candidate entry** is
@@ -47,9 +47,9 @@ what would settle it.
   (`services/loggerd/consumer/event_mapper.go:648`), as do the shadow (`:716`), budget-refusal
   (`:760`) and typed refusal (`:792`) projections. `request_admissions.invocation_id` is the
   primary key and its `client_request_id` is "correlation only, never an identity"
-  (`pkg/migrate/migrations/0001_init.up.sql:2704`, `:2707`); `request_logs.invocation_id` is unique
-  where not NULL (`:5966-5968`), and the baseline lets two invocations of one org share one
-  client-supplied id (`:1844`). A legacy row may carry no `invocation_id`
+  (`pkg/migrate/migrations/0001_init.up.sql:2698`, `:2701`); `request_logs.invocation_id` is unique
+  where not NULL (`:5943-5945`), and the baseline lets two invocations of one org share one
+  client-supplied id (`:1847`). A legacy row may carry no `invocation_id`
   (`pkg/adminstore/request_detail.go:295`-`:297`).
 - The read side shows the consequence. Addressed by the correlation key (org, `request_id`), the
   request detail read lets the database pick one row when several share the key; the export read
@@ -101,7 +101,7 @@ what would settle it.
   attribute a valid value; it is not, by itself, evidence of "no retry".
 - **Parser range and column range.** The parser accepts any int64 (`event_mapper.go:898`-`:925`;
   the float edges are at `:910`-`:912`), while the columns are PostgreSQL `integer`
-  (`migrations/0001_init.up.sql:1733`-`:1735`). A decimal `2147483648` therefore binds as an int64,
+  (`migrations/0001_init.up.sql:1835`-`:1837`). A decimal `2147483648` therefore binds as an int64,
   not as NULL, although it does not fit the column; what the database then does is not read.
 - **Live fields, recovery JSON and SQL binding.** The Redis publisher encodes the counters as
   decimal stream fields (`pkg/eventpublisher/terminal_accounting.go:75`-`:76`) merged into the
@@ -115,12 +115,12 @@ what would settle it.
   key. Recovery unmarshals into a Go map, which has already discarded duplicate JSON names before
   scalar validation (`pkg/eventpublisher/terminal_recovery.go:14`-`:31`). The committed
   `request_terminal_facts.event` column is `jsonb`
-  (`pkg/migrate/migrations/0001_init.up.sql:2731`), so a
+  (`pkg/migrate/migrations/0001_init.up.sql:2725`), so a
   recovery decoder cannot establish that duplicate names were rejected when facts were stored.
   No stage read here observes or refuses a repeated name; duplicate rejection, if required, must
   happen before conversion to a map or `jsonb`.
 - **Column defaults.** `attempt_count integer DEFAULT 1` and `retry_count integer DEFAULT 0`
-  (`migrations/0001_init.up.sql:1734`-`:1735`), and the INSERT lists only bound columns
+  (`migrations/0001_init.up.sql:1836`-`:1837`), and the INSERT lists only bound columns
   (`event_mapper.go:611`). Of the four projections read here, only the completed / failed
   projection binds the two counters and `first_token_ms` (`:680`-`:682`); the shadow (`:703`),
   budget-refusal (`:747`) and typed refusal (`:780`) projections bind none of them. By reading,
@@ -439,7 +439,7 @@ event, withholds the `request.failed` event or dispatches a second time.
    second is issued, as the existing source test separates two requests of one id
    (`tests/integration/accounting/samerid_test.go:37`-`:45`). Each invocation's read is scoped to
    the `invocation_id` its admission row shows
-   (`pkg/migrate/migrations/0001_init.up.sql:2704-2707`;
+   (`pkg/migrate/migrations/0001_init.up.sql:2698-2701`;
    `tests/integration/accounting/oracle_test.go:388`-`:396`). The fixture log holds exactly four
    start/finish pairs in start order, bound by target and fixture call ID as in case 1, finished
    503, 200, 500, 200: the first two are the first
@@ -506,7 +506,7 @@ event, withholds the `request.failed` event or dispatches a second time.
    observation and release; include all terminal publication paths in the barrier, not a substitute
    publisher that never forwards. This establishes the committed row before the first terminal event
    can be seen, without racing a post-event SQL query or relying on eventual state
-   (`pkg/migrate/migrations/0001_init.up.sql:2726-2739`;
+   (`pkg/migrate/migrations/0001_init.up.sql:2720-2730`;
    `pkg/gateway/invocation.go:351`-`:365,478`-`:484`; `pkg/eventpublisher/terminal_accounting.go:43`-`:49`).
    This uses the fact's literal event type, not a producer-derived expected value. In the correct
    ordering run, release COMMIT when it reaches its barrier, without waiting for publisher entry;

@@ -23,7 +23,7 @@ package historyops
 //     but not attached to any planned request) form their own batches;
 //     sessions go LAST, and only when no selected session is still pinned by
 //     an out-of-scope request_logs row (request_logs.session_id FK NO
-//     ACTION, 0001_init.up.sql:6694) — otherwise the job refuses blocked_by_fk before
+//     ACTION, 0001_init.up.sql:6791) — otherwise the job refuses blocked_by_fk before
 //     the first batch touches zero rows.
 //   - No-op (AC-3): an empty selection completes with zero effects; purge
 //     never archives (no destination rules).

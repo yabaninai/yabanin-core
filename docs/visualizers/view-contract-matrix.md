@@ -109,7 +109,7 @@ The route headings record dashboard navigation gates from
 | `cache_entries` | Org-scoped window delete (same export-before-delete family) | `services/loggerd/consumer/retention.go:215` |
 | `request_lineage` | Append-only (PB1.2 trigger blocks UPDATE/DELETE); expired rows are archived to cold buckets but never deleted from hot storage | `services/loggerd/consumer/retention.go:217-219` |
 | `policy_decisions` | 90-day hot window (owner decision), purged in batches | `services/loggerd/consumer/policy_decisions.go:431, 441-442, 459, 504` |
-| `admin_audit_logs` | Durable journal (seq-keyed table); no production purge path exists (verified by search — only test fixtures delete) | `migrations/0001_init.up.sql:149` |
+| `admin_audit_logs` | Durable journal (seq-keyed table); no production purge path exists (verified by search — only test fixtures delete) | `migrations/0001_init.up.sql:243` |
 | `classifier_feedback` | No purge path; entries persist (CSV export rides the same rows) | `pkg/feedback/collector.go:40` |
 | `analytics_rollup_hourly` / `label_rollup_hourly` | Deleted only inside the recomputed window (idempotent refresh), no age cutoff | `services/loggerd/consumer/rollup.go:166, 169-170` |
 | `beta_*` metrics views | SQL views over `request_logs` created/replaced by the migration runner after up-migrations (never a migration file; app startup only verifies app-role readability and reports missing/unreadable views explicitly); retention rides `request_logs` | `pkg/feedback/views.go`, `pkg/migrate/migrate.go` (see field-matrix audit) |
@@ -451,7 +451,7 @@ The route headings record dashboard navigation gates from
   columns :155); `before`/`after` snapshots render as entity JSON, not numbers.
 - **IDENTITY:** `seq`-ordered journal entries (`id/action/resource/
   admin_id/admin_name/ip_address/timestamp`, `web/dashboard/src/api/audit.ts:16-26`; seq table
-  `migrations/0001_init.up.sql:149`); rollback replays the recorded reverse
+  `migrations/0001_init.up.sql:243`); rollback replays the recorded reverse
   call on the same resource (AUX-14b, `web/dashboard/src/api/audit.ts:41-58`).
 - **COVERAGE:** page 50/page (`web/dashboard/src/pages/AuditLogPage.tsx:16, 61, 81-87`) with URL
   sort state; `total ?? 0` fallback computes last page honestly (:85).

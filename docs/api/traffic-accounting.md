@@ -50,7 +50,7 @@ Section 4 gives a worked example for the raw reader at
   (`pkg/eventpublisher/redis_publisher.go:254-260`), so publisher
   retries may redeliver it. The unique index that makes a redelivery
   insert no second row is on `invocation_id`, not on the request ID
-  (`pkg/migrate/migrations/0001_init.up.sql:5963-5968`). One client
+  (`pkg/migrate/migrations/0001_init.up.sql:5940-5945`). One client
   request can therefore leave more than one row.
 - `model_used` is stored as the producer reported it. The chat and stream
   producers of `request.completed` put the final model in the field
@@ -111,7 +111,7 @@ Section 4 gives a worked example for the raw reader at
   from every aggregate over `request_logs`.
 - Budget and refusal rows store `duration_ms` as the literal 0
   (`event_mapper.go:756`, `:788`). `status_code` and `model_used` are
-  `NOT NULL` (`migrations/0001_init.up.sql:1703`, `:1706`).
+  `NOT NULL` (`migrations/0001_init.up.sql:1805`, `:1808`).
 - A shadow result is an extra row with the same `request_id` and
   `ab_group = 'shadow'` (`event_mapper.go:716`, `:725`). The analytics
   query and the rollup writer exclude it: raw filter
@@ -151,7 +151,7 @@ Section 4 gives a worked example for the raw reader at
   negative, of a wrong type, fractional, NaN, Inf or out of range. No
   other producer sets them, so their completed and failed rows bind NULL.
 - Both columns are nullable `integer` columns with defaults 1 and 0
-  (`migrations/0001_init.up.sql:1734-1735`). The field parser accepts any
+  (`migrations/0001_init.up.sql:1836-1837`). The field parser accepts any
   int64 value (`event_mapper.go:892-927`), which is wider than the
   column: parser acceptance is not a guarantee of insertability, and
   what the database does with an out-of-range value was not read. The
@@ -229,8 +229,8 @@ Section 4 gives a worked example for the raw reader at
   group for a missing key.
 - No provider dimension exists (`analytics_query_sql.go:42-51`,
   `:224-231`); `request_logs` has no provider column in the schema
-  (`pkg/migrate/migrations/0001_init.up.sql:1797-1847`, where
-  `invocation_id` is also part of the table body, `:1844`). The
+  (`pkg/migrate/migrations/0001_init.up.sql:1800-1850`, where
+  `invocation_id` is also part of the table body, `:1847`). The
   cost report reads a closed `BETWEEN` window (`cost_analytics.go:51`) and
   joins the current `models_registry` at query time (`:44-55`, `:166-174`),
   so refiling a model changes historical attribution.
@@ -259,7 +259,7 @@ Section 4 gives a worked example for the raw reader at
   sources select the same rows for every data set only when both bounds
   fall on starts of the stored buckets. A bucket start is
   `date_trunc('hour', rl.created_at)` over a `timestamptz` column
-  (`rollup.go:82`, `migrations/0001_init.up.sql:1711`), evaluated in the
+  (`rollup.go:82`, `migrations/0001_init.up.sql:1813`), evaluated in the
   PostgreSQL session zone of the writer, not in the request's `tz`; the
   writer code read does not pin that zone to UTC
   (`services/run/loggerd.go:196-216`, `pkg/regionrouter/rls.go:64-80`).
@@ -291,7 +291,7 @@ Section 4 gives a worked example for the raw reader at
   logged and counted (`:141-143`, `:255-257`, `:271-273`). A refresh
   deletes by bucket start and inserts by row time (`:166-173`, `:92`),
   so a window that does not start on a bucket boundary can fail on the
-  primary key (`migrations/0001_init.up.sql:3175-3176`). A terminal
+  primary key (`migrations/0001_init.up.sql:3968-3969`). A terminal
   stage recorded moments ago can therefore be missing from a rollup
   answer, and a rollup answer can be stale.
 
@@ -379,7 +379,7 @@ change desired from each is frozen only after that decision.
 1. **Classify status 0 as `unknown`.** Change the raw expression and the
    rollup writer (`analytics_query_sql.go:49`, `rollup.go:62`) together,
    keep it out of `errors` and rewrite stored rollups (NULL cannot occur:
-   `migrations/0001_init.up.sql:1706`).
+   `migrations/0001_init.up.sql:1808`).
    - Discriminator: the `status_class` of a row whose `status_code` is 0.
    - Oracle: an independent `GROUP BY status_code` over the seeded rows,
      classified by hand, against `group_by=status_class` on both sources.
@@ -452,7 +452,7 @@ change desired from each is frozen only after that decision.
    - The writer's PostgreSQL session time zone is UTC for the test. The
      stored bucket is `date_trunc('hour', rl.created_at)` over a
      `timestamptz` column (`rollup.go:82`,
-     `migrations/0001_init.up.sql:1711`), evaluated in that session's
+     `migrations/0001_init.up.sql:1813`), evaluated in that session's
      zone, which the request's `tz` does not set and the writer code
      read does not pin (`services/run/loggerd.go:196-216`,
      `pkg/regionrouter/rls.go:64-80`). With a writer at UTC+05:30, rows
@@ -487,7 +487,7 @@ change desired from each is frozen only after that decision.
      deletes by bucket start but inserts by row time (`:166-173`, `:92`),
      so an attempt whose window does not start on a bucket boundary can
      leave an old bucket in place and fail on the primary key
-     (`migrations/0001_init.up.sql:3175-3176`).
+     (`migrations/0001_init.up.sql:3968-3969`).
    - Both rows are eligible for the rollup: the region's rows, with a
      non-null `org_id` and not marked shadow (`rollup.go:91-94`).
 

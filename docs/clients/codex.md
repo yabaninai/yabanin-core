@@ -776,7 +776,7 @@ the relay after tail recovery, append exactly one gateway-composed
   (`services/loggerd/consumer/event_mapper.go:635-695`); both are in the
   committed terminal event, `request_terminal_facts.event`, keyed by
   invocation id and carrying its organization
-  (`pkg/migrate/migrations/0001_init.up.sql:2726-2739`). Neither read uses
+  (`pkg/migrate/migrations/0001_init.up.sql:2720-2730`). Neither read uses
   the gateway's own accounting helpers.
 
 ### Proposal: one settlement contract per termination class
@@ -804,7 +804,8 @@ accounting design record, not more source reading.
   `request_terminal_facts.event`, exactly one `request_logs` row and
   exactly one positive `settlement_jobs` intent per charged scope, joined
   by organization and invocation
-  (`pkg/migrate/migrations/0001_init.up.sql:2703-2739`); the controlled
+  (`pkg/migrate/migrations/0001_init.up.sql:1800-1850`, `:2026-2044`,
+  `:2720-2730`); the controlled
   upstream observed one relay teardown.
 - **Failure case 1.** The same cancel on the native route: exactly one
   committed `request.completed` terminal event with termination
