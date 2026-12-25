@@ -3,7 +3,6 @@ package provider
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 )
 
 type usageEnvelope struct {
@@ -69,8 +68,11 @@ func decodeChatUsage(raw json.RawMessage, cachePolicy chatCachePolicy) (tokenSam
 	s := tokenSample{input: u.Input, output: u.Output, total: u.Total}
 	var err error
 	s.read, s.creation, err = decodeChatCache(u.Details, u.LegacyRead)
+	// A wrong-typed optional cache detail must not void valid primary counts:
+	// non-streaming bodies are priced from the measured fields with no cache
+	// credit, whatever wrong type the detail carries.
 	var typeErr *json.UnmarshalTypeError
-	if cachePolicy == legacyChatCache && errors.As(err, &typeErr) && !strings.HasPrefix(typeErr.Value, "number") {
+	if cachePolicy == legacyChatCache && errors.As(err, &typeErr) {
 		return s, nil
 	}
 	return s, err
