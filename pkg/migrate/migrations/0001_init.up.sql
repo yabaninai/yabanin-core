@@ -2490,12 +2490,12 @@ CREATE TABLE public.sso_group_role_rules (
     role text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    
+
     CONSTRAINT sso_group_role_rules_role_check CHECK (
         (effect = 'grant' AND role IS NOT NULL) OR (effect = 'deny' AND role IS NULL)
     ),
-    
-    
+
+
     CONSTRAINT sso_group_role_rules_org_group_effect_key UNIQUE (org_id, group_name, effect),
     FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
@@ -2574,8 +2574,8 @@ CREATE TABLE public.approval_operations (
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    
-    
+
+
     CONSTRAINT approval_operations_decision_shape CHECK (
         (state IN ('approved', 'rejected')
              AND outcome = state AND approver IS NOT NULL AND decided_at IS NOT NULL)
@@ -2704,7 +2704,7 @@ CREATE TABLE public.request_admissions (
     invocation_id uuid PRIMARY KEY,
     org_id text NOT NULL,
     kind text NOT NULL,
-    client_request_id text,         
+    client_request_id text,
     session_id text,
     api_key_id bigint,
     session_key_id bigint,
@@ -2925,8 +2925,8 @@ CREATE TABLE public.carbon_credit_certificates (
         CHECK (status = ANY (ARRAY['recorded'::text, 'retired'::text, 'expired'::text, 'revoked'::text])),
     CONSTRAINT carbon_credit_certificates_digest_check
         CHECK (retirement_evidence_digest IS NULL OR retirement_evidence_digest ~ '^[0-9a-f]{64}$'),
-    
-    
+
+
     CONSTRAINT carbon_credit_certificates_retirement_check
         CHECK ((status = 'recorded'::text) = (retired_at IS NULL)
             AND (status = 'recorded'::text) = (retirement_evidence_digest IS NULL)),
@@ -2943,7 +2943,7 @@ CREATE TABLE public.dimensional_reports (
     owner_id uuid NOT NULL REFERENCES public.admin_users (id) ON DELETE CASCADE,
     definition_version integer NOT NULL CHECK (definition_version = 1),
     request_id text NOT NULL CHECK (octet_length(request_id) BETWEEN 1 AND 128),
-    
+
     window_from text NOT NULL CHECK (octet_length(window_from) BETWEEN 20 AND 30),
     window_to text NOT NULL CHECK (octet_length(window_to) BETWEEN 20 AND 30),
     PRIMARY KEY (org_id, owner_id)
