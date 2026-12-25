@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,15 @@ type cv02FixtureRow struct {
 	Oracle    cv02Oracle `json:"oracle"`
 }
 
+// cv02TwinRow is one physical half of the shared-correlation twin pair the
+// browser suite deep-links by row key and holds to its own facts.
+type cv02TwinRow struct {
+	Org       string     `json:"org"`
+	RequestID string     `json:"request_id"`
+	RowKey    string     `json:"row_key"`
+	Oracle    cv02Oracle `json:"oracle"`
+}
+
 // cv02FixtureControl carries the stand barrier's control endpoints for the
 // AC-RACE case (stand test surface, not product API).
 type cv02FixtureControl struct {
@@ -128,6 +138,8 @@ type cv02Fixture struct {
 		Zero    cv02FixtureRow `json:"zero"`
 		TenantB cv02FixtureRow `json:"tenantb"`
 	} `json:"rows"`
+	TwinA   cv02TwinRow        `json:"twin_a"`
+	TwinB   cv02TwinRow        `json:"twin_b"`
 	Control cv02FixtureControl `json:"control"`
 }
 
@@ -723,11 +735,13 @@ func cv02StaticSite(dist string) http.Handler {
 	})
 }
 
-// cv02InsertRow writes one seeded request_logs row; nil pointers become
-// SQL NULL, so the corpus itself encodes unknown-vs-zero.
-func cv02InsertRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, requestID string, s cv02Seed) {
+// cv02InsertRow writes one seeded request_logs row and returns the physical
+// id as the row key inspector URLs address; nil pointers become SQL NULL, so
+// the corpus itself encodes unknown-vs-zero.
+func cv02InsertRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, requestID string, s cv02Seed) string {
 	t.Helper()
-	_, err := pool.Exec(ctx, `
+	var id int64
+	err := pool.QueryRow(ctx, `
 		INSERT INTO request_logs
 			(org_id, request_id, method, model_requested, model_used, upstream_url,
 			 status_code, duration_ms, tokens_in, tokens_out, error, response, prompt_hash,
@@ -735,13 +749,15 @@ func cv02InsertRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID,
 			 tier_used, ab_group, task_id, routing_decision,
 			 first_token_ms, attempt_count, retry_count, home_region, user_id, created_at)
 		VALUES ($1, $2, 'POST', $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 'sha256:cv02',
-			$12, $13, $14, $15, 'standard', 'b', 'task-cv02', $16, $17, $18, $19, 'e2e', $20, $21)`,
+			$12, $13, $14, $15, 'standard', 'b', 'task-cv02', $16, $17, $18, $19, 'e2e', $20, $21)
+		RETURNING id`,
 		orgID, requestID, s.ModelRequested, s.ModelUsed, s.UpstreamURL,
 		s.StatusCode, s.DurationMs, s.TokensIn, s.TokensOut, s.Error, s.Response,
 		s.CacheHit, s.ClfClass, s.ClfConfidence, s.ClfSource,
 		s.Routing, s.FirstTokenMs, s.AttemptCount, s.RetryCount, s.OwnerUserID,
-		time.Now().UTC().Add(-s.CreatedAgo))
+		time.Now().UTC().Add(-s.CreatedAgo)).Scan(&id)
 	require.NoError(t, err, "cv02: seed %s", requestID)
+	return strconv.FormatInt(id, 10)
 }
 
 // cv02ReadOracle reads the raw journey columns back by direct SQL — the
@@ -761,6 +777,26 @@ func cv02ReadOracle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID
 			&o.RoutingDecision, &o.ClassifierClass, &o.ClassifierConfidence, &o.ClassifierSource,
 			&o.CacheHitType, &o.UpstreamURL, &o.Error, &o.AnswerStatus, &o.AnswerContent)
 	require.NoError(t, err, "cv02: oracle read for %s", requestID)
+	return o
+}
+
+// cv02ReadOracleKey reads the same oracle columns of ONE physical row
+// (org + immutable id). The twin corpus shares a single request_id across
+// two rows, so only this exact-row read-back is meaningful for it.
+func cv02ReadOracleKey(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, requestID, rowKey string) cv02Oracle {
+	t.Helper()
+	var o cv02Oracle
+	err := pool.QueryRow(ctx, `
+		SELECT method, model_requested, model_used, status_code, duration_ms,
+			tokens_in, tokens_out, attempt_count, retry_count, first_token_ms,
+			routing_decision, classifier_class, classifier_confidence, classifier_source,
+			cache_hit_type, upstream_url, error, response->>'status', response->>'content'
+		FROM request_logs WHERE org_id = $1 AND request_id = $2 AND id = $3::bigint`, orgID, requestID, rowKey).
+		Scan(&o.Method, &o.ModelRequested, &o.ModelUsed, &o.StatusCode, &o.DurationMs,
+			&o.TokensIn, &o.TokensOut, &o.AttemptCount, &o.RetryCount, &o.FirstTokenMs,
+			&o.RoutingDecision, &o.ClassifierClass, &o.ClassifierConfidence, &o.ClassifierSource,
+			&o.CacheHitType, &o.UpstreamURL, &o.Error, &o.AnswerStatus, &o.AnswerContent)
+	require.NoError(t, err, "cv02: oracle read for %s key %s", requestID, rowKey)
 	return o
 }
 
@@ -894,6 +930,26 @@ func TestCV02RequestJourneyBrowserAcceptance(t *testing.T) {
 		cv02InsertRow(t, ctx, pool, r.orgID, r.id, r.seed)
 	}
 
+	// Twin pair (0028): two physical rows legitimately share ONE request_id,
+	// so the correlation detail read picks arbitrarily between them while
+	// the row-key read stays exact. The halves carry distinguishable facts
+	// and sit far outside every preset window (never listed); the browser
+	// suite deep-links each half by its row key, so a drawer that fell back
+	// to the correlation read renders the wrong twin.
+	twinID := "req-cv02-twin-" + run
+	twinAKey := cv02InsertRow(t, ctx, pool, orgA.ID, twinID, cv02Seed{
+		ModelRequested: "cv02-twin-a", ModelUsed: "cv02-twin-a-fast",
+		StatusCode: 200, DurationMs: 111, TokensIn: 40, TokensOut: 50,
+		AttemptCount: cv02IntPtr(3), RetryCount: cv02IntPtr(1), FirstTokenMs: cv02IntPtr(40),
+		CreatedAgo: 180 * 24 * time.Hour,
+	})
+	twinBKey := cv02InsertRow(t, ctx, pool, orgA.ID, twinID, cv02Seed{
+		ModelRequested: "cv02-twin-b", ModelUsed: "cv02-twin-b-mini",
+		StatusCode: 200, DurationMs: 222, TokensIn: 60, TokensOut: 70,
+		AttemptCount: cv02IntPtr(2), RetryCount: cv02IntPtr(0), FirstTokenMs: cv02IntPtr(80),
+		CreatedAgo: 179 * 24 * time.Hour,
+	})
+
 	// Serve the artifact and the API at ONE origin (cookie scope + same-origin
 	// fetches are part of the contract under test). The barrier wraps the
 	// whole mux as the outermost handler (AC-RACE parks old-tenant API
@@ -943,6 +999,8 @@ func TestCV02RequestJourneyBrowserAcceptance(t *testing.T) {
 	fixture.Rows.Legacy = cv02FixtureRow{Org: "a", RequestID: "req-cv02-legacy-" + run, Oracle: cv02ReadOracle(t, ctx, pool, orgA.ID, "req-cv02-legacy-"+run)}
 	fixture.Rows.Zero = cv02FixtureRow{Org: "a", RequestID: "req-cv02-zero-" + run, Oracle: cv02ReadOracle(t, ctx, pool, orgA.ID, "req-cv02-zero-"+run)}
 	fixture.Rows.TenantB = cv02FixtureRow{Org: "b", RequestID: "req-cv02-tenantb-" + run, Oracle: cv02ReadOracle(t, ctx, pool, orgB.ID, "req-cv02-tenantb-"+run)}
+	fixture.TwinA = cv02TwinRow{Org: "a", RequestID: twinID, RowKey: twinAKey, Oracle: cv02ReadOracleKey(t, ctx, pool, orgA.ID, twinID, twinAKey)}
+	fixture.TwinB = cv02TwinRow{Org: "a", RequestID: twinID, RowKey: twinBKey, Oracle: cv02ReadOracleKey(t, ctx, pool, orgA.ID, twinID, twinBKey)}
 	fixture.Control = cv02FixtureControl{
 		BarrierArm:     "/_cv02/barrier/arm",
 		BarrierRelease: "/_cv02/barrier/release",

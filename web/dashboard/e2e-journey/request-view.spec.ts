@@ -1,13 +1,18 @@
 import { readFileSync, statSync } from 'node:fs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 
 // Uses the CV-02 stand's seeded rows and SQL read-back; no intercepted API responses.
 interface FixtureRow { request_id: string; oracle: { model_used: string } }
+// One physical half of the twin pair: same request_id as its sibling, exact
+// addressing only through row_key.
+interface TwinRow { request_id: string; row_key: string; oracle: { model_used: string } }
 interface Fixture {
   session_cookie: string
   orgs: { a: { id: string }; b: { id: string } }
   users: { both: { cookie: string } }
   rows: { served: FixtureRow; zero: FixtureRow; tenantb: FixtureRow }
+  twin_a: TwinRow
+  twin_b: TwinRow
 }
 
 const fixturePath = process.env.CV02_FIXTURE
@@ -78,6 +83,17 @@ function expectOpenRowUrl(page: Page, applied: ReturnType<typeof scope>, row: Fi
   expect(params.getAll('row_key')).toEqual([rowKey])
 }
 
+/** Collects the drawer's detail GETs (one request-id path segment, not stats)
+ * and returns the handler for page.off — the array is filled in place. */
+function observeDetailReads(page: Page, reads: URL[]) {
+  const collect = (request: Request) => {
+    const url = new URL(request.url())
+    if (/^\/api\/organizations\/[^/]+\/requests\/[^/?]+$/.test(url.pathname) && !url.pathname.endsWith('/stats')) reads.push(url)
+  }
+  page.on('request', collect)
+  return collect
+}
+
 test('AC-REQUEST-VIEW restores filter, window and physical row through detail, reload and history', async ({ page }) => {
   const { served, tenantb, zero } = fixture.rows
   const a = scope(fixture.orgs.a.id, served, seedTime, 10)
@@ -87,6 +103,12 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   ])
   await expectTable(page, a, served)
   const drawer = page.getByRole('dialog', { name: 'Request details' })
+
+  // From the first open through reload, history and the carried steps: every
+  // drawer read must carry the URL's exact selector — the physical row key,
+  // never the correlation fallback the store answers arbitrarily.
+  const detailReads: URL[] = []
+  const observeDetail = observeDetailReads(page, detailReads)
 
   const actions = page.getByRole('button', { name: `Actions: ${served.request_id}`, exact: true })
   await openRowFromList(page, served)
@@ -145,6 +167,34 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   await expect(drawer).toHaveCount(0)
   await expect(page).not.toHaveURL(/[?&](view|inspect|selected|row_key)=/)
   await expectTable(page, { ...a, query: 'status = 502' }, zero)
+
+  expect(detailReads.length, 'the drawer must have read its row').toBeGreaterThanOrEqual(1)
+  for (const read of detailReads) {
+    expect(read.pathname).toBe(`/api/organizations/${a.org}/requests/${served.request_id}`)
+    expect(read.searchParams.getAll('row_key')).toEqual([rowKey])
+  }
+  page.off('request', observeDetail)
+
+  // Same-correlation twins (0028): two physical rows share one request_id,
+  // so a correlation-only read answers arbitrarily between them while the
+  // row-key read is exact. Deep-link each half by its own key: the drawer
+  // must render that half's facts — never the sibling's — and the link must
+  // survive without rewrite.
+  for (const [twin, sibling] of [[fixture.twin_a, fixture.twin_b], [fixture.twin_b, fixture.twin_a]] as const) {
+    const twinReads: URL[] = []
+    const observeTwin = observeDetailReads(page, twinReads)
+    const twinUrl = `#requests-explorer?${new URLSearchParams({ org: fixture.orgs.a.id, view: 'inspector', inspect: `request:${twin.request_id}`, row_key: twin.row_key })}`
+    await page.goto(`/${twinUrl}`)
+    await expectDetail(page, twin)
+    await expect(drawer).not.toContainText(sibling.oracle.model_used)
+    expect(twinReads.length, 'the twin drawer must have read its row').toBeGreaterThanOrEqual(1)
+    for (const read of twinReads) {
+      expect(read.pathname).toBe(`/api/organizations/${fixture.orgs.a.id}/requests/${twin.request_id}`)
+      expect(read.searchParams.getAll('row_key')).toEqual([twin.row_key])
+    }
+    expect(new URL(page.url()).hash, 'the twin deep link survives without rewrite').toBe(twinUrl)
+    page.off('request', observeTwin)
+  }
 })
 
 test('AC-REJECTED-FILTER blocks list and stats reads until the link filter is corrected', async ({ page }) => {
@@ -230,12 +280,7 @@ test('AC-VIEW-ARRIVAL reads an arrived selected link only under the arrived org 
   // under a different org and window, every detail read must target the
   // arrived scope's exact selector — never the pre-arrival drawer's.
   const detailReads: URL[] = []
-  page.on('request', request => {
-    const url = new URL(request.url())
-    if (/^\/api\/organizations\/[^/]+\/requests\/[^/?]+$/.test(url.pathname) && !url.pathname.endsWith('/stats')) {
-      detailReads.push(url)
-    }
-  })
+  observeDetailReads(page, detailReads)
 
   const arrivedParams = new URLSearchParams({ ...b, view: 'inspector', inspect: `request:${tenantb.request_id}`, row_key: rowKeyB })
   const arrivedUrl = new URL(`/#requests-explorer?${arrivedParams}`, baseURL).href
