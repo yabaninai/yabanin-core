@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,6 @@ func TestProviderUsageValidationJSON(t *testing.T) {
 				{"fractional", fmt.Sprintf(`{%q:0.5,%q:2}`, wire.input, wire.output)},
 				{"decimal integer", fmt.Sprintf(`{%q:1.0,%q:2}`, wire.input, wire.output)},
 				{"exponent integer", fmt.Sprintf(`{%q:1e3,%q:2}`, wire.input, wire.output)},
-				{"negative", fmt.Sprintf(`{%q:3,%q:-1}`, wire.input, wire.output)},
 				{"oversize", fmt.Sprintf(`{%q:2147483648,%q:2}`, wire.input, wire.output)},
 				{"beyond int64", fmt.Sprintf(`{%q:9223372036854775808,%q:2}`, wire.input, wire.output)},
 				{"wrong count type", fmt.Sprintf(`{%q:"1",%q:2}`, wire.input, wire.output)},
@@ -48,6 +48,19 @@ func TestProviderUsageValidationJSON(t *testing.T) {
 			} {
 				t.Run(row.name, func(t *testing.T) { check(t, fmt.Sprintf(`,%q:%s`, wire.member, row.value), none) })
 			}
+			// A negative count is a hostile numeric value, not a malformed
+			// shape: non-streaming responses mirror it verbatim with the
+			// provider source so the terminal accounting gate refuses the
+			// completion (N03-P6-T07). Streaming keeps the lenient clearing
+			// rule (TestProviderUsageValidationStream).
+			t.Run("negative", func(t *testing.T) {
+				total := int64(2) // withComputedTotal folds 3 + (-1) outside the OpenAI parser
+				if wire.name == "openai" {
+					total = 0 // openAIParseUsage reports only a wire-reported total
+				}
+				check(t, fmt.Sprintf(`,%q:{%q:3,%q:-1}`, wire.member, wire.input, wire.output),
+					Usage{Source: UsageSourceProvider, PromptTokens: 3, CompletionTokens: -1, TotalTokens: total})
+			})
 			t.Run("explicit zero", func(t *testing.T) {
 				check(t, fmt.Sprintf(`,%q:{%q:0,%q:0}`, wire.member, wire.input, wire.output), Usage{Source: UsageSourceProvider})
 			})
@@ -235,4 +248,44 @@ func TestOpenAIUsageValidationCompactMalformedFinal(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, frames, out.String())
 	checkStreamTokenSource(t, "openai", usage, false, 0, 0)
+}
+
+// TestProviderUsageValidationHostileFold pins the non-streaming overflow
+// rule on the wires that fold the cumulative cache counters into the input
+// count: a cache count whose sum with the input count exceeds the signed
+// 64-bit input range wraps negative and is mirrored verbatim (source stays
+// provider) so the terminal accounting gate refuses the completion
+// (N03-P6-T07). Wires without a cache fold keep the stored-range leniency
+// for positive counts: no fold, no wrap, an unmeasured sample.
+func TestProviderUsageValidationHostileFold(t *testing.T) {
+	var maxRead int64 = math.MaxInt64
+	wrapped := maxRead + 1000 // wraps: the mirrored input total
+	want := Usage{
+		PromptTokens: wrapped, CompletionTokens: 50, TotalTokens: wrapped + 50,
+		CacheReadTokens: math.MaxInt64, Source: UsageSourceProvider,
+	}
+	t.Run("anthropic", func(t *testing.T) {
+		body := []byte(`{"content":[{"type":"text","text":"usage canary"}],"usage":` +
+			`{"input_tokens":1000,"output_tokens":50,"cache_read_input_tokens":9223372036854775807}}`)
+		translated, err := Anthropic{}.TranslateResponse(body)
+		require.NoError(t, err)
+		for _, payload := range [][]byte{body, translated} {
+			require.Equal(t, want, Anthropic{}.ParseUsage(payload), "%s", payload)
+		}
+	})
+	t.Run("bedrock", func(t *testing.T) {
+		body := []byte(`{"output":{"message":{"role":"assistant","content":[{"text":"usage canary"}]}},"usage":` +
+			`{"inputTokens":1000,"outputTokens":50,"cacheReadInputTokens":9223372036854775807}}`)
+		translated, err := (&Bedrock{}).TranslateResponse(body)
+		require.NoError(t, err)
+		for _, payload := range [][]byte{body, translated} {
+			require.Equal(t, want, (&Bedrock{}).ParseUsage(payload), "%s", payload)
+		}
+	})
+	t.Run("no fold keeps stored-range leniency", func(t *testing.T) {
+		u := openAIParseUsage([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":50,` +
+			`"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":9223372036854775807}}}`))
+		require.Equal(t, Usage{Source: UsageSourceNone}, u,
+			"without a cache fold there is no wrap: a positive count beyond the stored columns is unmeasured, not hostile")
+	})
 }

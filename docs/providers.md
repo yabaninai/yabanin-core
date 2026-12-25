@@ -20,10 +20,20 @@ It is not a seventh method on `Provider`.
 ### Chat usage provenance
 
 `provider` means both input and output counts were explicitly reported as
-non-negative JSON integers (zero is valid) and fit the request-log signed
-32-bit columns. Cache counts and the input total after any cache fold must
-also fit those columns; the separate wire total may exceed that range.
-Decimal and exponent spellings such as `1.0` and `1e3` are not integer counts.
+JSON integers (zero is valid) and fit the request-log signed 32-bit columns.
+Cache counts and the input total after any cache fold must also fit those
+columns; the separate wire total may exceed that range. Decimal and exponent
+spellings such as `1.0` and `1e3` are not integer counts.
+
+A non-streaming response reporting a hostile numeric value is never billed
+from lenient defaults: a negative input, output, cache-read or
+cache-creation count, or a cache fold whose sum with the input count
+overflows the signed 64-bit input range, is mirrored verbatim with source
+`provider`, and the terminal accounting gate refuses the completion
+(`accounting_commit_failed`, HTTP 500, `X-Should-Retry: false`, no
+published completion). Streams keep the lenient rule below: a hostile or
+out-of-range update only invalidates the running sample, and positive
+counts beyond the 32-bit columns stay unmeasured on both paths.
 
 Streaming updates can report the two counts separately. An omitted usage
 member does not clear previous counts; a null, an empty usage object, or an
@@ -46,9 +56,10 @@ non-streaming responses omit `usage` entirely when no measurement exists.
 Native and OpenAI-compatible passthrough do not rewrite the upstream body.
 For compatibility, non-streaming OpenAI-compatible responses with a
 wrong-typed cache detail — numeric or otherwise — can retain validated
-input/output counts without granting cache credit; null or negative cache
-counts still make the sample unavailable, and a streaming chunk with an
-invalid cache detail clears reported counts. Vertex `usageMetadata` without
+input/output counts without granting cache credit; null cache counts still
+make the sample unavailable, a negative cache count is hostile and follows
+the refusal rule above, and a streaming chunk with an invalid cache detail
+clears reported counts. Vertex `usageMetadata` without
 `candidatesTokenCount` is never a measurement (Gemini omits that member
 mid-generation), even when prompt and total counts are present.
 
