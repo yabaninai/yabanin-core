@@ -13,10 +13,9 @@ func decodeFreshArgs(args []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var value any
-	// The strict jsontext validity check subsumes every v1 decode failure:
-	// the v1 scanner rejects only broken syntax and nesting beyond the same
-	// 10,000-level depth cap, both of which jsontext rejects as well. One
-	// gate therefore covers both decoders and carries one failure message.
+	// IsValid is the single gate: it rejects what the v1 decoder accepts
+	// (invalid UTF-8, unpaired surrogates, duplicate names, trailing data) and
+	// subsumes every v1 failure (syntax, truncation, depth over 10,000).
 	if err := dec.Decode(&value); err != nil || !jsontext.Value(args).IsValid() {
 		return nil, errors.New("toolpolicy: invalid or ambiguous call arguments")
 	}
