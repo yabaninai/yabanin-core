@@ -70,19 +70,22 @@ func (s *tokenSample) mergeSnapshot(next tokenSample, err error) {
 
 // merge keeps omitted fields from earlier fragments. A bad authoritative
 // object clears the sample; only fresh valid counts can establish it again.
+// Cache counters are cumulative within one request: a snapshot reporting zero
+// must not erase a cache count already observed.
 func (s *tokenSample) merge(next tokenSample, err error) {
 	if err != nil || next.empty() || !next.fitsStorage() {
 		*s = tokenSample{}
 		return
 	}
 	for _, pair := range []struct {
-		dst *tokenCount
-		src tokenCount
+		dst        *tokenCount
+		src        tokenCount
+		cumulative bool
 	}{
-		{&s.input, next.input}, {&s.output, next.output}, {&s.total, next.total},
-		{&s.read, next.read}, {&s.creation, next.creation},
+		{&s.input, next.input, false}, {&s.output, next.output, false}, {&s.total, next.total, false},
+		{&s.read, next.read, true}, {&s.creation, next.creation, true},
 	} {
-		if pair.src.seen {
+		if pair.src.seen && (!pair.cumulative || pair.src.value != 0) {
 			*pair.dst = pair.src
 		}
 	}

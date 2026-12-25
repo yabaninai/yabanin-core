@@ -108,6 +108,43 @@ func TestProviderUsageValidationStream(t *testing.T) {
 	}
 }
 
+// TestAnthropicStreamUsageCacheSurvivesZeroDelta pins the shared
+// translated/native accumulator: message_start carries input and cache
+// counts, message_delta carries the final output count and may repeat cache
+// counts as explicit zeros. A cumulative cache count cannot legitimately
+// drop to zero within one request, so the zero must not erase the observed
+// cache reads.
+func TestAnthropicStreamUsageCacheSurvivesZeroDelta(t *testing.T) {
+	const start = `{"type":"message_start","message":{"id":"x","usage":` +
+		`{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}}`
+	const delta = `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":` +
+		`{"output_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`
+
+	tr := NewAnthropicStreamTranslator("test")
+	tr.SetEmitUsage(true)
+	for _, ev := range []struct{ kind, data string }{
+		{"message_start", start},
+		{"message_delta", delta},
+	} {
+		_, _, err := tr.Translate(ev.kind, ev.data)
+		require.NoError(t, err)
+	}
+	stop, done, err := tr.Translate("message_stop", "{}")
+	require.NoError(t, err)
+	require.True(t, done)
+	require.JSONEq(t, `{"id":"chatcmpl-x","object":"chat.completion.chunk","model":"test","choices":[],"usage":`+
+		`{"prompt_tokens":160,"completion_tokens":20,"total_tokens":180,`+
+		`"prompt_tokens_details":{"cached_tokens":50}}}`, stop)
+
+	var native AnthropicStreamUsage
+	native.NoteEvent("message_start", start)
+	native.NoteEvent("message_delta", delta)
+	require.Equal(t, Usage{
+		PromptTokens: 160, CompletionTokens: 20, TotalTokens: 180,
+		CacheReadTokens: 50, CacheCreationTokens: 10, Source: UsageSourceProvider,
+	}, native.Usage())
+}
+
 func checkStreamTokenSource(t *testing.T, name string, got Usage, measured bool, input, output int64) {
 	t.Helper()
 	if measured {
