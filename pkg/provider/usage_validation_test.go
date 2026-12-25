@@ -79,6 +79,7 @@ func TestProviderUsageValidationStream(t *testing.T) {
 				{"split", input, output, 5, 2, true},
 				{"explicit zero", "", fmt.Sprintf(`{%q:0,%q:0}`, wire.input, wire.output), 0, 0, true},
 				{"ordinary frame preserves", full, "", 5, 2, true},
+				{"last snapshot wins", full, fmt.Sprintf(`{%q:7,%q:3}`, wire.input, wire.output), 7, 3, true},
 				{"null clears", full, `null`, 0, 0, false},
 				{"wrong object clears", full, `[]`, 0, 0, false},
 				{"null count clears", full, fmt.Sprintf(`{%q:null}`, wire.output), 0, 0, false},
