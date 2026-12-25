@@ -114,8 +114,11 @@ func TestLockedMembershipInTx_RevocationWaits_Integration(t *testing.T) {
 	store := New(pool, slog.Default(), nil)
 	ctx := context.Background()
 	org := seedByokOrg(t, pool, "mbr-lock-wait")
-	revokerCtx, cancelRevoker := context.WithTimeout(context.Background(), membershipRevokerTimeout)
-	defer cancelRevoker()
+	// Every concurrent participant — revoker or spawned reader — runs under
+	// this deadline: a lock that never frees cancels the statement and
+	// reports, instead of pinning the test binary.
+	workerCtx, cancelWorkers := context.WithTimeout(ctx, membershipRevokerTimeout)
+	defer cancelWorkers()
 
 	t.Run("a revocation waits while the reader holds the row", func(t *testing.T) {
 		user := seedLockedMember(t, ctx, pool, org, RoleOrgAdmin)
@@ -125,7 +128,7 @@ func TestLockedMembershipInTx_RevocationWaits_Integration(t *testing.T) {
 		require.Equal(t, RoleOrgAdmin, m.Role)
 
 		revoked := make(chan error, 1)
-		go func() { revoked <- store.DeleteOrgMembership(revokerCtx, user, org) }()
+		go func() { revoked <- store.DeleteOrgMembership(workerCtx, user, org) }()
 		_, blocked := membershipAwait(revoked, membershipBlockedWindow)
 		require.False(t, blocked, "the revocation must block while the reader holds FOR SHARE")
 		require.NoError(t, reader.Commit(ctx))
@@ -145,7 +148,7 @@ func TestLockedMembershipInTx_RevocationWaits_Integration(t *testing.T) {
 
 		downgraded := make(chan error, 1)
 		go func() {
-			_, err := store.SetOrgMembership(revokerCtx, user, org, RoleReader)
+			_, err := store.SetOrgMembership(workerCtx, user, org, RoleReader)
 			downgraded <- err
 		}()
 		_, blocked := membershipAwait(downgraded, membershipBlockedWindow)
@@ -170,7 +173,7 @@ func TestLockedMembershipInTx_RevocationWaits_Integration(t *testing.T) {
 
 		reader := beginMembershipTx(t, ctx, pool)
 		found := make(chan error, 1)
-		go func() { _, err := LockedMembershipInTx(ctx, reader, org, user); found <- err }()
+		go func() { _, err := LockedMembershipInTx(workerCtx, reader, org, user); found <- err }()
 		_, blocked := membershipAwait(found, membershipBlockedWindow)
 		require.False(t, blocked, "the reader must wait for the in-flight revocation")
 		require.NoError(t, revoker.Rollback(ctx))
@@ -185,6 +188,11 @@ func TestLockedMembershipInTx_RevokedDuringRead_Integration(t *testing.T) {
 	store := New(pool, slog.Default(), nil)
 	ctx := context.Background()
 	org := seedByokOrg(t, pool, "mbr-lock-race")
+	// Spawned reads and the revocation run under this deadline: a lock that
+	// never frees cancels the statement and reports, instead of pinning the
+	// test binary.
+	workerCtx, cancelWorkers := context.WithTimeout(ctx, membershipRevokerTimeout)
+	defer cancelWorkers()
 
 	t.Run("a revocation committed before the read is an absence", func(t *testing.T) {
 		user := seedLockedMember(t, ctx, pool, org, RoleOrgAdmin)
@@ -202,7 +210,7 @@ func TestLockedMembershipInTx_RevokedDuringRead_Integration(t *testing.T) {
 
 		reader := beginMembershipTx(t, ctx, pool)
 		found := make(chan error, 1)
-		go func() { _, err := LockedMembershipInTx(ctx, reader, org, user); found <- err }()
+		go func() { _, err := LockedMembershipInTx(workerCtx, reader, org, user); found <- err }()
 		_, blocked := membershipAwait(found, membershipBlockedWindow)
 		require.False(t, blocked, "the reader must wait for the uncommitted revocation")
 		require.NoError(t, revoker.Commit(ctx))
@@ -217,11 +225,19 @@ func TestLockedMembershipInTx_RevokedDuringRead_Integration(t *testing.T) {
 		reader, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = reader.Rollback(context.WithoutCancel(ctx)) })
-		m, err := LockedMembershipInTx(ctx, reader, org, user)
-		require.NoError(t, err)
-		require.Equal(t, RoleOrgAdmin, m.Role, "the first read fixes the transaction snapshot")
 
-		require.NoError(t, store.DeleteOrgMembership(ctx, user, org))
+		// A plain read fixes the repeatable-read snapshot while taking no row
+		// lock, so the revocation below can commit before any locked read:
+		// the first locked read is the one that observes the conflict.
+		var seen OrgRole
+		require.NoError(t, reader.QueryRow(ctx,
+			`SELECT role FROM admin_org_memberships WHERE user_id = $1 AND org_id = $2`,
+			user, org).Scan(&seen))
+		require.Equal(t, RoleOrgAdmin, seen, "the snapshot starts at the granted role")
+
+		require.NoError(t, store.DeleteOrgMembership(workerCtx, user, org),
+			"the plain snapshot read holds no row lock, so the revocation commits at once")
+
 		_, err = LockedMembershipInTx(ctx, reader, org, user)
 		require.Error(t, err, "the locked re-read must fail closed, not report the stale member")
 		require.NotErrorIs(t, err, ErrNotFound)
