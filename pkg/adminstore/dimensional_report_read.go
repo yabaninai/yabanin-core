@@ -20,12 +20,8 @@ type dimensionalReportObservation struct {
 
 // A refused window feeds zero rows to measurement, lineage and attribution
 // work. The window bounds compare the int64 whole-second carrier
-// event_time_unix_i: under row-level security only leakproof operators
-// promote into index quals (restriction_is_securely_promotable) and the
-// numeric operators are not leakproof, so the numeric second carrier would
-// demote every window bound to a filter and force a whole-prefix scan. The
-// int8/int4 row comparison is leakproof, seeks the window index, and orders
-// it exactly.
+// event_time_unix_i because the numeric operators are not leakproof under
+// row-level security; migration 0045 carries the full rationale.
 const dimensionalReportSQL = `WITH bounded AS MATERIALIZED (
   SELECT d.org_id, d.tenant_id, d.request_id, d.event_id, d.component_id, d.meter,
          d.unit, d.source_ref, d.boundary, d.precision_kind, d.quantity_text,
@@ -169,13 +165,10 @@ func readDimensionalReport(ctx context.Context, tx auditTx, org string, q Dimens
 }
 
 // dimensionalReportArgs binds the report query. The window seconds bind as
-// int64 so the bounds compare with the leakproof int8 operators: under
-// row-level security only leakproof quals promote into index quals, and the
-// numeric operators are not leakproof. The seconds carrier is the true
-// mathematical second; instants below the int64 second floor (where
-// time.Time.Unix wraps) have no int64 bound and are refused — their stored
-// rows carry a NULL event_time_unix_i and no int64-bounded window can
-// address them.
+// int64 so the bounds compare with the leakproof int8 operators (migration
+// 0045 carries that rationale): instants outside the int64 window-second
+// range are refused — their stored rows carry a NULL event_time_unix_i and
+// no int64-bounded window can address them.
 func dimensionalReportArgs(org string, q DimensionalReportQuery) ([]any, error) {
 	fromSec, err := dimensionalWindowSeconds(q.From)
 	if err != nil {
@@ -191,12 +184,15 @@ func dimensionalReportArgs(org string, q DimensionalReportQuery) ([]any, error) 
 }
 
 // dimensionalWindowSeconds returns the instant's exact floored second as the
-// int64 window carrier. time.Time.Unix is exact for every instant at or above
-// dimensionalSecondFloor; below it the Unix second wraps mod 2^64 and the true
-// second no longer fits int64.
+// int64 window carrier, refusing instants outside the carrier's range. Below
+// dimensionalSecondFloor time.Time.Unix wraps mod 2^64 and the true second no
+// longer fits int64; above dimensionalSecondCeiling no int64 carrier exists.
 func dimensionalWindowSeconds(t time.Time) (int64, error) {
 	if t.Before(dimensionalSecondFloor) {
 		return 0, fmt.Errorf("instant %s is below the int64 window-second floor", t)
+	}
+	if t.After(dimensionalSecondCeiling) {
+		return 0, fmt.Errorf("instant %s is above the int64 window-second ceiling", t)
 	}
 	return t.Unix(), nil
 }

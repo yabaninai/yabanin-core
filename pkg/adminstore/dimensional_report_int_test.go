@@ -59,6 +59,30 @@ func TestDimensionalReportPostgres(t *testing.T) {
 	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, f.mixed))
 	_, err = store.QueryDimensionalReport(ctx, orgA, q)
 	require.ErrorIs(t, err, ErrDimensionalReportConflict)
+
+	// Day buckets, hand-computed: 10.5 Wh at 15:30:00.000000001 and 5.25 Wh at
+	// 18:30 on the 21st sum to 15.75 Wh in the 2026-12-21 bucket, 7.5 Wh at
+	// 06:00 on the 22nd lands in 2026-12-22, and the empty-cell fill keeps the
+	// last day before the exclusive To as an explicit empty group.
+	dayQ := reportFixtureQuery(DimensionalByDay)
+	dayQ.Meter, dayQ.TenantID = "energy.day", orgA
+	first := reportComponent(t, dayQ, "evt-day-a", "node", "10.5", dimensions.BoundaryMeasurement)
+	second := reportComponent(t, dayQ, "evt-day-b", "node", "5.25", dimensions.BoundaryMeasurement)
+	second.EventTime = dayQ.From.Add(3 * time.Hour)
+	third := reportComponent(t, dayQ, "evt-day-c", "node", "7.5", dimensions.BoundaryMeasurement)
+	third.EventTime = time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)
+	require.NoError(t, store.StoreDimensionalComponents(ctx, orgA, []dimensions.Component{first, second, third}))
+	dayGot, err := store.QueryDimensionalReport(ctx, orgA, dayQ)
+	require.NoError(t, err)
+	require.Equal(t, 3, dayGot.TotalGroups)
+	require.Len(t, dayGot.Groups, 3)
+	require.Equal(t, "2026-12-21", *dayGot.Groups[0].Key)
+	require.Equal(t, "15.75", dayGot.Groups[0].Quantity.String())
+	require.Equal(t, "2026-12-22", *dayGot.Groups[1].Key)
+	require.Equal(t, "7.5", dayGot.Groups[1].Quantity.String())
+	require.Equal(t, "2026-12-23", *dayGot.Groups[2].Key)
+	require.Nil(t, dayGot.Groups[2].Quantity)
+	require.Equal(t, dimensions.PrecisionUnknown, dayGot.Groups[2].Coverage)
 }
 
 type reportAccountingFixture struct {

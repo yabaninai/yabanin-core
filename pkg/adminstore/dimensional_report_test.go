@@ -2,6 +2,7 @@ package adminstore
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -85,6 +86,60 @@ func assertReportAllocation(t *testing.T, pool *DimensionalReportPool) {
             {"key":"req-b","quantity":"4.15","unit":"Wh","coverage":"exact"}],
   "unallocated":{"quantity":"3","unit":"Wh","coverage":"exact"}
 }`, string(wire))
+}
+
+// The window carrier must refuse instants outside the int64 second range the
+// window index can address, and must bind exactly at both boundaries.
+func TestDimensionalReportWindowSecondsBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		instant time.Time
+		wantErr string
+		wantSec int64
+	}{
+		{"at the floor", dimensionalSecondFloor, "", math.MinInt64},
+		{"one second below the floor", dimensionalSecondFloor.Add(-time.Second), "below the int64 window-second floor", 0},
+		{"at the ceiling", dimensionalSecondCeiling, "", math.MaxInt64 - 62135596800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sec, err := dimensionalWindowSeconds(tc.instant)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSec, sec)
+		})
+	}
+}
+
+// The bound builder must keep the exact argument order the report SQL reads
+// and the exact carrier types the leakproof int8/int4 operators bind against,
+// including both ends of the int32 nanosecond fraction.
+func TestDimensionalReportArgsOrderAndTypes(t *testing.T) {
+	org := "018f6f2a-1c17-7000-8000-000000000042"
+	for _, tc := range []struct {
+		name      string
+		from      time.Time
+		to        time.Time
+		fromNanos int32
+		toNanos   int32
+	}{
+		{"fraction nanos at zero", time.Unix(1797867000, 0).UTC(), time.Unix(1797867002, 0).UTC(), 0, 0},
+		{"fraction nanos at 999999999", time.Unix(1797866999, 999999999).UTC(), time.Unix(1797867001, 999999999).UTC(), 999999999, 999999999},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := reportFixtureQuery(DimensionalByModel)
+			q.Pool, q.From, q.To = "node-pool", tc.from, tc.to
+			args, err := dimensionalReportArgs(org, q)
+			require.NoError(t, err)
+			require.Equal(t, []any{
+				org, q.TenantID, q.Meter, q.Unit,
+				tc.from.Unix(), tc.fromNanos, tc.to.Unix(), tc.toNanos,
+				q.Pool, string(q.Slice), maxDimensionalReportRows + 1, maxDimensionalLineage,
+			}, args)
+		})
+	}
 }
 
 func TestDimensionalReportAllocationRefusals(t *testing.T) {

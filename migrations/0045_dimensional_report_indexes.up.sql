@@ -1,4 +1,4 @@
--- expand-contract: expand — index the scoped report window and reverse lineage.
+-- expand-contract: expand — store the int64 window carrier and index the scoped report window and reverse lineage.
 --
 -- The window bounds compare integers. Under row-level security the planner
 -- only promotes leakproof operators into index quals

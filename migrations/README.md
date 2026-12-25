@@ -65,12 +65,21 @@ The later additions include:
 | `0042` | Calculation methods as data (expand): org-scoped `dimensional_methods` keyed by `(org_id, method_id, version)` storing each admitted document as exact bytes with a generated SHA-256 digest; FORCE RLS like `dimensional_components`, and a trigger refuses `UPDATE` and `DELETE` of a method row except through its organization's delete cascade. Adds nullable `method_inputs` jsonb on `dimensional_components` — the observation set a method result was computed from, NULL on every other row; no backfill. Old readers retain their explicit columns. Downgrade preserves component quantities but loses documents and input bindings: stop method writers and back up both tables before rollback. |
 | `0043` | Internal eco units and carbon-credit evidence (expand): two org-scoped ledgers with no foreign key into each other or into any accounting table. `eco_units` is keyed by `(org_id, unit, version)` and stores the exact decimal ratio (`co2e_quantity_text` of `co2e_unit`, always `gCO2e`, per `per_text` units), the cited `factor_id`/`factor_version` and the inherited `uncertainty_class` (`measured` or `modeled`); a trigger refuses `UPDATE` and `DELETE` except through the organization's delete cascade. `carbon_credit_certificates` is keyed by `(org_id, registry_id, serial)` and stores the vintage, an exact `quantity_text`, the `retirement_evidence_digest`, `issued_at`/`retired_at` and a `status` (`recorded`, `retired`, `expired`, `revoked`) constrained so the retirement facts exist exactly once the status leaves `recorded`; a trigger refuses `DELETE` except through the organization's delete cascade. Unit balances are not stored. Downgrade drops both ledgers and their rows: back them up before rollback. |
 
-`0045` adds three read indexes: organization, tenant and meter before the
-exact event-time keys; organization and tenant before the reverse correction
-identity; and organization, request correlation ID and region for non-shadow
-history. Apply before enabling reports. Index creation can block writers;
-allow a migration window on populated installations. Downgrade removes only
-the indexes, not observations or history.
+`0045` adds the stored generated column `event_time_unix_i` on
+`dimensional_components` — the int64 whole-second image of the stored numeric
+second, NULL for seconds outside int64 — and three read indexes: organization,
+tenant and meter before the carrier and fraction keys; organization and tenant
+before the reverse correction identity; and organization, request correlation
+ID and region for non-shadow history. `ADD COLUMN … GENERATED … STORED` always
+rewrites `dimensional_components`, so the single-transaction migration holds
+an ACCESS EXCLUSIVE lock for the full rewrite, the rebuild of every existing
+index and the two new component indexes, and takes a share lock on
+`request_logs` writes while its partial index builds. No data changes. Older
+binaries keep working: they read explicit column lists and never name the new
+column. A new binary must not start before 0045 is applied — it reads the
+carrier in the report query and fails on `GET /api/admin/dimensions/report`
+against the old schema — so run 0045 first. Downgrade drops the indexes and
+then the column.
 
 A schema object's presence does not by itself establish that a feature is
 configured, enabled or exposed by a particular deployment. Consult the SQL

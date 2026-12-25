@@ -52,12 +52,12 @@ func checkDimensionalPlan(t *testing.T, store *Store, org string, q DimensionalR
 	q.To = q.From.Add(time.Duration(tc.seconds)*time.Second - time.Nanosecond)
 	args, err := dimensionalReportArgs(org, q)
 	require.NoError(t, err)
-	// Take the baseline before the product plan. On a fresh stand the first
-	// execution of the window seek touches pages the warm repeats never touch
-	// again, and the ceiling must bound the seek shape, not the cache state.
-	// The peak of three runs then includes that cold cost; the product runs
-	// after, warm, over the same index range, so a bounded seek stays inside
-	// the peak and only the four-block plan-shape variance separates them.
+	// Take the range baseline before the product plan so the stand's cold
+	// first touch of the window pages lands on the baseline's discarded
+	// warm-up run: every ceiling is the warm peak of three measured runs, and
+	// the product plan then executes warm over the same index range, so a
+	// bounded seek stays inside the peak plus the four-block plan-shape
+	// variance.
 	ceiling := dimensionalPlanCeiling(t, store, org, reportRangeBaselineSQL, reportRangeBaselineArgs(args), tc.scanned, "range baseline")
 	plan := explainDimensionalReport(t, store, org, dimensionalReportSQL, args, "product")
 	require.Equal(t, tc.rows, plan.Rows)
@@ -242,12 +242,17 @@ func logPlanTree(t *testing.T, label string, depth int, n dimensionalExplainNode
 	}
 }
 
-// In the pinned PG16 stand, take the max of three independent baseline scans per case.
-// Four extra blocks allow one index descent plus a heap-page touch; no extra residual rows are allowed.
+// Every ceiling warms the measured shape before bounding it: on a fresh stand
+// the first execution touches pages the warm repeats never touch again, so
+// one measured run is discarded and the ceiling is the max of the three warm
+// runs plus four blocks — one index descent plus a heap-page touch; no extra
+// residual rows are allowed. The same rule applies to every ceiling, so the
+// baseline's position relative to the product plan does not change what the
+// ceiling bounds.
 func dimensionalPlanCeiling(t *testing.T, store *Store, org, query string, args []any, rows int, label string) int {
 	t.Helper()
 	var peak int
-	for i := range 3 {
+	for i := range 4 {
 		seen := label
 		if i > 0 {
 			seen = ""
@@ -255,10 +260,12 @@ func dimensionalPlanCeiling(t *testing.T, store *Store, org, query string, args 
 		p := explainDimensionalReport(t, store, org, query, args, seen)
 		require.Equal(t, rows, p.Rows)
 		assertDimensionalBaselineSeek(t, p)
-		peak = max(peak, p.blocks())
+		if i > 0 {
+			peak = max(peak, p.blocks())
+		}
 	}
 	require.Positive(t, peak)
-	t.Logf("baseline max=%d shared blocks, ceiling=%d", peak, peak+4)
+	t.Logf("baseline warm max=%d shared blocks, ceiling=%d", peak, peak+4)
 	return peak + 4
 }
 
@@ -284,9 +291,14 @@ func assertDimensionalRangeWork(t *testing.T, plan dimensionalExplainNode, ceili
 	require.LessOrEqual(t, scans[0].blocks(), ceiling)
 	keys := ranges[0].matching(func(n dimensionalExplainNode) bool { return n.IndexCond != "" && n.Loops > 0 })
 	require.NotEmpty(t, keys)
-	for _, key := range []string{"org_id", "tenant_id", "meter", "event_time_unix", "event_time_nanos"} {
+	for _, key := range []string{"org_id", "tenant_id", "meter", "event_time_unix_i", "event_time_nanos"} {
 		require.True(t, dimensionalPlanUsesKey(keys, key), "window key %s must constrain the scan", key)
 	}
+	var rowTerms int
+	for _, key := range keys {
+		rowTerms += strings.Count(key.IndexCond, "ROW(event_time_unix_i, event_time_nanos)")
+	}
+	require.Equal(t, 2, rowTerms, "both window bounds must be leakproof row comparisons on the int64 carrier")
 }
 
 func dimensionalPlanUsesKey(scans []dimensionalExplainNode, key string) bool {

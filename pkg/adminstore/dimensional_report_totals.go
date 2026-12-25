@@ -114,10 +114,14 @@ func (a *dimensionalReportAccumulator) addEmptyCells() {
 		year, month, day := a.q.From.UTC().Date()
 		for t := time.Date(year, month, day, 0, 0, 0, 0, time.UTC); t.Before(a.q.To); t = t.AddDate(0, 0, 1) {
 			key := dimensionalReportDay(t)
-			a.groups[key] = a.groups[key]
+			if _, ok := a.groups[key]; !ok {
+				a.groups[key] = dimensionalReportSum{}
+			}
 		}
 	case DimensionalByMeter:
-		a.groups[a.q.Meter] = a.groups[a.q.Meter]
+		if _, ok := a.groups[a.q.Meter]; !ok {
+			a.groups[a.q.Meter] = dimensionalReportSum{}
+		}
 	default:
 		if len(a.groups) == 0 {
 			a.groups[a.q.GroupKey] = dimensionalReportSum{}
