@@ -1,6 +1,11 @@
--- Yabanin consolidated schema baseline (down): drops everything the baseline
--- creates (tables, functions, the vector extension, the yabanin_app role).
--- Generated from the live catalog of a pristine fully-migrated database.
+-- Yabanin consolidated schema baseline (down): drops everything the
+-- baseline creates (all tables, all functions including the pgvector support
+-- functions, the vector extension and the yabanin_app role).
+-- DESTRUCTIVE RESET: it discards ALL data in the database, including seed
+-- rows. It is the structural reverse of the single squashed baseline — not a
+-- replay of the historical per-step down migrations — and restores nothing.
+-- Down migrations do not restore deleted data; they provide structural
+-- reversals only.
 DROP EXTENSION IF EXISTS vector CASCADE;
 
  DROP TABLE IF EXISTS public.a2a_agents CASCADE;
@@ -18,17 +23,33 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP TABLE IF EXISTS public.analytics_views CASCADE;
  DROP TABLE IF EXISTS public.api_key_model_whitelist CASCADE;
  DROP TABLE IF EXISTS public.api_keys CASCADE;
+ DROP TABLE IF EXISTS public.approval_operations CASCADE;
+ DROP TABLE IF EXISTS public.batch_files CASCADE;
+ DROP TABLE IF EXISTS public.batch_jobs CASCADE;
+ DROP TABLE IF EXISTS public.batch_lines CASCADE;
  DROP TABLE IF EXISTS public.budget_allowances CASCADE;
  DROP TABLE IF EXISTS public.cache_entries CASCADE;
+ DROP TABLE IF EXISTS public.canary_rollout_versions CASCADE;
+ DROP TABLE IF EXISTS public.canary_rollouts CASCADE;
+ DROP TABLE IF EXISTS public.carbon_credit_certificates CASCADE;
  DROP TABLE IF EXISTS public.carbon_factors CASCADE;
  DROP TABLE IF EXISTS public.classifier_ab_assignments CASCADE;
  DROP TABLE IF EXISTS public.classifier_cache CASCADE;
  DROP TABLE IF EXISTS public.classifier_feedback CASCADE;
  DROP TABLE IF EXISTS public.compliance_reports CASCADE;
  DROP TABLE IF EXISTS public.credit_transactions CASCADE;
+ DROP TABLE IF EXISTS public.dataclass_taxonomies CASCADE;
  DROP TABLE IF EXISTS public.developer_users CASCADE;
+ DROP TABLE IF EXISTS public.dimensional_components CASCADE;
+ DROP TABLE IF EXISTS public.dimensional_meters CASCADE;
+ DROP TABLE IF EXISTS public.dimensional_methods CASCADE;
+ DROP TABLE IF EXISTS public.dimensional_reports CASCADE;
+ DROP TABLE IF EXISTS public.eco_units CASCADE;
  DROP TABLE IF EXISTS public.evalgate_results CASCADE;
  DROP TABLE IF EXISTS public.event_inbox CASCADE;
+ DROP TABLE IF EXISTS public.fleet_installations CASCADE;
+ DROP TABLE IF EXISTS public.guard_pack_state CASCADE;
+ DROP TABLE IF EXISTS public.inventory_assets CASCADE;
  DROP TABLE IF EXISTS public.jit_access CASCADE;
  DROP TABLE IF EXISTS public.key_rate_limits CASCADE;
  DROP TABLE IF EXISTS public.label_policies CASCADE;
@@ -47,6 +68,7 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP TABLE IF EXISTS public.models_pricing CASCADE;
  DROP TABLE IF EXISTS public.models_registry CASCADE;
  DROP TABLE IF EXISTS public.org_caps CASCADE;
+ DROP TABLE IF EXISTS public.org_credential_pool_state CASCADE;
  DROP TABLE IF EXISTS public.org_credits CASCADE;
  DROP TABLE IF EXISTS public.org_custom_models CASCADE;
  DROP TABLE IF EXISTS public.org_home_region CASCADE;
@@ -57,6 +79,7 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP TABLE IF EXISTS public.org_verticals CASCADE;
  DROP TABLE IF EXISTS public.organizations CASCADE;
  DROP TABLE IF EXISTS public.organizations_teams CASCADE;
+ DROP TABLE IF EXISTS public.partial_versions CASCADE;
  DROP TABLE IF EXISTS public.partials CASCADE;
  DROP TABLE IF EXISTS public.partner_api_keys CASCADE;
  DROP TABLE IF EXISTS public.plugins_registry CASCADE;
@@ -64,24 +87,37 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP TABLE IF EXISTS public.policy_decisions CASCADE;
  DROP TABLE IF EXISTS public.policy_packs CASCADE;
  DROP TABLE IF EXISTS public.policy_pipelines CASCADE;
+ DROP TABLE IF EXISTS public.policy_prompt_pins CASCADE;
  DROP TABLE IF EXISTS public.policy_templates CASCADE;
  DROP TABLE IF EXISTS public.policy_versions CASCADE;
+ DROP TABLE IF EXISTS public.principal_delegations CASCADE;
  DROP TABLE IF EXISTS public.prompt_labels CASCADE;
  DROP TABLE IF EXISTS public.prompt_versions CASCADE;
  DROP TABLE IF EXISTS public.prompts CASCADE;
  DROP TABLE IF EXISTS public.provider_jurisdictions CASCADE;
+ DROP TABLE IF EXISTS public.rates_catalog_state CASCADE;
  DROP TABLE IF EXISTS public.region_daily_rollup CASCADE;
  DROP TABLE IF EXISTS public.region_rollup_ingest CASCADE;
+ DROP TABLE IF EXISTS public.request_admissions CASCADE;
+ DROP TABLE IF EXISTS public.request_attempt_sets CASCADE;
+ DROP TABLE IF EXISTS public.request_attempts CASCADE;
  DROP TABLE IF EXISTS public.request_lineage CASCADE;
  DROP TABLE IF EXISTS public.request_logs CASCADE;
+ DROP TABLE IF EXISTS public.request_payload_grants CASCADE;
+ DROP TABLE IF EXISTS public.request_terminal_facts CASCADE;
  DROP TABLE IF EXISTS public.reseller_pricing CASCADE;
+ DROP TABLE IF EXISTS public.revoked_admin_sessions CASCADE;
  DROP TABLE IF EXISTS public.routing_rules CASCADE;
  DROP TABLE IF EXISTS public.scim_identities CASCADE;
  DROP TABLE IF EXISTS public.scim_tokens CASCADE;
+ DROP TABLE IF EXISTS public.secevents_documents CASCADE;
+ DROP TABLE IF EXISTS public.security_inbox CASCADE;
  DROP TABLE IF EXISTS public.session_keys CASCADE;
  DROP TABLE IF EXISTS public.session_spend CASCADE;
  DROP TABLE IF EXISTS public.sessions CASCADE;
  DROP TABLE IF EXISTS public.settlement_jobs CASCADE;
+ DROP TABLE IF EXISTS public.sso_group_role_rules CASCADE;
+ DROP TABLE IF EXISTS public.sso_role_grants CASCADE;
  DROP TABLE IF EXISTS public.team_budgets CASCADE;
  DROP TABLE IF EXISTS public.team_model_whitelist CASCADE;
  DROP TABLE IF EXISTS public.team_retention_policies CASCADE;
@@ -116,6 +152,7 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP FUNCTION IF EXISTS public.cosine_distance(halfvec, halfvec) CASCADE;
  DROP FUNCTION IF EXISTS public.cosine_distance(sparsevec, sparsevec) CASCADE;
  DROP FUNCTION IF EXISTS public.cosine_distance(vector, vector) CASCADE;
+ DROP FUNCTION IF EXISTS public.guard_pack_check_revision() CASCADE;
  DROP FUNCTION IF EXISTS public.halfvec(halfvec, integer, boolean) CASCADE;
  DROP FUNCTION IF EXISTS public.halfvec_accum(double precision[], halfvec) CASCADE;
  DROP FUNCTION IF EXISTS public.halfvec_add(halfvec, halfvec) CASCADE;
@@ -150,6 +187,7 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP FUNCTION IF EXISTS public.inner_product(halfvec, halfvec) CASCADE;
  DROP FUNCTION IF EXISTS public.inner_product(sparsevec, sparsevec) CASCADE;
  DROP FUNCTION IF EXISTS public.inner_product(vector, vector) CASCADE;
+ DROP FUNCTION IF EXISTS public.invalidate_chat_verification() CASCADE;
  DROP FUNCTION IF EXISTS public.ivfflat_bit_support(internal) CASCADE;
  DROP FUNCTION IF EXISTS public.ivfflat_halfvec_support(internal) CASCADE;
  DROP FUNCTION IF EXISTS public.ivfflathandler(internal) CASCADE;
@@ -165,6 +203,10 @@ DROP EXTENSION IF EXISTS vector CASCADE;
  DROP FUNCTION IF EXISTS public.l2_normalize(halfvec) CASCADE;
  DROP FUNCTION IF EXISTS public.l2_normalize(sparsevec) CASCADE;
  DROP FUNCTION IF EXISTS public.l2_normalize(vector) CASCADE;
+ DROP FUNCTION IF EXISTS public.protect_carbon_credit_certificate() CASCADE;
+ DROP FUNCTION IF EXISTS public.protect_dimensional_method() CASCADE;
+ DROP FUNCTION IF EXISTS public.protect_eco_unit() CASCADE;
+ DROP FUNCTION IF EXISTS public.request_attempt_immutable() CASCADE;
  DROP FUNCTION IF EXISTS public.set_updated_at() CASCADE;
  DROP FUNCTION IF EXISTS public.sparsevec(sparsevec, integer, boolean) CASCADE;
  DROP FUNCTION IF EXISTS public.sparsevec_cmp(sparsevec, sparsevec) CASCADE;
