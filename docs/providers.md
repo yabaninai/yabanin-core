@@ -27,15 +27,26 @@ Decimal and exponent spellings such as `1.0` and `1e3` are not integer counts.
 
 Streaming updates can report the two counts separately. An omitted usage
 member does not clear previous counts; a null or invalid usage update does.
-Unavailable usage is not a measured zero: the existing OpenAI-compatible
-stream estimate is marked `estimated`, and paths without an estimate use
-`none`. Translated responses keep delivering content when usage is invalid;
-any emitted usage-only chunk carries `usage: null` rather than fabricated
-counts. Native and OpenAI-compatible passthrough do not rewrite the upstream
-body. For compatibility, non-streaming OpenAI-compatible responses with
-wrong-typed cache details can retain validated input/output counts without
-granting cache credit. Null counts and invalid numeric cache counts still
-make the sample unavailable.
+A later update re-reports each primary count authoritatively — an explicit
+zero replaces an earlier value and the last complete snapshot wins — while
+the cumulative cache-read and cache-creation counters ignore an explicit
+zero so an update cannot erase cache usage already observed. A compact
+usage-only chunk (a single `data:{...}` line with no choices) is relayed
+verbatim but cannot establish a measurement; a malformed one still
+invalidates previously reported counts. Unavailable usage is not a measured
+zero: the existing OpenAI-compatible stream estimate is marked `estimated`,
+and paths without an estimate use `none`. Translated responses keep
+delivering content when usage is invalid; any emitted usage-only chunk
+carries `usage: null` rather than fabricated counts, and translated
+non-streaming responses omit `usage` entirely when no measurement exists.
+Native and OpenAI-compatible passthrough do not rewrite the upstream body.
+For compatibility, non-streaming OpenAI-compatible responses with a
+wrong-typed cache detail — numeric or otherwise — can retain validated
+input/output counts without granting cache credit; null or negative cache
+counts still make the sample unavailable, and a streaming chunk with an
+invalid cache detail clears reported counts. Vertex `usageMetadata` without
+`candidatesTokenCount` is never a measurement (Gemini omits that member
+mid-generation), even when prompt and total counts are present.
 
 The adapter factory (`pkg/provider/factory.go`) resolves provider names at runtime via `New(name)`. The upstream pool (`pkg/upstream/pool.go`) creates one `*Client` per `(provider, URL)` pair, each carrying its own adapter.
 
