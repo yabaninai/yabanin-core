@@ -59,11 +59,11 @@ func MembershipInTx(ctx context.Context, tx pgx.Tx, orgID, subject string) (Memb
 // open transaction and holds FOR SHARE on the membership row until that
 // transaction ends. A concurrent revocation — a membership DELETE or the
 // role-changing UPDATE of SetOrgMembership — then blocks until the caller
-// commits or rolls back, so exactly one of the re-check and the revocation
-// is serialized first: a revocation landing during the transaction forces a
-// refusal instead of a durable authorized outcome. FOR SHARE (not FOR KEY
-// SHARE) because a role downgrade changes a non-key column, which FOR KEY
-// SHARE would not block.
+// commits or rolls back. Whichever takes the row first wins: a revocation
+// that gets the row first leaves nothing to report, and a re-check that
+// gets it first lets the caller's outcome commit before the revocation
+// applies. FOR SHARE (not FOR KEY SHARE) because a role downgrade changes a
+// non-key column, which FOR KEY SHARE would not block.
 //
 // The caller must run at READ COMMITTED (the Postgres default): a revocation
 // committed before the locked read is then seen as plain absence, and a
@@ -72,7 +72,11 @@ func MembershipInTx(ctx context.Context, tx pgx.Tx, orgID, subject string) (Memb
 // with a serialization error. Both are refusals — every error, including that
 // one, must be treated as denial. ErrNotFound (unknown subject, unknown or
 // foreign organization) is a refusal too, and one indistinguishable from the
-// other. The lookup writes nothing, pins no session state and audits nothing;
+// other. A nil error reports the row's current role, not that any particular
+// permission is held: a downgrade that committed first yields the lower role
+// with a nil error, so the caller must require its permission in
+// Membership.Permissions. The lookup writes nothing, pins no session state
+// and audits nothing;
 // it answers a question and grants nothing. Root bypass and account state
 // (admin_users.active) stay with the caller.
 func LockedMembershipInTx(ctx context.Context, tx pgx.Tx, orgID, subject string) (Membership, error) {
