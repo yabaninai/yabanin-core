@@ -95,8 +95,21 @@ SELECT $1::uuid, $2, g::text, g::text, $5, $3, 'Wh', '1', 'telemetry', 'node-poo
 FROM generate_series(-40001, 12000) g`, org, q.TenantID, q.Meter, q.From.Unix(), reportPlanRequest)
 	require.NoError(t, err)
 	seedDimensionalPlanRequests(t, pool, org)
-	_, err = pool.Exec(t.Context(), `ANALYZE dimensional_components; ANALYZE request_logs`)
-	require.NoError(t, err)
+	// Recycled stands and -count reruns seed into the dead rows and bloated
+	// B-tree pages of the previous iteration's cleanup. ANALYZE refreshes
+	// estimates but not relpages, so planner index choices flip between
+	// iterations. VACUUM FULL rewrites the heap and rebuilds every index at
+	// virgin page counts, and the bundled ANALYZE pins estimates and MCVs,
+	// making a recycled run planner-identical to a fresh database. One
+	// statement per Exec: zero-arg pgx Exec uses the simple protocol, and
+	// VACUUM needs autocommit.
+	for _, stmt := range []string{
+		`VACUUM (FULL, ANALYZE) dimensional_components`,
+		`VACUUM (FULL, ANALYZE) request_logs`,
+	} {
+		_, err = pool.Exec(t.Context(), stmt)
+		require.NoError(t, err)
+	}
 }
 
 func reportPlanComponentShapes(t *testing.T, q DimensionalReportQuery) []dimensions.Component {
@@ -361,12 +374,20 @@ func explainDimensionalReport(t *testing.T, store *Store, org, query string, arg
 	err := store.withPolicyTx(ctx, org, func(tx auditTx) error {
 		// The contract verifies that the window bounds promote into the window
 		// index under row-level security, not which access path wins a cost
-		// crossover: the ROW() bounds estimate as a fixed fraction of the table,
-		// so bitmap-versus-seq flips with stand reuse (dead-tuple bloat, ANALYZE
-		// sampling) even though promotion is unchanged. Seq scans are removed
-		// from the oracle's menu; a demoted bound still fails below as a
-		// prefix-only seek carrying rejected rows and no ROW term in Index Cond.
+		// crossover. Both planner degrees of freedom that hide a promoted bound
+		// are pinned inside the EXPLAIN transaction: seq-versus-index flips with
+		// stand reuse (dead-tuple bloat, ANALYZE sampling), and on a stand that
+		// still holds rows of deleted fixture orgs a bitmap path may rationally
+		// carry only the org prefix and filter the rest — a subset choice, not a
+		// promotion loss (literal-bound probes over the same rows still promote
+		// fully). The plain-index shape places every indexable qual in Index
+		// Cond, so the assertions keep measuring promotion; a demoted bound
+		// still fails below as a prefix-only seek carrying rejected rows and no
+		// ROW term in Index Cond.
 		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_bitmapscan = off"); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+query, args...).Scan(&raw)
