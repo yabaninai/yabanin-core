@@ -87,9 +87,15 @@ func TestDecideFreshBoundedArgumentNumbers(t *testing.T) {
 		want any
 		err  string
 	}{
+		{"syntactically broken arguments", `{"q":`,
+			nil, "invalid or ambiguous call arguments"},
 		{"number token at the byte limit", `{"q":` + atTokenLimit + `}`,
 			map[string]any{"q": json.Number(atTokenLimit)}, ""},
 		{"number token beyond the byte limit", `{"q":` + beyondTokenLimit + `}`,
+			nil, "number exceeds exact evaluation limits"},
+		{"bounded number inside an array", `{"q":[1,2]}`,
+			map[string]any{"q": []any{json.Number("1"), json.Number("2")}}, ""},
+		{"unbounded number inside an array", `{"q":[1e1025]}`,
 			nil, "number exceeds exact evaluation limits"},
 		{"positive exponent at the limit", `{"q":1e1024}`,
 			map[string]any{"q": json.Number("1e1024")}, ""},
@@ -110,4 +116,107 @@ func TestDecideFreshBoundedArgumentNumbers(t *testing.T) {
 			require.Equal(t, tc.want, value)
 		})
 	}
+}
+
+func TestDecideFreshRejectsMissingEngineScopeAndArgs(t *testing.T) {
+	var missing *Engine
+	_, err := missing.DecideFresh(t.Context(), "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorContains(t, err, "fresh decision requires a loader")
+
+	loader := &memLoader{policies: []Policy{pol("exact", "ag-1", "search", ActionAllow, 0)}}
+	engine := NewEngine(loader, time.Hour)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = engine.DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorIs(t, err, context.Canceled)
+
+	_, err = engine.DecideFresh(t.Context(), "org-1", "", "knowledge", "search", nil)
+	require.ErrorContains(t, err, "concrete call scope")
+
+	_, err = engine.DecideFresh(t.Context(), "org-1", "ag-1", "knowledge", "search", json.RawMessage(`{"q":`))
+	require.ErrorContains(t, err, "invalid or ambiguous call arguments")
+}
+
+func TestDecideFreshCompileGuards(t *testing.T) {
+	match := func(name, subject, action, org string) Policy {
+		return Policy{OrgID: org, Name: name, Subject: subject, Tool: "search",
+			Action: action, Priority: 0, Enabled: true}
+	}
+	ctx := t.Context()
+
+	// A policy that does not match the call is skipped, never compiled.
+	skipped := &memLoader{policies: []Policy{
+		match("allow", "ag-1", ActionAllow, "org-1"),
+		match("other-subject", "someone-else", ActionAllow, "org-1"),
+	}}
+	d, err := NewEngine(skipped, time.Hour).DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.NoError(t, err)
+	require.True(t, d.Allowed)
+
+	// A matching policy that belongs to another organization is a
+	// configuration error, not a silent mismatch.
+	foreign := &memLoader{policies: []Policy{match("foreign", "ag-1", ActionAllow, "org-2")}}
+	_, err = NewEngine(foreign, time.Hour).DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorContains(t, err, "invalid matching policy")
+
+	// Two matching policies sharing one name are ambiguous once sorted.
+	twins := &memLoader{policies: []Policy{
+		match("twin", "ag-1", ActionAllow, "org-1"),
+		match("twin", "ag-1", ActionDeny, "org-1"),
+	}}
+	_, err = NewEngine(twins, time.Hour).DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorContains(t, err, "ambiguous matching policy names")
+}
+
+func TestDecideFreshAppliesCredentialModeAndDenies(t *testing.T) {
+	ctx := t.Context()
+
+	// A fresh deny decision stays denied and carries its revision.
+	deny := &memLoader{policies: []Policy{pol("deny", "ag-1", "search", ActionDeny, 0)}}
+	d, err := NewEngine(deny, time.Hour).DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.NoError(t, err)
+	require.False(t, d.Allowed)
+	require.NotEmpty(t, d.Revision)
+
+	// An allow decision surfaces the best matching policy's pinned
+	// credential mode.
+	service := &memLoader{policies: []Policy{
+		{OrgID: "org-1", Name: "service", Subject: "ag-1", Tool: "search",
+			Action: ActionAllow, Priority: 0, Enabled: true,
+			Rules: json.RawMessage(`{"credential_mode":"service"}`)},
+	}}
+	d, err = NewEngine(service, time.Hour).DecideFresh(ctx, "org-1", "ag-1", "knowledge", "search", nil)
+	require.NoError(t, err)
+	require.True(t, d.Allowed)
+	require.Equal(t, CredentialModeService, d.CredentialMode)
+}
+
+func TestDecideFreshFailsClosedOnUnencodableRules(t *testing.T) {
+	// The rule bytes compile but cannot be re-encoded into the decision
+	// revision, so the fresh evaluation fails closed instead of deciding
+	// from an unreproducible snapshot.
+	loader := &memLoader{policies: []Policy{
+		{OrgID: "org-1", Name: "corrupt", Subject: "ag-1", Tool: "search",
+			Action: ActionAllow, Priority: 0, Enabled: true,
+			Rules: json.RawMessage(`{"args":{"deny_regex":["x"]}} trailing bytes`)},
+	}}
+	d, err := NewEngine(loader, time.Hour).DecideFresh(t.Context(), "org-1", "ag-1", "knowledge", "search", nil)
+	require.ErrorContains(t, err, "cannot encode matching policies")
+	require.False(t, d.Allowed)
+}
+
+func TestDecideFreshArgsDenyRegexFindingCap(t *testing.T) {
+	// Deny-regex matches that saturate the per-check finding cap still
+	// deny the call and stop scanning instead of buffering unbounded
+	// findings.
+	loader := &memLoader{policies: []Policy{
+		{OrgID: "org-1", Name: "cap", Subject: "ag-1", Tool: "search",
+			Action: ActionAllow, Priority: 0, Enabled: true,
+			Rules: json.RawMessage(`{"args":{"deny_regex":["x"]}}`)},
+	}}
+	args := json.RawMessage(`{"q":"` + strings.Repeat("x", maxFindingsPerCheck+8) + `"}`)
+	d, err := NewEngine(loader, time.Hour).DecideFresh(t.Context(), "org-1", "ag-1", "knowledge", "search", args)
+	require.NoError(t, err)
+	require.False(t, d.Allowed)
 }
