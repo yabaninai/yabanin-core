@@ -40,37 +40,6 @@ var (
 	ErrChargeIdentityConflict = errors.New("charge identity conflict")
 )
 
-// invocationColumnProbeQuery reports whether credit_transactions carries the
-// invocation_id column (present in the baseline schema). column_name is a
-// bind parameter
-// so a probe against an unexpected surface cannot echo a row back as
-// truth. The probe runs on the pool before any transaction is held and
-// only a successful read is cached.
-const invocationColumnProbeQuery = `SELECT count(*) FROM information_schema.columns
-	WHERE table_schema = current_schema() AND table_name = 'credit_transactions' AND column_name = $1`
-
-// creditInvocationColumn resolves (per store) whether the ledger carries
-// the invocation identity column. A transient read failure returns the
-// error — the caller fails the deduction and the settlement worker
-// retries, instead of caching "old schema" forever and mis-keying every
-// subsequent idempotency lookup.
-func (s *Store) creditInvocationColumn(ctx context.Context) (bool, error) {
-	s.ledgerMu.Lock()
-	defer s.ledgerMu.Unlock()
-	if s.ledgerResolved {
-		return s.ledgerHasInvCol, nil
-	}
-	if s.db == nil {
-		return false, nil
-	}
-	var n int
-	if err := s.db.QueryRow(ctx, invocationColumnProbeQuery, "invocation_id").Scan(&n); err != nil {
-		return false, err
-	}
-	s.ledgerResolved, s.ledgerHasInvCol = true, n > 0
-	return s.ledgerHasInvCol, nil
-}
-
 // IsInsufficientCredits returns true if the error indicates insufficient credits (including no wallet).
 func IsInsufficientCredits(err error) bool {
 	return errors.Is(err, ErrInsufficientCredits) || errors.Is(err, ErrNoWallet)
@@ -207,16 +176,6 @@ type Store struct {
 	log   *slog.Logger
 	cache map[string]*cachedBalance
 	mu    sync.RWMutex
-
-	// Ledger schema probe: whether credit_transactions carries the
-	// invocation_id column (present in the baseline schema). Only a
-	// successful probe is
-	// cached — a transient failure propagates and the next deduction
-	// re-probes, never a silent legacy fallback that would mis-key the
-	// idempotency lookup.
-	ledgerMu        sync.Mutex
-	ledgerResolved  bool
-	ledgerHasInvCol bool
 }
 
 type cachedBalance struct {
@@ -488,24 +447,14 @@ func (s *Store) Deduct(ctx context.Context, orgID string, amountCents int64, req
 // and the exact signed amount before counting as idempotent: two
 // legitimate invocations from one org sharing a client request id bill
 // independently, while the same identity under another tenant or a
-// different amount is an integrity conflict, never a silent no-op. On a
-// schema without the invocation_id column the invocation-keyed insert
-// fails loudly (missing
-// column) — retry, then requires_attention — instead of billing under the
-// shared legacy key. No supported installation reaches that state (the
-// baseline always creates the column); the probe-guard path is a follow-up
-// removal candidate.
+// different amount is an integrity conflict, never a silent no-op.
 func (s *Store) DeductMicroInvocation(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}) error {
 	if invocationID != "" {
 		if id, err := uuid.Parse(invocationID); err != nil || id == uuid.Nil || id.String() != invocationID {
 			return fmt.Errorf("deduct: invocation id %q is not a canonical non-nil UUID", invocationID)
 		}
 	}
-	hasInvocationColumn, err := s.creditInvocationColumn(ctx)
-	if err != nil {
-		return fmt.Errorf("deduct: resolve ledger schema: %w", err)
-	}
-	return s.deductMicroKeyed(ctx, orgID, amount, requestID, invocationID, metadata, hasInvocationColumn)
+	return s.deductMicroKeyed(ctx, orgID, amount, requestID, invocationID, metadata)
 }
 
 // DeductMicro deducts an exact micro-USD amount for a completed request. The
@@ -527,7 +476,7 @@ func (s *Store) DeductMicro(ctx context.Context, orgID string, amount money.Micr
 	return s.DeductMicroInvocation(ctx, orgID, amount, requestID, "", metadata)
 }
 
-func (s *Store) deductMicroKeyed(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}, hasInvocationColumn bool) error {
+func (s *Store) deductMicroKeyed(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}) error {
 	if orgID == "" || s.db == nil {
 		return fmt.Errorf("deduct: invalid parameters")
 	}
@@ -538,7 +487,7 @@ func (s *Store) deductMicroKeyed(ctx context.Context, orgID string, amount money
 
 	var lastErr error
 	for attempt := 0; ; attempt++ {
-		lastErr = s.deductOnceMicro(ctx, orgID, amount, requestID, invocationID, metadata, hasInvocationColumn)
+		lastErr = s.deductOnceMicro(ctx, orgID, amount, requestID, invocationID, metadata)
 		if lastErr == nil {
 			return nil
 		}
@@ -575,15 +524,15 @@ func (s *Store) deductMicroKeyed(ctx context.Context, orgID string, amount money
 // wallet state and never race. Serializable conflicts (deadlocks etc.) stay
 // retryable by the caller as a safety net. Each step below names its own
 // invariant; every pre-commit failure rolls the attempt back.
-func (s *Store) deductOnceMicro(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}, hasInvocationColumn bool) error {
+func (s *Store) deductOnceMicro(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}) error {
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("deduct begin tx: %w", err)
 	}
-	return s.deductMicroTx(ctx, tx, orgID, amount, requestID, invocationID, metadata, hasInvocationColumn)
+	return s.deductMicroTx(ctx, tx, orgID, amount, requestID, invocationID, metadata)
 }
 
-func (s *Store) deductMicroTx(ctx context.Context, tx pgx.Tx, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}, hasInvocationColumn bool) error {
+func (s *Store) deductMicroTx(ctx context.Context, tx pgx.Tx, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}) error {
 	// Step 0: serialize deduction writers for this org.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, orgID); err != nil {
 		s.rollbackDeduct(ctx, tx)
@@ -591,7 +540,7 @@ func (s *Store) deductMicroTx(ctx context.Context, tx pgx.Tx, orgID string, amou
 	}
 
 	// Step 1: is this charge already applied?
-	applied, err := s.deductAlreadyApplied(ctx, tx, orgID, amount, requestID, invocationID, hasInvocationColumn)
+	applied, err := s.deductAlreadyApplied(ctx, tx, orgID, amount, requestID, invocationID)
 	if err != nil || applied {
 		s.rollbackDeduct(ctx, tx)
 		return err
@@ -610,7 +559,7 @@ func (s *Store) deductMicroTx(ctx context.Context, tx pgx.Tx, orgID string, amou
 		s.rollbackDeduct(ctx, tx)
 		return err
 	}
-	if err := s.insertUsageTransaction(ctx, tx, orgID, requestID, invocationID, chargeCents, newBalance, amount, metaBytes, hasInvocationColumn); err != nil {
+	if err := s.insertUsageTransaction(ctx, tx, orgID, requestID, invocationID, chargeCents, newBalance, amount, metaBytes); err != nil {
 		s.rollbackDeduct(ctx, tx)
 		return err
 	}
@@ -652,11 +601,8 @@ func (s *Store) rollbackDeduct(ctx context.Context, tx pgx.Tx) {
 // legacy charge matches the (org, request) pair constrained to the legacy
 // domain (invocation_id IS NULL, exactly
 // uniq_credit_transactions_usage_legacy): an invoked row under the same
-// correlation must never suppress a genuine legacy charge. Schemas without
-// the invocation_id column
-// keep the original bytes — no invoked rows can exist there; no supported
-// installation reaches that state (the baseline always creates the column).
-func (s *Store) deductAlreadyApplied(ctx context.Context, tx pgx.Tx, orgID string, amount money.MicroUSD, requestID, invocationID string, hasInvocationColumn bool) (bool, error) {
+// correlation must never suppress a genuine legacy charge.
+func (s *Store) deductAlreadyApplied(ctx context.Context, tx pgx.Tx, orgID string, amount money.MicroUSD, requestID, invocationID string) (bool, error) {
 	var existingID int64
 	var err error
 	if invocationID != "" {
@@ -677,10 +623,8 @@ func (s *Store) deductAlreadyApplied(ctx context.Context, tx pgx.Tx, orgID strin
 			// Already deducted under the authoritative identity.
 			return true, nil
 		}
-	} else if hasInvocationColumn {
-		err = tx.QueryRow(ctx, `SELECT id FROM credit_transactions WHERE org_id = $1 AND request_id = $2 AND type = 'usage' AND invocation_id IS NULL`, orgID, requestID).Scan(&existingID)
 	} else {
-		err = tx.QueryRow(ctx, `SELECT id FROM credit_transactions WHERE org_id = $1 AND request_id = $2 AND type = 'usage'`, orgID, requestID).Scan(&existingID)
+		err = tx.QueryRow(ctx, `SELECT id FROM credit_transactions WHERE org_id = $1 AND request_id = $2 AND type = 'usage' AND invocation_id IS NULL`, orgID, requestID).Scan(&existingID)
 	}
 	if err == nil {
 		// Already deducted — idempotent success (no-op).
@@ -771,26 +715,13 @@ func usageMetadataJSON(metadata map[string]interface{}) ([]byte, error) {
 // insertUsageTransaction writes the Step 4 usage ledger row: whole cents on
 // the legacy amount_cents column, the exact amount in micro-USD. Zero-cent
 // rows are legitimate: they carry a purely fractional charge whose residue
-// is durable on the wallet. The invocation identity column participates
-// whenever the schema has it — an explicit NULL for a legacy-domain row is
-// the same stored value as the omitted column, so both identity domains share
-// one statement; only schemas without the column need the original bytes
-// (no supported installation reaches that state; the baseline always
-// creates the column).
-func (s *Store) insertUsageTransaction(ctx context.Context, tx pgx.Tx, orgID, requestID, invocationID string, chargeCents, newBalance int64, amount money.MicroUSD, metaBytes []byte, hasInvocationColumn bool) error {
+// is durable on the wallet. The invocation identity column is always
+// written — an explicit NULL for a legacy-domain row is the same stored
+// value as the omitted column, so both identity domains share one
+// statement.
+func (s *Store) insertUsageTransaction(ctx context.Context, tx pgx.Tx, orgID, requestID, invocationID string, chargeCents, newBalance int64, amount money.MicroUSD, metaBytes []byte) error {
 	// Use sql.NullString for request_id — empty string becomes NULL.
 	reqID := sql.NullString{String: requestID, Valid: requestID != ""}
-
-	if invocationID == "" && !hasInvocationColumn {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id, metadata, amount_micro_usd)
-			VALUES ($1, $2, $3, 'usage', $4, $5::jsonb, $6)
-		`, orgID, -chargeCents, newBalance, reqID, string(metaBytes), -int64(amount))
-		if err != nil {
-			return fmt.Errorf("deduct insert transaction: %w", err)
-		}
-		return nil
-	}
 
 	var invocationArg any
 	if invocationID != "" {

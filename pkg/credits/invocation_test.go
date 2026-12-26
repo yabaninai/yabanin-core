@@ -169,28 +169,3 @@ func TestDeductMicro_InvokedAfterLegacyCollidesLoudly(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM credit_transactions WHERE request_id = $1 AND type = 'usage'`, "req-domains-2").Scan(&usageRows))
 	assert.Equal(t, 1, usageRows, "exactly one usage row exists")
 }
-
-// A transient ledger-schema probe failure propagates and is never cached
-// as the old schema: the retried deduction probes again and succeeds.
-func TestDeductMicro_ProbeFailureIsNotCachedAsOldSchema(t *testing.T) {
-	ctx := context.Background()
-	pool := setupFixtureDB(t)
-	setupTestTables(ctx, t, pool)
-	defer teardownTestTables(ctx, t, pool)
-
-	org := "inv-probe"
-	seedWallet(ctx, t, pool, org, 0)
-	store := NewStoreWithConfig(pool, nil, Config{GracePeriodCents: -1_000_000})
-
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	inv := "55555555-6666-4777-8888-999999999999"
-	err := store.DeductMicroInvocation(canceled, org, 15000, "req-probe", inv, nil)
-	require.ErrorContains(t, err, "resolve ledger schema", "the probe failure propagates")
-	require.ErrorIs(t, err, context.Canceled)
-
-	require.NoError(t, store.DeductMicroInvocation(ctx, org, 15000, "req-probe", inv, nil),
-		"the retried deduction probes again and succeeds — no cached false")
-	balanceCents, _ := walletRow(ctx, t, pool, org)
-	assert.Equal(t, int64(-1), balanceCents)
-}

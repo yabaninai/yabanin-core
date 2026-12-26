@@ -362,6 +362,7 @@ func setupCreditTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 			balance_after BIGINT NOT NULL,
 			type TEXT NOT NULL CHECK (type IN ('topup', 'usage')),
 			request_id TEXT,
+			invocation_id UUID,
 			invoice_ref TEXT,
 			metadata JSONB DEFAULT '{}',
 			amount_micro_usd BIGINT,
@@ -370,6 +371,18 @@ func setupCreditTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	`)
 	if err != nil {
 		t.Logf("create credit_transactions: %v", err)
+	}
+	// The two usage arbiters of the baseline ledger: one per identity domain.
+	_, err = pool.Exec(ctx, `
+		CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_legacy
+			ON credit_transactions (request_id)
+			WHERE request_id IS NOT NULL AND invocation_id IS NULL AND type = 'usage';
+		CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_invocation
+			ON credit_transactions (invocation_id)
+			WHERE invocation_id IS NOT NULL AND type = 'usage';
+	`)
+	if err != nil {
+		t.Logf("create credit_transactions arbiters: %v", err)
 	}
 }
 

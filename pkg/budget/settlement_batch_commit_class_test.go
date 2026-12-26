@@ -10,8 +10,6 @@ package budget
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -19,10 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// commitFakeDB routes SettleOrgBatch deterministically: the schema probe
-// reports both modern columns, the wallet read reports no wallet row
-// (every entry parks — dispositions exist, nothing durable claimed), and
-// Commit returns the injected error.
+// commitFakeDB routes SettleOrgBatch deterministically: the wallet read
+// reports no wallet row (every entry parks — dispositions exist, nothing
+// durable claimed), and Commit returns the injected error.
 type commitFakeDB struct {
 	commitErr error
 	commits   int
@@ -42,10 +39,6 @@ func (t *commitFakeTx) Exec(ctx context.Context, sql string, args ...any) (pgcon
 }
 
 func (t *commitFakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "information_schema.columns") {
-		// Schema probe: both grace_floor_cents and invocation_id present.
-		return commitRow{vals: []any{1, 1}}
-	}
 	// Wallet read: no wallet row → every resale entry parks as no-wallet.
 	return commitErrRow{err: pgx.ErrNoRows}
 }
@@ -61,27 +54,6 @@ func (t *commitFakeTx) Commit(ctx context.Context) error {
 }
 
 func (t *commitFakeTx) Rollback(ctx context.Context) error { return nil }
-
-// commitRow scans fixed scalar values (the probe row).
-type commitRow struct{ vals []any }
-
-func (r commitRow) Scan(dest ...any) error {
-	if len(dest) != len(r.vals) {
-		return fmt.Errorf("commitRow: dest count %d != vals %d", len(dest), len(r.vals))
-	}
-	for i := range dest {
-		d, ok := dest[i].(*int)
-		if !ok {
-			return fmt.Errorf("commitRow: unsupported dest %T", dest[i])
-		}
-		v, ok := r.vals[i].(int)
-		if !ok {
-			return fmt.Errorf("commitRow: unsupported val %T", r.vals[i])
-		}
-		*d = v
-	}
-	return nil
-}
 
 // commitErrRow always fails with its error.
 type commitErrRow struct{ err error }
