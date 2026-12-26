@@ -2,7 +2,7 @@ package budget
 
 // Routing control for the §5.5 batch executor's decision blocks
 // (settlement_batch.go). One scenario-configurable fake re-drives every
-// error and schema-domain branch of SettleOrgBatch and its helpers as
+// error and identity-domain branch of SettleOrgBatch and its helpers as
 // pure unit work — no PostgreSQL, no docker, no randomness. Each test
 // asserts the observable contract of the branch it reaches: the error
 // text of the exact failing site, the durable dispositions, and whether
@@ -33,10 +33,6 @@ type pathFakeDB struct {
 
 	fencingErr  error            // fencing SELECT failure
 	fencingRows *pathFencingRows // fencing SELECT rows (nil = empty result)
-
-	probeErr        error // schema-probe Scan failure
-	probeGrace      int   // probe count for org_credits.grace_floor_cents
-	probeInvocation int   // probe count for credit_transactions.invocation_id
 
 	walletErr  error // wallet SELECT failure (not ErrNoRows)
 	walletVals []any // wallet row values; nil = no wallet row (ErrNoRows)
@@ -97,11 +93,6 @@ func (t *pathFakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comma
 func (t *pathFakeTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	d := t.parent
 	switch {
-	case strings.Contains(sql, "information_schema.columns"):
-		if d.probeErr != nil {
-			return pathErrRow{err: d.probeErr}
-		}
-		return pathRow{vals: []any{d.probeGrace, d.probeInvocation}}
 	case strings.Contains(sql, "FROM org_credits"):
 		if d.walletErr != nil {
 			return pathErrRow{err: d.walletErr}
@@ -145,7 +136,7 @@ func (t *pathFakeTx) Commit(context.Context) error {
 func (t *pathFakeTx) Rollback(context.Context) error { return nil }
 
 // pathRow scans fixed values into the dest shapes the batch uses
-// (*int, *int64, *string, **int64). A shape mismatch is a fake bug and
+// (*int64, *string, **int64). A shape mismatch is a fake bug and
 // fails loudly instead of feeding the branch wrong-typed zeros.
 type pathRow struct{ vals []any }
 
@@ -155,12 +146,6 @@ func (r pathRow) Scan(dest ...any) error {
 	}
 	for i, d := range dest {
 		switch d := d.(type) {
-		case *int:
-			v, ok := r.vals[i].(int)
-			if !ok {
-				return fmt.Errorf("pathRow: dest %d wants int, got %T", i, r.vals[i])
-			}
-			*d = v
 		case *int64:
 			v, ok := r.vals[i].(int64)
 			if !ok {
@@ -341,10 +326,8 @@ func TestSettleOrgBatch_FencingFailuresAbortUncommitted(t *testing.T) {
 // failure shapes above are the only fences raised.
 func TestSettleOrgBatch_MatchingFencingCompletes(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace:      0,
-		probeInvocation: 1,
-		fencingRows:     &pathFencingRows{rows: []pathFencingRow{{id: 21, attempts: 7}}},
-		walletVals:      []any{int64(1000), int64(0)},
+		fencingRows: &pathFencingRows{rows: []pathFencingRow{{id: 21, attempts: 7}}},
+		walletVals:  []any{int64(1000), int64(0), (*int64)(nil)},
 	}
 	entries := []SettleEntry{{
 		JobID: 21, FencingToken: 7, Kind: SettleKindResale,
@@ -358,29 +341,9 @@ func TestSettleOrgBatch_MatchingFencingCompletes(t *testing.T) {
 	require.Equal(t, 1, db.commits, "the batch must reach the commit site")
 }
 
-func TestSettleOrgBatch_SchemaProbeErrorAborts(t *testing.T) {
-	db := &pathFakeDB{probeErr: errors.New("catalog unavailable")}
-	_, err := SettleOrgBatch(context.Background(), db, "org-10", 0, pathOneResaleEntry(), BatchSpenders{})
-	require.ErrorContains(t, err, "settlement batch schema probe")
-	require.Zero(t, db.commits)
-}
-
-// grace_floor_cents absent: the two-column wallet read runs and the
-// global grace floor governs the charge.
-func TestSettleOrgBatch_TwoColumnWalletReadAppliesCharge(t *testing.T) {
-	db := &pathFakeDB{probeGrace: 0, probeInvocation: 1, walletVals: []any{int64(500), int64(0)}}
-	entries := []SettleEntry{{JobID: 31, Kind: SettleKindResale, RequestID: "req-31", Amount: 150_000}}
-	dispositions, err := SettleOrgBatch(context.Background(), db, "org-31", -100, entries, BatchSpenders{})
-	require.NoError(t, err)
-	got := dispositions[31]
-	require.True(t, got.Settled)
-	require.True(t, got.Applied)
-	require.Equal(t, 1, db.commits)
-}
-
+// A wallet-read error aborts the batch before anything commits.
 func TestSettleOrgBatch_WalletReadErrorAborts(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace: 1, probeInvocation: 1,
 		walletErr: errors.New("wallet read broke"),
 	}
 	_, err := SettleOrgBatch(context.Background(), db, "org-12", 0, pathOneResaleEntry(), BatchSpenders{})
@@ -392,7 +355,6 @@ func TestSettleOrgBatch_WalletReadErrorAborts(t *testing.T) {
 // poison entry (no request identity) parks without spending it.
 func TestSettleOrgBatch_GraceOverrideParksPoison(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace: 1, probeInvocation: 1,
 		walletVals: []any{int64(500), int64(0), pathInt64Ptr(-5)},
 	}
 	entries := []SettleEntry{{JobID: 41, Kind: SettleKindResale, RequestID: "", Amount: 1000}}
@@ -405,8 +367,7 @@ func TestSettleOrgBatch_GraceOverrideParksPoison(t *testing.T) {
 
 func TestSettleOrgBatch_UsageReadErrorAborts(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace: 0, probeInvocation: 1,
-		walletVals: []any{int64(1000), int64(0)},
+		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
 		usageErr:   errors.New("idempotency read broke"),
 	}
 	_, err := SettleOrgBatch(context.Background(), db, "org-14", 0, pathOneResaleEntry(), BatchSpenders{})
@@ -417,7 +378,7 @@ func TestSettleOrgBatch_UsageReadErrorAborts(t *testing.T) {
 // A charge that would land the wallet below its floor parks the job as
 // insufficient_credits without touching the wallet state.
 func TestSettleOrgBatch_InsufficientCreditsParksUnapplied(t *testing.T) {
-	db := &pathFakeDB{probeGrace: 0, probeInvocation: 0, walletVals: []any{int64(0), int64(0)}}
+	db := &pathFakeDB{walletVals: []any{int64(0), int64(0), (*int64)(nil)}}
 	entries := []SettleEntry{{JobID: 51, Kind: SettleKindResale, RequestID: "req-51", Amount: 100_000}}
 	dispositions, err := SettleOrgBatch(context.Background(), db, "org-51", 0, entries, BatchSpenders{})
 	require.NoError(t, err)
@@ -427,26 +388,10 @@ func TestSettleOrgBatch_InsufficientCreditsParksUnapplied(t *testing.T) {
 	require.Equal(t, 1, db.commits)
 }
 
-// An invocation-bearing entry on a ledger without the invocation column
-// is refused loudly — never downgraded to the legacy identity domain.
-func TestSettleOrgBatch_InvocationRefusedOnLegacyLedger(t *testing.T) {
-	db := &pathFakeDB{
-		probeGrace: 1, probeInvocation: 0,
-		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-	}
-	entries := []SettleEntry{{
-		JobID: 61, Kind: SettleKindResale,
-		RequestID: "req-61", InvocationID: "inv-61", Amount: 1000,
-	}}
-	_, err := SettleOrgBatch(context.Background(), db, "org-61", 0, entries, BatchSpenders{})
-	require.ErrorContains(t, err, "refusing the legacy domain")
-	require.Zero(t, db.commits)
-}
-
 // The invocation identity domain end to end: minted-uuid idempotency
 // read, invocation-arbiter ledger insert, committed settle.
 func TestSettleOrgBatch_InvocationDomainSettles(t *testing.T) {
-	db := &pathFakeDB{probeGrace: 0, probeInvocation: 1, walletVals: []any{int64(1000), int64(0)}}
+	db := &pathFakeDB{walletVals: []any{int64(1000), int64(0), (*int64)(nil)}}
 	entries := []SettleEntry{{
 		JobID: 71, Kind: SettleKindResale,
 		RequestID: "req-71", InvocationID: "inv-71", Amount: 50_000,
@@ -459,30 +404,18 @@ func TestSettleOrgBatch_InvocationDomainSettles(t *testing.T) {
 	require.Equal(t, 1, db.commits)
 }
 
-// Legacy (request-id) identity on both schema generations: the
-// NULL-invocation lookup and each ledger insert statement complete.
-func TestSettleOrgBatch_LegacyIdentityDomainsSettle(t *testing.T) {
-	t.Run("legacy_on_0028_ledger", func(t *testing.T) {
-		db := &pathFakeDB{
-			probeGrace: 1, probeInvocation: 1,
-			walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-		}
-		entries := []SettleEntry{{JobID: 81, Kind: SettleKindResale, RequestID: "req-81", Amount: 50_000}}
-		dispositions, err := SettleOrgBatch(context.Background(), db, "org-81", 0, entries, BatchSpenders{})
-		require.NoError(t, err)
-		require.True(t, dispositions[81].Settled)
-		require.True(t, dispositions[81].Applied)
-		require.Equal(t, 1, db.commits)
-	})
-	t.Run("pre_0028_ledger", func(t *testing.T) {
-		db := &pathFakeDB{probeGrace: 0, probeInvocation: 0, walletVals: []any{int64(1000), int64(0)}}
-		entries := []SettleEntry{{JobID: 82, Kind: SettleKindResale, RequestID: "req-82", Amount: 50_000}}
-		dispositions, err := SettleOrgBatch(context.Background(), db, "org-82", 0, entries, BatchSpenders{})
-		require.NoError(t, err)
-		require.True(t, dispositions[82].Settled)
-		require.True(t, dispositions[82].Applied)
-		require.Equal(t, 1, db.commits)
-	})
+// A legacy (request-id) identity entry: the NULL-invocation lookup and
+// the request-arbiter ledger insert complete.
+func TestSettleOrgBatch_LegacyIdentitySettles(t *testing.T) {
+	db := &pathFakeDB{
+		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
+	}
+	entries := []SettleEntry{{JobID: 81, Kind: SettleKindResale, RequestID: "req-81", Amount: 50_000}}
+	dispositions, err := SettleOrgBatch(context.Background(), db, "org-81", 0, entries, BatchSpenders{})
+	require.NoError(t, err)
+	require.True(t, dispositions[81].Settled)
+	require.True(t, dispositions[81].Applied)
+	require.Equal(t, 1, db.commits)
 }
 
 func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
@@ -494,8 +427,7 @@ func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
 	}
 	t.Run("insert_exec_error", func(t *testing.T) {
 		db := &pathFakeDB{
-			probeGrace: 0, probeInvocation: 1,
-			walletVals: []any{int64(1000), int64(0)},
+			walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
 			insertErr:  errors.New("insert broke"),
 		}
 		_, err := SettleOrgBatch(context.Background(), db, "org-20", 0, invocationEntry(), BatchSpenders{})
@@ -506,8 +438,7 @@ func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
 		// A zero-row insert would silently drop a charge; the batch must
 		// fail loudly even though the statement itself succeeded.
 		db := &pathFakeDB{
-			probeGrace: 0, probeInvocation: 1,
-			walletVals: []any{int64(1000), int64(0)},
+			walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
 			insertTag:  "INSERT 0 0",
 		}
 		_, err := SettleOrgBatch(context.Background(), db, "org-21x", 0, invocationEntry(), BatchSpenders{})
@@ -520,8 +451,7 @@ func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
 // the entry parks durably, no money moves.
 func TestSettleOrgBatch_IdentityConflictParks(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace: 0, probeInvocation: 1,
-		walletVals: []any{int64(1000), int64(0)},
+		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
 		usageVals:  []any{"other-org"},
 	}
 	entries := []SettleEntry{{JobID: 91, Kind: SettleKindResale, RequestID: "req-91", Amount: 1000}}
@@ -534,8 +464,7 @@ func TestSettleOrgBatch_IdentityConflictParks(t *testing.T) {
 
 func TestSettleOrgBatch_WalletUpdateErrorAborts(t *testing.T) {
 	db := &pathFakeDB{
-		probeGrace: 0, probeInvocation: 1,
-		walletVals:      []any{int64(1000), int64(0)},
+		walletVals:      []any{int64(1000), int64(0), (*int64)(nil)},
 		updateWalletErr: errors.New("update broke"),
 	}
 	_, err := SettleOrgBatch(context.Background(), db, "org-22", 0, pathOneResaleEntry(), BatchSpenders{})
@@ -560,21 +489,8 @@ func TestSettleOrgBatch_AgentSpenderErrorAborts(t *testing.T) {
 // Terminal-state write failure: the whole batch must report the error
 // and leave nothing committed.
 func TestSettleOrgBatch_MarkSettledErrorAborts(t *testing.T) {
-	db := &pathFakeDB{probeGrace: 0, probeInvocation: 1, markErr: errors.New("mark broke")}
+	db := &pathFakeDB{markErr: errors.New("mark broke")}
 	_, err := SettleOrgBatch(context.Background(), db, "org-102", 0, pathOneResaleEntry(), BatchSpenders{})
 	require.ErrorContains(t, err, "settlement batch attention mark")
-	require.Zero(t, db.commits)
-}
-
-// The ledger-insert guard against an invocation identity reaching a
-// pre-0028 statement is unreachable through SettleOrgBatch (the
-// idempotency read refuses that state first); the unit call pins the
-// guard so no future path can silently bill under the shared identity.
-func TestInsertWalletLedgerRow_RefusesInvocationOnLegacyLedger(t *testing.T) {
-	db := &pathFakeDB{}
-	err := insertWalletLedgerRow(context.Background(), &pathFakeTx{parent: db}, "org-103",
-		SettleEntry{JobID: 103, Kind: SettleKindResale, RequestID: "req-103", InvocationID: "inv-103", Amount: 1000},
-		100, 1, batchSchema{})
-	require.ErrorContains(t, err, "refusing the legacy domain")
 	require.Zero(t, db.commits)
 }

@@ -12,7 +12,7 @@
 //     requires_attention WITHOUT touching the wallet, exactly like the
 //     per-job path, and later jobs still apply;
 //   - usage ledger rows rely on the production partial unique indexes
-//     (ON CONFLICT DO NOTHING), one domain per entry identity (0028/0029):
+//     (ON CONFLICT DO NOTHING), one domain per entry identity:
 //     an invocation-bearing entry dedupes on the minted uuid
 //     (uniq_credit_transactions_invocation) while a legacy entry keeps the
 //     global-on-request_id domain over NULL-invocation rows
@@ -145,13 +145,13 @@ type SettleEntry struct {
 	// settlement workers must pass the claimed value.
 	FencingToken int32
 	RequestID    string
-	// InvocationID is the billed invocation identity (0028+ schemas):
+	// InvocationID is the billed invocation identity:
 	// non-empty keys the wallet idempotency read and the usage-ledger
 	// dedupe on the minted uuid instead of the shared client request id,
 	// so two invocations sharing one request id settle as two independent
 	// charges. Empty is the legacy global-on-request_id domain. The
 	// worker's claim projects it from settlement_jobs.invocation_id
-	// (NULL there = legacy row); pre-0028 claims never produce it.
+	// (NULL there = legacy row).
 	InvocationID string
 	Kind         string
 	Amount       money.MicroUSD
@@ -229,22 +229,11 @@ func SettleOrgBatch(ctx context.Context, db BatchDB, orgID string, graceFloorCen
 		return nil, err
 	}
 
-	// Resolve the wallet/ledger schema ONCE per batch, before any
-	// domain-dependent statement: a statement that misses a column aborts
-	// the whole transaction (SQLSTATE 25P02 blocks every later statement),
-	// so an in-flight fallback could never run. The catalog probe is valid
-	// on every schema version and bounded to one read per batch — never
-	// per row.
-	schema, err := probeBatchSchema(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-
 	dispositions := make(map[int64]BatchDisposition, len(entries))
 
 	// Wallet first (canonical lock order §5.3), then the spend areas in
 	// team_month → agent_day → session order.
-	if err := settleWalletEntries(ctx, tx, orgID, graceFloorCents, entries, dispositions, schema); err != nil {
+	if err := settleWalletEntries(ctx, tx, orgID, graceFloorCents, entries, dispositions); err != nil {
 		return nil, err
 	}
 	if err := settleSpendEntries(ctx, tx, entries, spenders, dispositions); err != nil {
@@ -367,44 +356,10 @@ func verifySettlementFencing(ctx context.Context, tx pgx.Tx, entries []SettleEnt
 	return nil
 }
 
-// batchSchema records the schema features the batch's domain-dependent
-// statements need, resolved by one catalog probe per batch (see
-// probeBatchSchema). Never guessed statement-by-statement: PostgreSQL
-// aborts the transaction after a failed statement, so a reactive fallback
-// inside the batch can never succeed.
-type batchSchema struct {
-	// hasGraceColumn: org_credits.grace_floor_cents. False
-	// selects the two-column wallet read and the global grace floor.
-	hasGraceColumn bool
-	// hasInvocationColumn: credit_transactions.invocation_id (0028).
-	// False is the pre-0028 ledger: the original global usage index and
-	// arbiter rule, and an invocation-bearing entry is refused — never
-	// downgraded to the legacy domain (the per-job path's loud failure).
-	hasInvocationColumn bool
-}
-
-// probeBatchSchema resolves the batch's schema features in ONE catalog
-// read, valid on every schema version (information_schema reflects
-// whatever is live). It mirrors the consumer's settlement probe shape so
-// both surfaces agree on the live schema within one process.
-func probeBatchSchema(ctx context.Context, tx pgx.Tx) (batchSchema, error) {
-	var grace, invocation int
-	if err := tx.QueryRow(ctx, `
-		SELECT
-			(SELECT count(*) FROM information_schema.columns
-			 WHERE table_schema = current_schema() AND table_name = 'org_credits' AND column_name = 'grace_floor_cents'),
-			(SELECT count(*) FROM information_schema.columns
-			 WHERE table_schema = current_schema() AND table_name = 'credit_transactions' AND column_name = 'invocation_id')`).
-		Scan(&grace, &invocation); err != nil {
-		return batchSchema{}, fmt.Errorf("settlement batch schema probe: %w", err)
-	}
-	return batchSchema{hasGraceColumn: grace > 0, hasInvocationColumn: invocation > 0}, nil
-}
-
 // settleWalletEntries applies the resale_deduction entries against one
 // wallet read: sequential carry in id order, floor-blocked jobs parked
 // without touching the running state, one wallet UPDATE for the applied sum.
-func settleWalletEntries(ctx context.Context, tx pgx.Tx, orgID string, graceFloorCents int64, entries []SettleEntry, out map[int64]BatchDisposition, schema batchSchema) error {
+func settleWalletEntries(ctx context.Context, tx pgx.Tx, orgID string, graceFloorCents int64, entries []SettleEntry, out map[int64]BatchDisposition) error {
 	wallet := make([]SettleEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.Kind == SettleKindResale {
@@ -417,14 +372,8 @@ func settleWalletEntries(ctx context.Context, tx pgx.Tx, orgID string, graceFloo
 
 	w := batchWallet{floor: graceFloorCents}
 	var override *int64
-	var err error
-	if schema.hasGraceColumn {
-		err = tx.QueryRow(ctx, `SELECT balance_cents, remainder_micro_usd, grace_floor_cents
+	err := tx.QueryRow(ctx, `SELECT balance_cents, remainder_micro_usd, grace_floor_cents
 			FROM org_credits WHERE org_id = $1 FOR UPDATE`, orgID).Scan(&w.balance, &w.remainder, &override)
-	} else {
-		err = tx.QueryRow(ctx, `SELECT balance_cents, remainder_micro_usd
-			FROM org_credits WHERE org_id = $1 FOR UPDATE`, orgID).Scan(&w.balance, &w.remainder)
-	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		for _, e := range wallet {
 			out[e.JobID] = BatchDisposition{Reason: ReasonNoWallet}
@@ -437,7 +386,7 @@ func settleWalletEntries(ctx context.Context, tx pgx.Tx, orgID string, graceFloo
 	if override != nil {
 		w.floor = *override
 	}
-	return w.applyEntries(ctx, tx, orgID, wallet, out, schema)
+	return w.applyEntries(ctx, tx, orgID, wallet, out)
 }
 
 type batchWallet struct {
@@ -446,10 +395,10 @@ type batchWallet struct {
 	floor     int64
 }
 
-func (w *batchWallet) applyEntries(ctx context.Context, tx pgx.Tx, orgID string, entries []SettleEntry, out map[int64]BatchDisposition, schema batchSchema) error {
+func (w *batchWallet) applyEntries(ctx context.Context, tx pgx.Tx, orgID string, entries []SettleEntry, out map[int64]BatchDisposition) error {
 	anyApplied := false
 	for _, e := range entries {
-		result, err := w.applyEntry(ctx, tx, orgID, e, schema)
+		result, err := w.applyEntry(ctx, tx, orgID, e)
 		if err != nil {
 			return err
 		}
@@ -467,12 +416,12 @@ func (w *batchWallet) applyEntries(ctx context.Context, tx pgx.Tx, orgID string,
 	return nil
 }
 
-func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e SettleEntry, schema batchSchema) (BatchDisposition, error) {
+func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e SettleEntry) (BatchDisposition, error) {
 	if e.RequestID == "" || e.Amount <= 0 {
 		return BatchDisposition{Reason: ReasonPoisonPayload}, nil
 	}
 	// A matching committed charge settles even if the wallet is now below its floor.
-	existingOrg, storedMicro, exists, err := existingUsageOrg(ctx, tx, e.RequestID, e.InvocationID, schema)
+	existingOrg, storedMicro, exists, err := existingUsageOrg(ctx, tx, e.RequestID, e.InvocationID)
 	if err != nil {
 		return BatchDisposition{}, err
 	}
@@ -486,7 +435,7 @@ func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e
 	if !applied {
 		return BatchDisposition{Reason: ReasonInsufficientCredits}, nil
 	}
-	if err := insertWalletLedgerRow(ctx, tx, orgID, e, balance, cents, schema); err != nil {
+	if err := insertWalletLedgerRow(ctx, tx, orgID, e, balance, cents); err != nil {
 		return BatchDisposition{}, err
 	}
 	w.balance, w.remainder = balance, remainder
@@ -500,32 +449,20 @@ func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e
 // signed amount are re-verified, mirroring the per-job
 // DeductMicroInvocation check — a foreign org or a changed amount is an
 // identity conflict, never a charge and never a silent re-settle). A
-// legacy entry keeps the global-on-request_id lookup over the
-// NULL-invocation domain: the exact pre-0029 cross-tenant conflict
-// semantics, with invocation rows that merely share the request id text
+// legacy entry keeps the request-keyed lookup constrained to the
+// NULL-invocation domain (exactly the uniq_credit_transactions_usage_legacy
+// arbiter), with invocation rows that merely share the request id text
 // excluded. The per-org advisory lock makes the read stable against
 // concurrent writers, exactly like the per-job path's idempotency SELECT.
-// The statement is selected by the batch's one-time schema probe — an
-// invocation-bearing entry on a pre-0028 ledger is refused loudly instead
-// of being downgraded to the legacy domain.
-func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID string, schema batchSchema) (org string, storedMicro int64, exists bool, err error) {
+func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID string) (org string, storedMicro int64, exists bool, err error) {
 	if invocationID != "" {
-		if !schema.hasInvocationColumn {
-			return "", 0, false, fmt.Errorf(
-				"settlement batch: invocation usage identity %q on a ledger without the invocation column — refusing the legacy domain", invocationID)
-		}
 		err = tx.QueryRow(ctx, `
 			SELECT org_id, amount_micro_usd FROM credit_transactions
 			WHERE invocation_id = $1 AND type = 'usage'`, invocationID).Scan(&org, &storedMicro)
-	} else if schema.hasInvocationColumn {
+	} else {
 		err = tx.QueryRow(ctx, `
 			SELECT org_id FROM credit_transactions
 			WHERE request_id = $1 AND invocation_id IS NULL AND type = 'usage'`, requestID).Scan(&org)
-	} else {
-		// Pre-0028 ledger: the original global usage lookup.
-		err = tx.QueryRow(ctx, `
-			SELECT org_id FROM credit_transactions
-			WHERE request_id = $1 AND type = 'usage'`, requestID).Scan(&org)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, false, nil
@@ -537,18 +474,14 @@ func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID st
 }
 
 // insertWalletLedgerRow writes one usage row. The statement follows the
-// entry's identity domain, selected by the batch's one-time schema probe:
-// on the 0028+ ledger an invocation-bearing entry inserts the minted uuid
-// and dedupes on uniq_credit_transactions_invocation while a legacy entry
-// inserts NULL and keeps the global-on-request_id arbiter of
-// uniq_credit_transactions_usage_legacy; on a pre-0028 ledger only the
-// legacy domain exists (original statement and original global arbiter)
-// and an invocation-bearing entry is refused — never downgraded. The
-// advisory lock makes a race impossible, the arbiter keeps the insert safe
-// even if a foreign writer ever bypassed the lock, and a swallowed
-// conflict would under-charge — so a zero-row insert is an explicit error,
-// never a silent no-op.
-func insertWalletLedgerRow(ctx context.Context, tx pgx.Tx, orgID string, e SettleEntry, balanceAfter, chargeCents int64, schema batchSchema) error {
+// entry's identity domain: an invocation-bearing entry inserts the minted
+// uuid and dedupes on uniq_credit_transactions_invocation while a legacy
+// entry inserts NULL and keeps the global-on-request_id arbiter of
+// uniq_credit_transactions_usage_legacy. The advisory lock makes a race
+// impossible, the arbiter keeps the insert safe even if a foreign writer
+// ever bypassed the lock, and a swallowed conflict would under-charge —
+// so a zero-row insert is an explicit error, never a silent no-op.
+func insertWalletLedgerRow(ctx context.Context, tx pgx.Tx, orgID string, e SettleEntry, balanceAfter, chargeCents int64) error {
 	var rp struct {
 		Model     string `json:"model"`
 		TokensIn  int64  `json:"tokens_in"`
@@ -563,35 +496,18 @@ func insertWalletLedgerRow(ctx context.Context, tx pgx.Tx, orgID string, e Settl
 
 	var tag pgconn.CommandTag
 	var err error
-	switch {
-	case e.InvocationID != "" && schema.hasInvocationColumn:
+	if e.InvocationID != "" {
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id, invocation_id, metadata, amount_micro_usd)
 			VALUES ($1, $2, $3, 'usage', $4, $5, $6::jsonb, $7)
 			ON CONFLICT (invocation_id) WHERE invocation_id IS NOT NULL AND type = 'usage' DO NOTHING`,
 			orgID, -chargeCents, balanceAfter, e.RequestID, e.InvocationID, string(meta), -int64(e.Amount))
-	case e.InvocationID == "" && schema.hasInvocationColumn:
+	} else {
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id, invocation_id, metadata, amount_micro_usd)
 			VALUES ($1, $2, $3, 'usage', $4, NULL, $5::jsonb, $6)
 			ON CONFLICT (request_id) WHERE request_id IS NOT NULL AND invocation_id IS NULL AND type = 'usage' DO NOTHING`,
 			orgID, -chargeCents, balanceAfter, e.RequestID, string(meta), -int64(e.Amount))
-	case e.InvocationID == "" && !schema.hasInvocationColumn:
-		// Pre-0028 ledger: the original single-domain statement with its
-		// original global arbiter — the index 0029 contracts away still
-		// exists there, and no invocation rows can be produced on that
-		// schema.
-		tag, err = tx.Exec(ctx, `
-			INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id, metadata, amount_micro_usd)
-			VALUES ($1, $2, $3, 'usage', $4, $5::jsonb, $6)
-			ON CONFLICT (request_id) WHERE request_id IS NOT NULL AND type = 'usage' DO NOTHING`,
-			orgID, -chargeCents, balanceAfter, e.RequestID, string(meta), -int64(e.Amount))
-	default:
-		// Unreachable (the idempotency read refuses this state first) —
-		// kept as a loud guard so no future call path can silently bill
-		// an invocation under the shared legacy identity.
-		return fmt.Errorf(
-			"settlement batch ledger insert: invocation usage identity %q on a ledger without the invocation column — refusing the legacy domain", e.InvocationID)
 	}
 	if err != nil {
 		return fmt.Errorf("settlement batch ledger insert: %w", err)
