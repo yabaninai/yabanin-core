@@ -30,13 +30,13 @@ func TestReviewInvocationEvidence(t *testing.T) {
 	t.Run("unknown cache kind never excuses missing admission", func(t *testing.T) {
 		msg := invocationCacheHitMsg("41-99")
 		msg.Values["cache_hit_type"] = "other"
-		c := NewWithCreditStore(&mockRedis{}, &mockDB{QueryRowFn: admissionRow(1, nil, nil)}, "events", silentLogger(), nil)
+		c := NewWithCreditStore(&mockRedis{}, &mockDB{QueryRowFn: admissionRow(nil, nil)}, "events", silentLogger(), nil)
 		require.Error(t, c.processMessage(t.Context(), msg))
 	})
 	t.Run("cross tenant budget refusal cannot claim paid identity", func(t *testing.T) {
 		msg := invocationChargedMsg("42-99")
 		msg.Values["event_type"] = "request.budget_exceeded"
-		db := &mockDB{QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"other-org", "admitted"}}, nil)}
+		db := &mockDB{QueryRowFn: admissionRow(&fakeRow{vals: []any{"other-org", "admitted"}}, nil)}
 		c := NewWithCreditStore(&mockRedis{}, db, "events", silentLogger(), nil)
 		require.Error(t, c.processMessage(t.Context(), msg))
 	})
@@ -50,7 +50,7 @@ func TestReviewInvocationEvidence(t *testing.T) {
 		facts["termination"] = "upstream_error"
 		facts["usage_source"] = "none"
 		transitions := 0
-		db := &mockDB{QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, facts), ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
+		db := &mockDB{QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, facts), ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			if strings.Contains(q, "UPDATE request_admissions") {
 				transitions++
 			}

@@ -65,25 +65,16 @@ const (
 	// charge amount lives in amount_micro_usd and is what settlement
 	// execution must bill.
 	//
-	// Intent statements come in three shapes and the exact bytes must match
-	// the live schema's unique indexes:
-	//   - bare legacy arbiter (org_id, request_id, charge_kind): the only
-	//     valid form on a schema without the invocation_id column — there,
-	//     any WHERE invocation_id
-	//     predicate is a 42703 error before index inference even runs (no
-	//     supported installation reaches that state; the baseline always
-	//     creates the column — follow-up removal candidate).
-	//   - partial legacy arbiter: the same columns plus
-	//     "WHERE invocation_id IS NULL", required by
+	// Intent statements come in two shapes and the exact bytes must match
+	// the baseline schema's unique indexes, selected by the event's own
+	// identity domain:
+	//   - partial legacy arbiter (org_id, request_id, charge_kind) with
+	//     "WHERE invocation_id IS NULL" for legacy events, required by
 	//     uniq_settlement_jobs_request_legacy, because Postgres
 	//     infers a partial index ONLY from an arbiter with the matching
 	//     predicate.
 	//   - invocation arbiter (org_id, invocation_id, charge_kind) with
 	//     "WHERE invocation_id IS NOT NULL" for invocation-domain events.
-	settlementIntentQuery = `INSERT INTO settlement_jobs
-		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
-		 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-		 ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING`
 	settlementIntentLegacyPartialQuery = `INSERT INTO settlement_jobs
 		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
 		 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
@@ -94,12 +85,7 @@ const (
 		 ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING`
 	// The reservation-linked variant (NEXT-18d, ADR-0001 §13) additionally
 	// records the allocation whose reserve the settle decrements. Only
-	// intent inserts carrying a reserve tuple use it, so a pre-reservation
-	// schema (no allowance_id column) never sees this statement.
-	settlementIntentWithAllowanceQuery = `INSERT INTO settlement_jobs
-		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload, allowance_id)
-		 VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
-		 ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING`
+	// intent inserts carrying a reserve tuple use it.
 	settlementIntentWithAllowanceLegacyPartialQuery = `INSERT INTO settlement_jobs
 		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload, allowance_id)
 		 VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
@@ -108,15 +94,11 @@ const (
 		 (org_id, request_id, invocation_id, charge_kind, amount_cents, amount_micro_usd, status, payload, allowance_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
 		 ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING`
-	// a settlement_jobs row in the non-claimable 'pending_price' state,
-	// written in the SAME delivery transaction as the request log. It is
-	// never billed (the claim query only takes pending/retry) and never a
-	// confirmed zero; the worker's expiry pass terminates it as 'unknown'
-	// after PendingPriceExpiry (24h default).
-	pendingPriceIntentQuery = `INSERT INTO settlement_jobs
-		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
-		 VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)
-		 ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING`
+	// pendingPriceIntent* writes a settlement_jobs row in the non-claimable
+	// 'pending_price' state, written in the SAME delivery transaction as
+	// the request log. It is never billed (the claim query only takes
+	// pending/retry) and never a confirmed zero; the worker's expiry pass
+	// terminates it as 'unknown' after PendingPriceExpiry (24h default).
 	pendingPriceIntentLegacyPartialQuery = `INSERT INTO settlement_jobs
 		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
 		 VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)
@@ -128,79 +110,25 @@ const (
 )
 
 // settlementIntentStatements selects the exact INSERT bytes for one intent
-// row from the live schema (hasColumn — the cached invocation-column probe)
-// and the
-// event's identity domain (invocation nil = legacy). An invocation-domain
-// event on a schema without the invocation_id column keeps the invocation
-// bytes and fails loudly
-// in the request_logs insert before this choice matters.
-func settlementIntentStatements(hasColumn bool, invocation any) (plain, withAllowance string) {
+// row from the event's identity domain (invocation nil = legacy NULL
+// domain). The invocation-domain statements carry invocation_id in their
+// column list, so each shape is valid only for its own domain and a
+// mismatched choice fails loudly at the database instead of silently
+// downgrading the identity.
+func settlementIntentStatements(invocation any) (plain, withAllowance string) {
 	if invocation == nil {
-		if hasColumn {
-			return settlementIntentLegacyPartialQuery, settlementIntentWithAllowanceLegacyPartialQuery
-		}
-		return settlementIntentQuery, settlementIntentWithAllowanceQuery
+		return settlementIntentLegacyPartialQuery, settlementIntentWithAllowanceLegacyPartialQuery
 	}
 	return settlementIntentInvocationQuery, settlementIntentWithAllowanceInvocationQuery
 }
 
 // pendingPriceIntentStatement is the pending_price sibling of
 // settlementIntentStatements.
-func pendingPriceIntentStatement(hasColumn bool, invocation any) string {
+func pendingPriceIntentStatement(invocation any) string {
 	if invocation == nil {
-		if hasColumn {
-			return pendingPriceIntentLegacyPartialQuery
-		}
-		return pendingPriceIntentQuery
+		return pendingPriceIntentLegacyPartialQuery
 	}
 	return pendingPriceIntentInvocationQuery
-}
-
-// settlementSchemaProbeQuery reports whether the live schema carries the
-// invocation_id column on settlement_jobs (present in the baseline schema).
-// column_name is
-// a bind parameter so schema-less test doubles answer 0 (int scan) instead
-// of echoing a probe row back as truth.
-const settlementSchemaProbeQuery = `SELECT count(*) FROM information_schema.columns
-	WHERE table_schema = current_schema() AND table_name = 'settlement_jobs' AND column_name = $1`
-
-// settlementInvocationSchemaTx resolves whether legacy-domain intent
-// statements need the partial arbiter, using the delivery's own
-// transaction: a pool-level probe here could wait on a connection the
-// caller already holds — fatal at MaxConns=1. Only a successful probe is
-// cached; a transient failure propagates (the delivery retries, the probe
-// re-runs) instead of resolving false forever. Invoked events never call
-// this: their statements are schema-self-evidencing (valid with the
-// invocation column present, a
-// loud 42703 without it).
-func (c *StreamConsumer) settlementInvocationSchemaTx(ctx context.Context, tx InboxTx) (bool, error) {
-	c.schemaMu.Lock()
-	defer c.schemaMu.Unlock()
-	if c.schemaResolved {
-		return c.schemaHasInvocationID, nil
-	}
-	has, err := probeSettlementInvocationColumn(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	c.schemaResolved, c.schemaHasInvocationID = true, has
-	return has, nil
-}
-
-// probeSettlementInvocationColumn reports whether the live schema carries
-// invocation_id on settlement_jobs (present in the baseline schema).
-// column_name is a bind
-// parameter so schema-less test doubles answer 0 (int scan) instead of
-// echoing a probe row back as truth. A read failure returns the error —
-// callers must retry, never cache it as the old schema.
-func probeSettlementInvocationColumn(ctx context.Context, db interface {
-	QueryRow(ctx context.Context, query string, args ...any) pgx.Row
-}) (bool, error) {
-	var n int
-	if err := db.QueryRow(ctx, settlementSchemaProbeQuery, "invocation_id").Scan(&n); err != nil {
-		return false, err
-	}
-	return n > 0, nil
 }
 
 // Reservations modes of an organization (ADR-0001 §9). The consumer reads
@@ -297,21 +225,6 @@ type StreamConsumer struct {
 	outagePause  time.Duration
 	reclaimIdle  time.Duration
 	reclaimEvery time.Duration
-
-	// The settlement schema probe caches whether settlement_jobs carries
-	// the invocation_id column. The exact ON CONFLICT
-	// bytes must match the live schema: on a schema without the column a
-	// WHERE-qualified arbiter is invalid SQL (42703, the predicate
-	// references a missing column), while with the column present the partial
-	// unique indexes are only inferable from an arbiter carrying the
-	// matching predicate. Only a successful probe is cached — a transient
-	// probe failure propagates so the next delivery re-probes instead of
-	// sealing "old schema" forever and downgrading invoked events.
-	schemaMu                      sync.Mutex
-	schemaResolved                bool
-	schemaHasInvocationID         bool
-	schemaToolFactResolved        bool
-	schemaToolFactHasInvocationID bool
 }
 
 // redisXAckWrapper bridges *redis.Client's variadic XAck to our interface.
@@ -2075,66 +1988,36 @@ func (c *StreamConsumer) enrichRequestLogContent(ctx context.Context, tx InboxTx
 	return nil
 }
 
-// Tool-fact enrichment probes for the absent-children backfill path:
-//   - the coarse probe — the only valid form on a schema without the
-//     invocation_id column (a 42703 there fails the
-//     enrichment transaction); no supported installation reaches that
-//     state (the baseline always creates the column) — follow-up removal
-//     candidate;
-//   - the NULL-domain form, required with the identity column present:
-//     a minted sibling sharing the client request-id must never satisfy
-//     the legacy existence check and suppress genuine legacy facts.
-const (
-	toolCallsAbsentProbeCoarseQuery     = `SELECT 1 FROM tool_calls WHERE request_id = $1 AND org_id = $2 LIMIT 1`
-	toolCallsAbsentProbeNullDomainQuery = `SELECT 1 FROM tool_calls WHERE request_id = $1 AND org_id = $2 AND invocation_id IS NULL LIMIT 1`
-)
+// toolCallsAbsentProbeNullDomainQuery is the absent-children existence
+// probe for legacy deliveries: scoped to the NULL identity domain, because
+// a minted sibling sharing the client request-id must never satisfy the
+// legacy existence check and suppress genuine legacy facts.
+const toolCallsAbsentProbeNullDomainQuery = `SELECT 1 FROM tool_calls WHERE request_id = $1 AND org_id = $2 AND invocation_id IS NULL LIMIT 1`
 
 // enrichToolCallsIfAbsent replays the tool-call extraction for a
 // duplicate-invocation delivery whose children may be absent or partial.
 //
-// Identity split (invocation domain):
+// Identity split:
 //   - invocation-bearing deliveries skip the existence probe entirely:
 //     every entry inserts under its own ON CONFLICT arbiter, so a partially
 //     written prior attempt (an insert error rolls back its whole delivery
 //     transaction, but a replay must not trust that) can never suppress
 //     the missing names or occurrences — each replay re-inserts everything
 //     and the arbiter no-ops exactly the rows that already exist for THIS
-//     invocation. On a schema without the invocation_id column the
-//     original coarse probe and the
-//     legacy bytes are kept verbatim — its inserts are non-idempotent, so
-//     the probe stays their only dedupe (no supported installation reaches
-//     that state; follow-up removal candidate).
-//   - legacy deliveries keep the coarse probe — their inserts have no
-//     arbiter in any schema — scoped to the NULL domain (the baseline
-//     always creates the column). Existing rows are never read to infer an
-//     invocation (no
-//     guessed linkage); enrichment only replays THIS delivery's own
-//     retained sample. Existence is established only by a clean row or by
-//     pgx.ErrNoRows: any other probe error fails the enrichment (delivery
-//     error, no ack, redelivery) rather than being mistaken for absence.
+//     invocation.
+//   - legacy deliveries probe first — their inserts have no arbiter —
+//     scoped to the NULL domain. Existing rows are never read to infer an
+//     invocation (no guessed linkage); enrichment only replays THIS
+//     delivery's own retained sample. Existence is established only by a
+//     clean row or by pgx.ErrNoRows: any other probe error fails the
+//     enrichment (delivery error, no ack, redelivery) rather than being
+//     mistaken for absence.
 func (c *StreamConsumer) enrichToolCallsIfAbsent(ctx context.Context, tx InboxTx, ev requestEvent) error {
-	hasToolFactInvocation, err := c.toolFactInvocationSchemaTx(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("probe tool-fact invocation schema: %w", err)
-	}
 	if ev.invocationIDValue != nil {
-		if !hasToolFactInvocation {
-			var one int
-			switch err := tx.QueryRow(ctx, toolCallsAbsentProbeCoarseQuery, ev.requestID, ev.orgID).Scan(&one); {
-			case err == nil:
-				return nil
-			case !errors.Is(err, pgx.ErrNoRows):
-				return fmt.Errorf("probe tool_calls enrichment: %w", err)
-			}
-		}
 		return c.insertToolCalls(ctx, tx, ev.requestIDValue, ev.orgIDValue, ev.g2.taskIDStr, ev.modelUsed, ev.upstreamResponse, ev.invocationIDValue)
 	}
-	probe := toolCallsAbsentProbeCoarseQuery
-	if hasToolFactInvocation {
-		probe = toolCallsAbsentProbeNullDomainQuery
-	}
 	var one int
-	switch err := tx.QueryRow(ctx, probe, ev.requestID, ev.orgID).Scan(&one); {
+	switch err := tx.QueryRow(ctx, toolCallsAbsentProbeNullDomainQuery, ev.requestID, ev.orgID).Scan(&one); {
 	case err == nil:
 		return nil
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -2258,22 +2141,10 @@ func (c *StreamConsumer) insertScopeIntent(ctx context.Context, tx InboxTx, orgI
 	}
 	payloadBytes := scopeIntentPayload(sc, tokensIn, tokensOut, costUSD, resaleUSD, modelUsed)
 
-	// The invocation-domain statements carry invocation_id in their column
-	// list and are schema-self-evidencing (invalid without the column — a
-	// loud
-	// failure, never a silent downgrade). Only legacy-domain rows need the
-	// probe: their arbiter differs between the pre-invocation bytes and the
-	// partial unique index.
-	var plainStmt, withAllowanceStmt string
-	if invocation == nil {
-		hasColumn, perr := c.settlementInvocationSchemaTx(ctx, tx)
-		if perr != nil {
-			return fmt.Errorf("probe settlement schema for legacy intent: %w", perr)
-		}
-		plainStmt, withAllowanceStmt = settlementIntentStatements(hasColumn, nil)
-	} else {
-		plainStmt, withAllowanceStmt = settlementIntentStatements(false, invocation)
-	}
+	// The statement shape follows the event's identity domain: legacy
+	// events take the NULL-domain partial arbiter, invoked events the
+	// invocation-domain arbiter (see settlementIntentStatements).
+	plainStmt, withAllowanceStmt := settlementIntentStatements(invocation)
 
 	// Both statement families bind the same prefix (identity columns, then
 	// kind and the two amount renderings, then the payload); the allowance
@@ -2336,15 +2207,9 @@ func (c *StreamConsumer) insertPendingPriceIntent(ctx context.Context, tx InboxT
 		return nil
 	}
 	payload := pendingPricePayload(ev)
-	stmt := pendingPriceIntentStatement(true, ev.invocationIDValue)
+	stmt := pendingPriceIntentStatement(ev.invocationIDValue)
 	args := []any{ev.orgID, ev.requestID}
-	if ev.invocationIDValue == nil {
-		hasColumn, perr := c.settlementInvocationSchemaTx(ctx, tx)
-		if perr != nil {
-			return fmt.Errorf("probe settlement schema for pending_price intent: %w", perr)
-		}
-		stmt = pendingPriceIntentStatement(hasColumn, nil)
-	} else {
+	if ev.invocationIDValue != nil {
 		args = append(args, ev.invocationIDValue)
 	}
 	args = append(args, ChargeKindPendingPrice, payload)
@@ -2356,8 +2221,8 @@ func (c *StreamConsumer) insertPendingPriceIntent(ctx context.Context, tx InboxT
 
 // settlementExistingAmountQuery reads the amount of an already-known
 // settlement identity for the conflict diagnostic. The invocation-domain
-// variant matches on the minted identity; the plain variant serves both
-// legacy domains (a plain SELECT needs no index inference).
+// variant matches on the minted identity; the plain variant serves the
+// legacy NULL domain (a plain SELECT needs no index inference).
 const settlementExistingAmountQuery = `SELECT amount_micro_usd FROM settlement_jobs
 	WHERE org_id = $1 AND request_id = $2 AND charge_kind = $3`
 const settlementExistingAmountInvocationQuery = `SELECT amount_micro_usd FROM settlement_jobs

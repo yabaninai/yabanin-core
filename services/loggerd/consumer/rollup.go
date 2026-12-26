@@ -94,6 +94,11 @@ WHERE rl.home_region = current_setting('app.region', true)
   AND COALESCE(rl.ab_group, '') <> 'shadow'
 GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`
 
+// rollupInsertLabelsPolicy restricts the label rollup to each org's
+// configured rollup_keys (label_policies.policy->'rollup_keys'), falling
+// back to the default keys bound as $3 for orgs without a policy row.
+// label_policies ships in the baseline schema, so the statement references
+// it unconditionally.
 const rollupInsertLabelsPolicy = `INSERT INTO label_rollup_hourly (
     home_region, org_id, hour, key, value,
     requests, tokens_in, tokens_out, cache_read_tokens, cost_usd, unpriced_requests, legacy_rows,
@@ -111,25 +116,6 @@ WHERE rl.home_region = current_setting('app.region', true)
   AND rl.org_id IS NOT NULL
   AND COALESCE(rl.ab_group, '') <> 'shadow'
   AND kv.key = ANY(ARRAY(SELECT jsonb_array_elements_text(COALESCE((SELECT lp.policy->'rollup_keys' FROM label_policies lp WHERE lp.org_id = rl.org_id), $3::jsonb))))
-GROUP BY 1, 2, 3, 4, 5`
-
-const rollupInsertLabelsDefault = `INSERT INTO label_rollup_hourly (
-    home_region, org_id, hour, key, value,
-    requests, tokens_in, tokens_out, cache_read_tokens, cost_usd, unpriced_requests, legacy_rows,
-    errors, retried_requests, fallback_requests, cache_hits)
-SELECT current_setting('app.region', true),
-       rl.org_id,
-       date_trunc('hour', rl.created_at),
-       kv.key,
-       kv.value,
-       ` + rollupAgg + `
-FROM request_logs rl
-CROSS JOIN LATERAL jsonb_each_text(rl.labels) kv
-WHERE rl.home_region = current_setting('app.region', true)
-  AND rl.created_at >= $1 AND rl.created_at < $2
-  AND rl.org_id IS NOT NULL
-  AND COALESCE(rl.ab_group, '') <> 'shadow'
-  AND kv.key = ANY(ARRAY(SELECT jsonb_array_elements_text($3::jsonb)))
 GROUP BY 1, 2, 3, 4, 5`
 
 // RefreshWindow rewrites [from, to) for the current region. skipped is true
@@ -163,34 +149,35 @@ func (r *RollupRefresher) RefreshWindow(ctx context.Context, from, to time.Time)
 	if !got {
 		return true, nil
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM analytics_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
-		return false, fmt.Errorf("rollup delete hourly: %w", err)
+	return false, r.rebuildWindow(ctx, tx, from, to)
+}
+
+// rebuildWindow rewrites the rollup rows for [from, to) on a transaction
+// that already holds the advisory lock, then commits it: the previous
+// window rows are deleted and rebuilt from request_logs. The label rollup
+// restricts each org's keys to its configured rollup_keys; $3 is the
+// default-key fallback for orgs without a label_policies row.
+func (r *RollupRefresher) rebuildWindow(ctx context.Context, tx rollupTx, from, to time.Time) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM analytics_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
+		return fmt.Errorf("rollup delete hourly: %w", err)
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM label_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
-		return false, fmt.Errorf("rollup delete labels: %w", err)
+	if _, err := tx.Exec(ctx, `DELETE FROM label_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
+		return fmt.Errorf("rollup delete labels: %w", err)
 	}
-	if _, err = tx.Exec(ctx, rollupInsertHourly, from, to); err != nil {
-		return false, fmt.Errorf("rollup insert hourly: %w", err)
+	if _, err := tx.Exec(ctx, rollupInsertHourly, from, to); err != nil {
+		return fmt.Errorf("rollup insert hourly: %w", err)
 	}
 	keys, err := json.Marshal(labels.DefaultPolicy().RollupKeys)
 	if err != nil {
-		return false, err
+		return err
 	}
-	var hasPolicies bool
-	if err = tx.QueryRow(ctx, "SELECT to_regclass('public.label_policies') IS NOT NULL").Scan(&hasPolicies); err != nil {
-		return false, fmt.Errorf("rollup policies: %w", err)
-	}
-	labelSQL := rollupInsertLabelsDefault
-	if hasPolicies {
-		labelSQL = rollupInsertLabelsPolicy
-	}
-	if _, err = tx.Exec(ctx, labelSQL, from, to, keys); err != nil {
-		return false, fmt.Errorf("rollup insert labels: %w", err)
+	if _, err = tx.Exec(ctx, rollupInsertLabelsPolicy, from, to, keys); err != nil {
+		return fmt.Errorf("rollup insert labels: %w", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("rollup commit: %w", err)
+		return fmt.Errorf("rollup commit: %w", err)
 	}
-	return false, nil
+	return nil
 }
 
 // Backfill rewrites [from, to) in one-day chunks.

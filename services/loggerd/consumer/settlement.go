@@ -96,36 +96,10 @@ const (
 	// replicas work the same queue without colliding; the subquery locks
 	// exactly the rows the outer UPDATE takes. The CTE re-ordering gives a
 	// deterministic execution order (creation order): UPDATE ... RETURNING
-	// alone makes no row-order promise.
+	// alone makes no row-order promise. The projection carries
+	// invocation_id so the resale deduction keys its idempotency on the
+	// billed invocation rather than the shared client request id.
 	claimReadyJobsQuery = `WITH claimed AS (
-			UPDATE settlement_jobs SET
-				status = 'processing',
-				attempts = attempts + 1,
-				lease_until = now() + make_interval(secs => $1),
-				updated_at = now()
-			WHERE id IN (
-				SELECT id FROM settlement_jobs
-				WHERE status IN ('pending', 'retry') AND next_attempt_at <= now()
-				ORDER BY created_at, id
-				LIMIT $2
-				FOR UPDATE SKIP LOCKED
-			)
-			RETURNING id, org_id, request_id, charge_kind, amount_micro_usd, amount_cents, payload, attempts
-		)
-		SELECT id, org_id, request_id, charge_kind, amount_micro_usd, amount_cents, payload, attempts
-		FROM claimed
-		ORDER BY id`
-
-	// claimReadyJobsQueryInvocation is the invocation-aware projection: same
-	// lease
-	// semantics, plus the invocation identity so the resale deduction can
-	// key its idempotency on the billed invocation rather than the shared
-	// client request id. Picked by probe (settlementInvocationSchema);
-	// schemas without the invocation_id column keep the legacy projection
-	// above (no supported installation reaches that state — the baseline
-	// always creates the column; the legacy projection is a follow-up
-	// removal candidate).
-	claimReadyJobsQueryInvocation = `WITH claimed AS (
 			UPDATE settlement_jobs SET
 				status = 'processing',
 				attempts = attempts + 1,
@@ -416,10 +390,6 @@ type SettlementWorker struct {
 	lastCleanup  time.Time
 	lastSettled  time.Time
 	cleanupNower func() time.Time
-
-	invocationMu       sync.Mutex
-	invocationResolved bool
-	hasInvocationCol   bool
 }
 
 // NewSettlementWorker builds the worker over a database pool, the credit
@@ -743,20 +713,7 @@ func (w *SettlementWorker) expirePendingPrice(ctx context.Context) {
 }
 
 func (w *SettlementWorker) claimBatch(ctx context.Context) ([]settlementJob, error) {
-	// Resolve the claim projection BEFORE claiming anything: a transient
-	// probe failure must not claim under an unknown schema — the legacy
-	// projection drops invocation_id and would settle invoked jobs under
-	// the shared request identity. The probe runs on the pool with no
-	// transaction held; only its successful result is cached.
-	withInvocation, err := w.settlementInvocationSchema(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("resolve settlement schema before claim: %w", err)
-	}
-	query := claimReadyJobsQuery
-	if withInvocation {
-		query = claimReadyJobsQueryInvocation
-	}
-	rows, err := w.db.Query(ctx, query, w.cfg.LeaseTTL.Seconds(), w.cfg.BatchSize)
+	rows, err := w.db.Query(ctx, claimReadyJobsQuery, w.cfg.LeaseTTL.Seconds(), w.cfg.BatchSize)
 	if err != nil {
 		return nil, fmt.Errorf("claim settlement jobs: %w", err)
 	}
@@ -766,11 +723,7 @@ func (w *SettlementWorker) claimBatch(ctx context.Context) ([]settlementJob, err
 	for rows.Next() {
 		var job settlementJob
 		var amountMicro int64
-		if withInvocation {
-			if err := rows.Scan(&job.ID, &job.OrgID, &job.RequestID, &job.ChargeKind, &amountMicro, &job.AmountCents, &job.Payload, &job.Attempts, &job.InvocationID); err != nil {
-				return nil, fmt.Errorf("scan settlement job: %w", err)
-			}
-		} else if err := rows.Scan(&job.ID, &job.OrgID, &job.RequestID, &job.ChargeKind, &amountMicro, &job.AmountCents, &job.Payload, &job.Attempts); err != nil {
+		if err := rows.Scan(&job.ID, &job.OrgID, &job.RequestID, &job.ChargeKind, &amountMicro, &job.AmountCents, &job.Payload, &job.Attempts, &job.InvocationID); err != nil {
 			return nil, fmt.Errorf("scan settlement job: %w", err)
 		}
 		job.AmountMicro = money.MicroUSD(amountMicro)
@@ -778,25 +731,6 @@ func (w *SettlementWorker) claimBatch(ctx context.Context) ([]settlementJob, err
 		jobs = append(jobs, job)
 	}
 	return jobs, rows.Err()
-}
-
-// settlementInvocationSchema resolves (per worker) whether the claim may
-// project invocation_id. It shares the stream consumer's probe query so
-// both surfaces agree on the live schema within one process. Only a
-// successful probe is cached; a transient failure propagates and the next
-// tick re-probes — no job is ever claimed under an unknown schema.
-func (w *SettlementWorker) settlementInvocationSchema(ctx context.Context) (bool, error) {
-	w.invocationMu.Lock()
-	defer w.invocationMu.Unlock()
-	if w.invocationResolved {
-		return w.hasInvocationCol, nil
-	}
-	has, err := probeSettlementInvocationColumn(ctx, w.db)
-	if err != nil {
-		return false, err
-	}
-	w.invocationResolved, w.hasInvocationCol = true, has
-	return has, nil
 }
 
 // executeJob runs one claimed job and records the outcome. Only a committed

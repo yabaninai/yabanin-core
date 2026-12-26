@@ -103,7 +103,7 @@ func TestFailedDeliverySettlementBoundary(t *testing.T) {
 		require.Len(t, jobs, 1, "exactly one durable work item: the visibility record")
 		require.Contains(t, jobs[0].query, "VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)",
 			"no amount literals: never billed, never a confirmed zero")
-		require.Contains(t, jobs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
+		require.Contains(t, jobs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING",
 			"the (org, request, kind) identity makes a redelivery re-insert nothing")
 		require.Equal(t, "org-n06p4", jobs[0].args[0])
 		require.Equal(t, "req-n06p4-unknown", jobs[0].args[1])
@@ -130,7 +130,7 @@ func TestFailedDeliverySettlementBoundary(t *testing.T) {
 
 		charges := n06p4ExecsByArgValue(execs, ChargeKindResaleDeduction)
 		require.Len(t, charges, 1, "the priced prefix is billable exactly once")
-		require.Contains(t, charges[0].query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING")
+		require.Contains(t, charges[0].query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING")
 		require.Equal(t, int64(12), charges[0].args[3], "exact cents projection")
 		require.Equal(t, int64(120000), charges[0].args[4], "exact micro amount (AF-05)")
 

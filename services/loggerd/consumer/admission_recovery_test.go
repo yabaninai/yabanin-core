@@ -48,8 +48,6 @@ func TestAdmissionRecoveryBatchPastInvalidFact(t *testing.T) {
 	delivery := &mockDB{
 		QueryRowFn: func(_ context.Context, q string, _ ...any) pgx.Row {
 			switch {
-			case strings.Contains(q, "information_schema"):
-				return &fakeRow{vals: []any{1}}
 			case strings.Contains(q, "FROM request_admissions"):
 				return &fakeRow{vals: []any{org, "admitted"}}
 			case strings.Contains(q, "FROM request_terminal_facts"):
@@ -167,7 +165,7 @@ func TestAdmissionRecoveryLockedRowCannotConsumeWorkerContext(t *testing.T) {
 	defer cancel()
 	workerDeadline, _ := workerCtx.Deadline()
 	holdingLock := true
-	route := admissionRow(1, &fakeRow{vals: []any{ev.OrgID, "admitted"}}, chargedTerminalFacts())
+	route := admissionRow(&fakeRow{vals: []any{ev.OrgID, "admitted"}}, chargedTerminalFacts())
 	db := &mockDB{QueryRowFn: func(ctx context.Context, q string, args ...any) pgx.Row {
 		if holdingLock && strings.Contains(q, "FROM request_admissions") {
 			deadline, ok := ctx.Deadline()

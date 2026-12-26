@@ -63,7 +63,7 @@ func (k attemptParentKey) Scan(dest ...any) error { *(dest[0].(*int64)) = int64(
 func TestAttemptCaptureLoggerSealsCommittedFactsNotWire(t *testing.T) {
 	facts := chargedTerminalFacts()
 	facts["attempt_capture_v1"] = `{"dispatched":1,"lifecycle_complete":true,"records":[{"ordinal":1,"hop":1,"pass":1,"candidate_id":"alpha","provider":"openai","model_requested":"alpha","outcome":"executed","no_send":false,"http_status":200,"termination":"completed","error_class":"","start_ms":1,"first_byte_ms":3,"end_ms":9}]}`
-	admission := admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, facts)
+	admission := admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, facts)
 	db := &mockDB{}
 	db.BeginTxFn = func(context.Context) (InboxTx, error) {
 		return &attemptDeliveryTx{&mockTx{parent: db, pending: map[string]bool{}}}, nil

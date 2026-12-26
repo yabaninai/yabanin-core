@@ -58,7 +58,7 @@ func TestAdmittedFactsVerificationParks(t *testing.T) {
 			var mu sync.Mutex
 			execQueries := []string{}
 			db := &mockDB{
-				QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, tt.facts),
+				QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, tt.facts),
 				ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 					mu.Lock()
 					execQueries = append(execQueries, q)
@@ -107,7 +107,7 @@ func TestUnadmittedNonCacheTerminalParks(t *testing.T) {
 			var mu sync.Mutex
 			execQueries := []string{}
 			db := &mockDB{
-				QueryRowFn: admissionRow(1, nil, nil), // no admission row
+				QueryRowFn: admissionRow(nil, nil), // no admission row
 				ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 					mu.Lock()
 					execQueries = append(execQueries, q)
@@ -150,7 +150,7 @@ func TestAdmissionSchemaMissingSurfaces(t *testing.T) {
 // admission was never marked delivered.
 func TestAdmissionTransitionFailurePropagates(t *testing.T) {
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			if strings.Contains(q, "UPDATE request_admissions") {
 				return pgconn.CommandTag{}, errors.New("transition blown")
@@ -163,99 +163,6 @@ func TestAdmissionTransitionFailurePropagates(t *testing.T) {
 	require.ErrorContains(t, err, "transition admission")
 }
 
-// The settlement schema probe for legacy intents must run on the delivery
-// transaction, not the pool: at MaxConns=1 a pool-level probe deadlocks
-// on the connection the caller already holds. The pool surface here fails
-// the test if it is ever probed; the tx surface answers.
-func TestLegacyProbeUsesDeliveryTransactionNotPool(t *testing.T) {
-	poolProbed := false
-	db := &mockDB{
-		QueryRowFn: func(_ context.Context, query string, _ ...any) pgx.Row {
-			if strings.Contains(query, "information_schema.columns") {
-				poolProbed = true
-				t.Errorf("schema probe reached the pool while a delivery transaction was open")
-			}
-			return errRow{err: pgx.ErrNoRows}
-		},
-	}
-	db.BeginTxFn = func(_ context.Context) (InboxTx, error) {
-		return &probeServingTx{parent: db}, nil
-	}
-	c := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
-	msg := invocationChargedMsg("44-1")
-	delete(msg.Values, "invocation_id")
-	require.NoError(t, c.processMessage(context.Background(), msg))
-	assert.False(t, poolProbed)
-}
-
-// probeServingTx is a delivery transaction whose row reads answer only
-// the settlement schema probe (as a legacy schema without the invocation column) and fail anything else — a
-// single-connection control proving the probe ran inside the tx.
-type probeServingTx struct {
-	parent *mockDB
-}
-
-func (t *probeServingTx) Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error) {
-	return t.parent.Exec(ctx, query, args...)
-}
-
-func (t *probeServingTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
-	if strings.Contains(query, "information_schema.columns") {
-		return &fakeRow{vals: []any{0}}
-	}
-	return errRow{err: context.Canceled}
-}
-
-func (t *probeServingTx) Commit(context.Context) error   { return nil }
-func (t *probeServingTx) Rollback(context.Context) error { return nil }
-
-// A transient probe failure must propagate (delivery error, retry later)
-// and must not resolve the schema: the retried delivery probes again and,
-// once the probe succeeds, picks the matching legacy arbiter.
-func TestProbeTimeoutThenSuccessIsNotCachedAsOldSchema(t *testing.T) {
-	var mu sync.Mutex
-	probeCalls := 0
-	var intentQueries []string
-	db := &mockDB{
-		QueryRowFn: func(_ context.Context, query string, _ ...any) pgx.Row {
-			if strings.Contains(query, "information_schema.columns") {
-				mu.Lock()
-				defer mu.Unlock()
-				probeCalls++
-				if probeCalls == 1 {
-					return errRow{err: context.Canceled}
-				}
-				return &fakeRow{vals: []any{0}}
-			}
-			return errRow{err: pgx.ErrNoRows}
-		},
-		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
-			if strings.Contains(q, "INSERT INTO settlement_jobs") {
-				mu.Lock()
-				intentQueries = append(intentQueries, q)
-				mu.Unlock()
-			}
-			return pgconn.NewCommandTag("INSERT 0 1"), nil
-		},
-	}
-	c := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
-	msg := invocationChargedMsg("45-1")
-	delete(msg.Values, "invocation_id")
-
-	err := c.processMessage(context.Background(), msg)
-	require.Error(t, err, "a transient probe failure must fail the delivery")
-	require.ErrorIs(t, err, context.Canceled, "the probe error propagates unwrapped-as-park")
-	require.NotErrorIs(t, err, errUnadmittedTerminal, "a probe failure is never a park")
-
-	require.NoError(t, c.processMessage(context.Background(), msg), "the retried delivery probes again and succeeds")
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, 2, probeCalls, "the failed probe was not cached")
-	require.NotEmpty(t, intentQueries, "the successful delivery records its charge intent")
-	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
-		"the successful probe picks the bare legacy arbiter")
-}
-
 // The resolve reason names the path that made the admission durable: a
 // live stream delivery resolves 'event_delivered'; the same event replayed
 // through the facts-recovery policy resolves 'recovered_from_facts'. The
@@ -266,7 +173,7 @@ func TestAdmissionResolveReasonBindsDeliveryPolicy(t *testing.T) {
 		var mu sync.Mutex
 		reasons := []string{}
 		db := &mockDB{
-			QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+			QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 			ExecFn: func(_ context.Context, q string, args ...any) (pgconn.CommandTag, error) {
 				if strings.Contains(q, "UPDATE request_admissions") && len(args) > 0 {
 					if reason, ok := args[0].(string); ok {
@@ -301,7 +208,7 @@ func TestDuplicateInvocationReplayResolvesOnceAndNeverRecharges(t *testing.T) {
 	var mu sync.Mutex
 	transitions, intents := 0, 0
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
