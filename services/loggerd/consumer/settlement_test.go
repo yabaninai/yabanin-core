@@ -41,6 +41,10 @@ func (r *fakeRows) Scan(dest ...any) error {
 		switch v := d.(type) {
 		case *string:
 			*v = row[j].(string)
+		case **string:
+			if s, ok := row[j].(string); ok {
+				*v = &s
+			}
 		case *int64:
 			*v = row[j].(int64)
 		case *int32:
@@ -217,6 +221,78 @@ func newUnitWorker(db SettlementDB) *SettlementWorker {
 		BackoffBase: time.Millisecond,
 		BackoffMax:  5 * time.Millisecond,
 	})
+}
+
+// claimRecordDB serves canned claim rows and records the claim statement.
+type claimRecordDB struct {
+	*fakeSettlementDB
+
+	mu      sync.Mutex
+	queries []string
+	args    [][]any
+	rows    *fakeRows
+}
+
+func (f *claimRecordDB) Query(_ context.Context, query string, args ...any) (pgx.Rows, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = append(f.queries, query)
+	f.args = append(f.args, args)
+	return f.rows, nil
+}
+
+// QueryRow records too: a schema probe re-added before the claim would ride
+// this surface, so the one-statement count must cover both surfaces.
+func (f *claimRecordDB) QueryRow(_ context.Context, query string, args ...any) pgx.Row {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = append(f.queries, query)
+	f.args = append(f.args, args)
+	return &fakeRow{vals: []any{int64(0)}}
+}
+
+// The claim is the settlement queue's only lease write: it must issue the
+// invocation-keyed projection with the lease binds, scan the billed
+// identity through (the resale deduction keys its idempotency on it), and
+// run no other statement — there is no schema probe on this path.
+func TestClaimBatchIssuesInvocationProjectionAndScansIdentity(t *testing.T) {
+	inv := "ac4243ad-e481-4194-bf32-000000000601"
+	db := &claimRecordDB{
+		fakeSettlementDB: &fakeSettlementDB{},
+		rows: &fakeRows{vals: [][]any{{
+			int64(7), "org-n06", "req-claim-1", ChargeKindResaleDeduction,
+			int64(15000), int64(15), []byte(`{"k":1}`), int32(2), inv,
+		}}},
+	}
+	w := newUnitWorker(db).WithConfig(SettlementConfig{BatchSize: 5, LeaseTTL: time.Minute})
+
+	jobs, err := w.claimBatch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	job := jobs[0]
+	assert.Equal(t, int64(7), job.ID)
+	assert.Equal(t, "org-n06", job.OrgID)
+	assert.Equal(t, "req-claim-1", job.RequestID)
+	assert.Equal(t, ChargeKindResaleDeduction, job.ChargeKind)
+	assert.Equal(t, money.MicroUSD(15000), job.AmountMicro)
+	assert.Equal(t, int64(15), job.AmountCents)
+	assert.Equal(t, int32(2), job.Attempts)
+	require.NotNil(t, job.InvocationID, "the billed identity is scanned through")
+	assert.Equal(t, inv, *job.InvocationID)
+
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	require.Len(t, db.queries, 1, "exactly one statement: the claim itself, no schema probe")
+	require.NotEmpty(t, db.args)
+	assert.NotContains(t, db.queries[0], "information_schema")
+	assert.Contains(t, db.queries[0], "FOR UPDATE SKIP LOCKED",
+		"replicas lease the same queue without colliding")
+	assert.Contains(t, db.queries[0], "status IN ('pending', 'retry')",
+		"only executable work is claimable")
+	assert.Contains(t, db.queries[0], "invocation_id",
+		"the claim projects the billed identity")
+	assert.InDelta(t, 60.0, db.args[0][0].(float64), 1e-9, "the lease TTL binds in seconds")
+	assert.Equal(t, 5, db.args[0][1], "the batch limit binds")
 }
 
 // ---- classifyFailure matrix: transient ≠ terminal ----
