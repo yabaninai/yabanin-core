@@ -50,14 +50,9 @@ func (t *ppCaptureTx) Exec(_ context.Context, query string, args ...any) (pgconn
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }
 
-func (t *ppCaptureTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
-	// The only legitimate row read on this surface is the settlement
-	// schema probe (legacy intents resolve their arbiter through the
-	// delivery transaction). Answer it as a legacy schema (no invocation column); anything
-	// else remains a hard failure.
-	if strings.Contains(query, "information_schema.columns") {
-		return &fakeRow{vals: []any{0}}
-	}
+func (t *ppCaptureTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	// No row read is legitimate on this surface: the intent writes are
+	// blind inserts and the old settlement schema probe is retired.
 	return &fakeTxRow{err: context.Canceled}
 }
 func (t *ppCaptureTx) Commit(context.Context) error   { return nil }
@@ -116,7 +111,7 @@ func TestPendingPriceInterruptionCorpus(t *testing.T) {
 		require.Contains(t, e.query, "INSERT INTO settlement_jobs")
 		require.Contains(t, e.query, "VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)",
 			"the record carries no amount: never billed, never a confirmed zero")
-		require.Contains(t, e.query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
+		require.Contains(t, e.query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING",
 			"the (org, request, kind) identity makes a redelivery re-insert nothing")
 		require.Equal(t, "org-n06", e.args[0])
 		require.Equal(t, "req-pp-1", e.args[1])
@@ -216,7 +211,7 @@ func TestPendingPriceInterruptionCorpus(t *testing.T) {
 			plan[0], 10, 20, 0.012, 0.012, "stub-model"))
 		execs := tx.recorded()
 		require.Len(t, execs, 1)
-		require.Contains(t, execs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING")
+		require.Contains(t, execs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING")
 		require.Equal(t, "org-n06", execs[0].args[0])
 		require.Equal(t, ev.requestID, execs[0].args[1])
 		require.Equal(t, ChargeKindResaleDeduction, execs[0].args[2])
@@ -226,8 +221,8 @@ func TestPendingPriceInterruptionCorpus(t *testing.T) {
 		// The pending_price insert statement cannot produce a charge (amount
 		// literals 0,0) and the charge insert cannot land as pending_price
 		// (status literal 'pending'): the two identities cannot merge.
-		require.Contains(t, pendingPriceIntentQuery, "'pending_price'")
-		require.NotContains(t, settlementIntentQuery, "pending_price")
+		require.Contains(t, pendingPriceIntentLegacyPartialQuery, "'pending_price'")
+		require.NotContains(t, settlementIntentLegacyPartialQuery, "pending_price")
 	})
 
 	t.Run("pending_price is non-claimable and expires to 'unknown', never to a charge", func(t *testing.T) {

@@ -339,7 +339,7 @@ func TestN06P4UnknownStaysVisibleThroughCancelAndLateUsage(t *testing.T) {
 	for _, p := range pending {
 		require.Contains(t, p.query, "0, 0, 'pending_price'",
 			"amount literals stay 0,0 — never billed, never a confirmed zero")
-		require.Contains(t, p.query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
+		require.Contains(t, p.query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING",
 			"the duplicate lands on the same identity, not a second row")
 	}
 	require.Empty(t, n06p4ExecsByArgValue(execs, ChargeKindResaleDeduction),

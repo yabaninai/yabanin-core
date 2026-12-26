@@ -182,7 +182,7 @@ func TestUpstreamErrorAbsorbedIsNeverBilledAtDelivery(t *testing.T) {
 		require.Len(t, jobs, 1, "absorb never masks an unknown cost — the visibility record still commits")
 		require.Contains(t, jobs[0].query, "VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)",
 			"no amount literals: never billed, never a confirmed zero")
-		require.Contains(t, jobs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING")
+		require.Contains(t, jobs[0].query, "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING")
 		require.Equal(t, ChargeKindPendingPrice, jobs[0].args[2])
 		assert.Empty(t, n06p4ExecsByArgValue(execs, ChargeKindResaleDeduction),
 			"an unknown price never produces a wallet charge intent, absorbed or not")

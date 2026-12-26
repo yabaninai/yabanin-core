@@ -89,7 +89,7 @@ func (w *packServiceWrites) snapshot() (intents, logs [][]any, transitions int) 
 func newPackServiceDelivery(t *testing.T, ev eventpublisher.Event) (*StreamConsumer, *packServiceWrites) {
 	t.Helper()
 	writes := &packServiceWrites{}
-	db := &mockDB{QueryRowFn: admissionRow(1, &fakeRow{vals: []any{ev.OrgID, "admitted"}}, terminalFactsOf(t, ev)), ExecFn: writes.exec}
+	db := &mockDB{QueryRowFn: admissionRow(&fakeRow{vals: []any{ev.OrgID, "admitted"}}, terminalFactsOf(t, ev)), ExecFn: writes.exec}
 	return NewWithCreditStore(&mockRedis{}, db, "events", silentLogger(), credits.NewStore(nil, silentLogger())), writes
 }
 

@@ -27,7 +27,7 @@ func TestFactsRowBeforeReceiptStillVerifies(t *testing.T) {
 	var mu sync.Mutex
 	var intents, logs, transitions int
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, facts),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, facts),
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()

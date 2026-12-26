@@ -120,7 +120,7 @@ func TestProcessMessage_RequestInvalid_DuplicateDeliverySkipped(t *testing.T) {
 func TestProcessMessage_RequestInvalid_InvocationClaimParks(t *testing.T) {
 	rc := &refusalRowCapture{}
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, nil, nil),
+		QueryRowFn: admissionRow(nil, nil),
 		ExecFn:     rc.execFn,
 	}
 	consumer := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
@@ -142,7 +142,7 @@ func TestProcessMessage_RequestInvalid_PaidHistoryNotSuppressed(t *testing.T) {
 		// The paid dispatch's admission and its stored terminal facts: the
 		// first terminal delivery of an admitted invocation must compare
 		// against the authoritative facts row.
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 		ExecFn:     rc.execFn,
 	}
 	consumer := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))

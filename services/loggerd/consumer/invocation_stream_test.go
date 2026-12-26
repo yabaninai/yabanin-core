@@ -171,13 +171,11 @@ func terminalFactsRow(facts map[string]any) *fakeRow {
 }
 
 // admissionRow returns a strict query fixture for an initially empty enrichment ledger.
-func admissionRow(schemaCols int, admission *fakeRow, facts map[string]any) func(context.Context, string, ...any) pgx.Row {
+func admissionRow(admission *fakeRow, facts map[string]any) func(context.Context, string, ...any) pgx.Row {
 	id := identityFromFacts(facts)
 	terminalFacts := terminalFactsRow(facts)
 	return func(_ context.Context, query string, args ...any) pgx.Row {
 		switch {
-		case strings.Contains(query, "information_schema.columns"):
-			return &fakeRow{vals: []any{schemaCols}}
 		case strings.Contains(query, "FROM organizations"):
 			return &fakeRow{vals: []any{"off"}}
 		case strings.Contains(query, "FROM request_admissions"):
@@ -257,7 +255,7 @@ func TestInvocationAdmissionBindingParks(t *testing.T) {
 			var mu sync.Mutex
 			execQueries := []string{}
 			db := &mockDB{
-				QueryRowFn: admissionRow(1, tt.admission, nil), // parks precede any facts lookup
+				QueryRowFn: admissionRow(tt.admission, nil), // parks precede any facts lookup
 				ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 					mu.Lock()
 					execQueries = append(execQueries, q)
@@ -287,7 +285,7 @@ func TestCacheHitWithoutAdmissionRecordsInvocationHistory(t *testing.T) {
 	var logArgs [][]any
 	var intentInserts int
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, nil, nil), // probe: invocation column present; admission: no rows; cache hit needs no facts
+		QueryRowFn: admissionRow(nil, nil), // probe: invocation column present; admission: no rows; cache hit needs no facts
 		ExecFn: func(_ context.Context, q string, a ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -327,7 +325,7 @@ func TestDuplicateInvocationEnrichesWithoutRecharge(t *testing.T) {
 	var intentInserts int
 	var transitions int
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -378,7 +376,7 @@ func TestDuplicateInvocationProbeFailureFailsDelivery(t *testing.T) {
 			if strings.Contains(q, "FROM policy_decisions") {
 				return &errorRow{} // a generic failure, NOT ErrNoRows
 			}
-			return admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts())(ctx, q, args...)
+			return admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts())(ctx, q, args...)
 		},
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
@@ -417,7 +415,7 @@ func TestChargedInvocationDeliversWithAdmissionTransition(t *testing.T) {
 	var intentQueries []string
 	var transitions int
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -442,7 +440,8 @@ func TestChargedInvocationDeliversWithAdmissionTransition(t *testing.T) {
 }
 
 // A legacy event (absent invocation_id) never touches the admission table,
-// keeps the legacy row bytes and the bare legacy intent arbiter.
+// keeps the legacy row bytes and the NULL-domain partial legacy intent
+// arbiter (matching uniq_settlement_jobs_request_legacy).
 func TestLegacyEventSkipsAdmissionBinding(t *testing.T) {
 	var mu sync.Mutex
 	var logSQL string
@@ -452,10 +451,6 @@ func TestLegacyEventSkipsAdmissionBinding(t *testing.T) {
 		QueryRowFn: func(_ context.Context, query string, _ ...any) pgx.Row {
 			if strings.Contains(query, "FROM request_admissions") {
 				seenAdmissionLookup = true
-			}
-			if strings.Contains(query, "information_schema.columns") {
-				// Legacy probe answer: no invocation column, so the bare legacy arbiter.
-				return &fakeRow{vals: []any{0}}
 			}
 			return errRow{err: pgx.ErrNoRows}
 		},
@@ -482,8 +477,8 @@ func TestLegacyEventSkipsAdmissionBinding(t *testing.T) {
 	require.NotEmpty(t, logSQL)
 	assert.NotContains(t, logSQL, "invocation_id", "legacy row bytes are unchanged")
 	require.NotEmpty(t, intentQueries)
-	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
-		"legacy intent bytes stay on the bare legacy arbiter when the probe reports no column")
+	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, request_id, charge_kind) WHERE invocation_id IS NULL DO NOTHING",
+		"legacy intent bytes keep the partial arbiter inferable from uniq_settlement_jobs_request_legacy")
 }
 
 // A voided admission still parks on the failed-event handler, and the
@@ -497,7 +492,7 @@ func TestFailedEventAdmissionBindingMirrorsComplete(t *testing.T) {
 	var mu sync.Mutex
 	var wroteLog bool
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-other", "admitted"}}, nil), // org conflict parks before facts
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-other", "admitted"}}, nil), // org conflict parks before facts
 		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -524,7 +519,7 @@ func TestFailedEventAdmissionBindingMirrorsComplete(t *testing.T) {
 // identity.
 func TestWrongKeyLookupFailsInsteadOfPassing(t *testing.T) {
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, chargedTerminalFacts()),
 	}
 	c := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
 
@@ -538,7 +533,7 @@ func TestWrongKeyLookupFailsInsteadOfPassing(t *testing.T) {
 	// lookup binds the event's org, which differs from the configured
 	// scenario identity.
 	siblingDB := &mockDB{
-		QueryRowFn: admissionRow(1, &fakeRow{vals: []any{"org-sibling", "admitted"}}, chargedTerminalFacts()),
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-sibling", "admitted"}}, chargedTerminalFacts()),
 	}
 	siblingConsumer := NewWithCreditStore(&mockRedis{}, siblingDB, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
 	sibling := invocationChargedMsg("37-2")
