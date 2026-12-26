@@ -97,7 +97,7 @@ func TestDeductOnceMicroClosedPoolFailsBeforeTransaction(t *testing.T) {
 	pool.Close()
 	_, poolErr := pool.Acquire(ctx)
 	require.Error(t, poolErr)
-	err = NewStore(pool, nil).deductOnceMicro(ctx, "org-credit", money.MicroUSD(1), "request-credit", "", nil, false)
+	err = NewStore(pool, nil).deductOnceMicro(ctx, "org-credit", money.MicroUSD(1), "request-credit", "", nil)
 	require.ErrorIs(t, err, poolErr)
 	require.ErrorContains(t, err, "deduct begin tx")
 }

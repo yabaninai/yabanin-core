@@ -81,20 +81,16 @@ type scriptedCreditRow struct {
 type deductAlreadyCase struct {
 	name        string
 	invocation  string
-	hasInvCol   bool
 	values      []any
 	rowErr      error
 	wantApplied bool
 	wantErr     error
 	query       string
-	notQuery    string
 }
 
 type insertUsageCase struct {
 	name, invocation string
-	hasInvCol        bool
 	query            string
-	notQuery         string
 	lastArg          any
 	wantErr          error
 }
@@ -198,7 +194,7 @@ func TestDeductMicroTxPreservesRollbackAndCommitOrdering(t *testing.T) {
 	tx := &scriptedCreditTx{t: t, steps: steps}
 	store := NewStore(nil, nil)
 	store.cache[org] = &cachedBalance{walletCents: 100}
-	if err := store.deductMicroTx(context.Background(), tx, org, amount, request, invocation, nil, true); err != nil {
+	if err := store.deductMicroTx(context.Background(), tx, org, amount, request, invocation, nil); err != nil {
 		t.Fatalf("deduct transaction: %v", err)
 	}
 	tx.requireDone()
@@ -289,7 +285,7 @@ func TestDeductMicroTxRollsBackFailuresWithoutInsertingLedger(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := &scriptedCreditTx{t: t, steps: tc.steps}
-			err := NewStore(nil, nil).deductMicroTx(context.Background(), tx, org, amount, request, invocation, tc.metadata, true)
+			err := NewStore(nil, nil).deductMicroTx(context.Background(), tx, org, amount, request, invocation, tc.metadata)
 			if tc.wantType {
 				var typeErr *json.UnsupportedTypeError
 				if !errors.As(err, &typeErr) {
@@ -341,7 +337,7 @@ func TestDeductMicroTxDuplicateAndCommitFailureEffects(t *testing.T) {
 			tx := &scriptedCreditTx{t: t, steps: tc.steps}
 			store := NewStore(nil, nil)
 			store.cache[org] = &cachedBalance{walletCents: 100}
-			err := store.deductMicroTx(context.Background(), tx, org, amount, request, invocation, nil, true)
+			err := store.deductMicroTx(context.Background(), tx, org, amount, request, invocation, nil)
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("error %v, want wrapped %v", err, tc.want)
 			}
@@ -365,13 +361,12 @@ func TestDeductAlreadyAppliedRequiresExactIdentity(t *testing.T) {
 	)
 	lookupFailure := errors.New("lookup unavailable")
 	for _, tc := range []deductAlreadyCase{
-		{name: "exact invocation", invocation: invocation, hasInvCol: true, values: []any{org, int64(-amount)}, wantApplied: true, query: "WHERE invocation_id = $1 AND type = 'usage'"},
-		{name: "wrong tenant", invocation: invocation, hasInvCol: true, values: []any{"other-org", int64(-amount)}, wantErr: ErrChargeIdentityConflict, query: "WHERE invocation_id = $1 AND type = 'usage'"},
-		{name: "wrong amount", invocation: invocation, hasInvCol: true, values: []any{org, int64(-amount + 1)}, wantErr: ErrChargeIdentityConflict, query: "WHERE invocation_id = $1 AND type = 'usage'"},
-		{name: "lookup error", invocation: invocation, hasInvCol: true, rowErr: lookupFailure, wantErr: lookupFailure, query: "WHERE invocation_id = $1 AND type = 'usage'"},
-		{name: "legacy invocation schema", hasInvCol: true, values: []any{int64(7)}, wantApplied: true, query: "AND invocation_id IS NULL"},
-		{name: "legacy old schema", values: []any{int64(7)}, wantApplied: true, query: "WHERE org_id = $1 AND request_id = $2 AND type = 'usage'", notQuery: "invocation_id"},
-		{name: "missing legacy row", hasInvCol: true, rowErr: pgx.ErrNoRows, query: "AND invocation_id IS NULL"},
+		{name: "exact invocation", invocation: invocation, values: []any{org, int64(-amount)}, wantApplied: true, query: "WHERE invocation_id = $1 AND type = 'usage'"},
+		{name: "wrong tenant", invocation: invocation, values: []any{"other-org", int64(-amount)}, wantErr: ErrChargeIdentityConflict, query: "WHERE invocation_id = $1 AND type = 'usage'"},
+		{name: "wrong amount", invocation: invocation, values: []any{org, int64(-amount + 1)}, wantErr: ErrChargeIdentityConflict, query: "WHERE invocation_id = $1 AND type = 'usage'"},
+		{name: "lookup error", invocation: invocation, rowErr: lookupFailure, wantErr: lookupFailure, query: "WHERE invocation_id = $1 AND type = 'usage'"},
+		{name: "legacy domain", values: []any{int64(7)}, wantApplied: true, query: "AND invocation_id IS NULL"},
+		{name: "missing legacy row", rowErr: pgx.ErrNoRows, query: "AND invocation_id IS NULL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []any{org, request}
@@ -379,10 +374,10 @@ func TestDeductAlreadyAppliedRequiresExactIdentity(t *testing.T) {
 				args = []any{tc.invocation}
 			}
 			tx := &scriptedCreditTx{t: t, steps: []creditTxStep{{
-				method: "query", contains: tc.query, notContains: tc.notQuery,
+				method: "query", contains: tc.query,
 				args: args, values: tc.values, err: tc.rowErr,
 			}}}
-			applied, err := NewStore(nil, nil).deductAlreadyApplied(context.Background(), tx, org, amount, request, tc.invocation, tc.hasInvCol)
+			applied, err := NewStore(nil, nil).deductAlreadyApplied(context.Background(), tx, org, amount, request, tc.invocation)
 			assertDeductAlreadyResult(t, applied, err, tc)
 			tx.requireDone()
 		})
@@ -402,19 +397,18 @@ func assertDeductAlreadyResult(t *testing.T, applied bool, err error, tc deductA
 	}
 }
 
-func TestInsertUsageTransactionSchemaShapesAndFailure(t *testing.T) {
+func TestInsertUsageTransactionDomainsAndFailure(t *testing.T) {
 	const org, request, invocation = "org-credit", "request-credit", "00000000-0000-4000-8000-000000000001"
 	ledgerFailure := errors.New("ledger rejected row")
 	for _, tc := range []insertUsageCase{
-		{name: "pre-0028 schema", notQuery: "invocation_id", lastArg: int64(-250000)},
-		{name: "0028 legacy domain", hasInvCol: true, query: "invocation_id)", lastArg: nil},
-		{name: "invocation domain", invocation: invocation, hasInvCol: true, query: "invocation_id)", lastArg: invocation},
-		{name: "insert failure", hasInvCol: true, query: "invocation_id)", lastArg: nil, wantErr: ledgerFailure},
+		{name: "legacy domain", query: "invocation_id)", lastArg: nil},
+		{name: "invocation domain", invocation: invocation, query: "invocation_id)", lastArg: invocation},
+		{name: "insert failure", query: "invocation_id)", lastArg: nil, wantErr: ledgerFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := insertUsageExpectedStep(tc, org, request)
 			tx := &scriptedCreditTx{t: t, steps: []creditTxStep{step}}
-			err := NewStore(nil, nil).insertUsageTransaction(context.Background(), tx, org, request, tc.invocation, 25, 75, money.MicroUSD(250000), []byte(`{"model":"m"}`), tc.hasInvCol)
+			err := NewStore(nil, nil).insertUsageTransaction(context.Background(), tx, org, request, tc.invocation, 25, 75, money.MicroUSD(250000), []byte(`{"model":"m"}`))
 			assertInsertUsageResult(t, err, tc.wantErr)
 			tx.requireDone()
 		})
@@ -422,11 +416,8 @@ func TestInsertUsageTransactionSchemaShapesAndFailure(t *testing.T) {
 }
 
 func insertUsageExpectedStep(tc insertUsageCase, org, request string) creditTxStep {
-	args := []any{org, int64(-25), int64(75), sql.NullString{String: request, Valid: true}, `{"model":"m"}`, int64(-250000)}
-	if tc.hasInvCol || tc.invocation != "" {
-		args = append(args, tc.lastArg)
-	}
-	step := creditTxStep{method: "exec", contains: "INSERT INTO credit_transactions", notContains: tc.notQuery, args: args}
+	args := []any{org, int64(-25), int64(75), sql.NullString{String: request, Valid: true}, `{"model":"m"}`, int64(-250000), tc.lastArg}
+	step := creditTxStep{method: "exec", contains: "INSERT INTO credit_transactions", args: args}
 	if tc.query != "" {
 		step.contains = tc.query
 	}

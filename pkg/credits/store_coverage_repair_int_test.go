@@ -12,8 +12,8 @@ import (
 
 // These tests pin the block coverage critical-go requires in pkg/credits:
 // the no-DB wallet read path, the caller-mapped zero-balance view, the
-// retry sleep honoring context cancellation, and the no-invocation-column
-// insert error wrapping.
+// retry sleep honoring context cancellation, and the insert error
+// wrapping.
 
 func TestCheckBalanceWithoutDBKeepsZeroBalanceView(t *testing.T) {
 	store := NewStore(nil, slog.Default())
@@ -76,7 +76,7 @@ func TestInsertUsageTransactionRollbackWrapsExecFailure(t *testing.T) {
 	require.NoError(t, tx.Rollback(ctx))
 
 	store := NewStore(pool, slog.Default())
-	err = store.insertUsageTransaction(ctx, tx, "credits-tx-rollback-org", "credits-tx-rollback-req", "", 5, -5, money.MicroUSD(50000), []byte("{}"), false)
+	err = store.insertUsageTransaction(ctx, tx, "credits-tx-rollback-org", "credits-tx-rollback-req", "", 5, -5, money.MicroUSD(50000), []byte("{}"))
 	require.Error(t, err)
 	require.ErrorContains(t, err, "deduct insert transaction")
 }
