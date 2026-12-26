@@ -453,8 +453,8 @@ func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e
 // legacy entry keeps the global-on-request_id lookup over the
 // NULL-invocation domain: the cross-tenant conflict semantics of
 // uniq_credit_transactions_usage_legacy, with invocation rows that merely
-// share the request id text
-// excluded. The per-org advisory lock makes the read stable against
+// share the request id text excluded. The per-org advisory lock makes the
+// read stable against
 // concurrent writers, exactly like the per-job path's idempotency SELECT.
 func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID string) (org string, storedMicro int64, exists bool, err error) {
 	if invocationID != "" {
@@ -476,12 +476,11 @@ func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID st
 }
 
 // insertWalletLedgerRow writes one usage row. The statement follows the
-// entry's identity domain:
-// on the baseline ledger an invocation-bearing entry inserts the minted uuid
-// and dedupes on uniq_credit_transactions_invocation while a legacy entry
-// inserts NULL and keeps the global-on-request_id arbiter of
-// uniq_credit_transactions_usage_legacy. The
-// advisory lock makes a race impossible, the arbiter keeps the insert safe
+// entry's identity domain: on the baseline ledger an invocation-bearing entry
+// inserts the minted uuid and dedupes on uniq_credit_transactions_invocation
+// while a legacy entry inserts NULL and keeps the global-on-request_id
+// arbiter of uniq_credit_transactions_usage_legacy. The advisory lock makes a
+// race impossible, the arbiter keeps the insert safe
 // even if a foreign writer ever bypassed the lock, and a swallowed
 // conflict would under-charge — so a zero-row insert is an explicit error,
 // never a silent no-op.

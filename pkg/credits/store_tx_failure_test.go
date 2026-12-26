@@ -401,7 +401,7 @@ func TestInsertUsageTransactionDomainsAndFailure(t *testing.T) {
 	const org, request, invocation = "org-credit", "request-credit", "00000000-0000-4000-8000-000000000001"
 	ledgerFailure := errors.New("ledger rejected row")
 	for _, tc := range []insertUsageCase{
-		{name: "0028 legacy domain", query: "invocation_id)", lastArg: nil},
+		{name: "legacy domain", query: "invocation_id)", lastArg: nil},
 		{name: "invocation domain", invocation: invocation, query: "invocation_id)", lastArg: invocation},
 		{name: "insert failure", query: "invocation_id)", lastArg: nil, wantErr: ledgerFailure},
 	} {
