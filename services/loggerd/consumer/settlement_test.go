@@ -241,6 +241,16 @@ func (f *claimRecordDB) Query(_ context.Context, query string, args ...any) (pgx
 	return f.rows, nil
 }
 
+// QueryRow records too: a schema probe re-added before the claim would ride
+// this surface, so the one-statement count must cover both surfaces.
+func (f *claimRecordDB) QueryRow(_ context.Context, query string, args ...any) pgx.Row {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = append(f.queries, query)
+	f.args = append(f.args, args)
+	return &fakeRow{vals: []any{int64(0)}}
+}
+
 // The claim is the settlement queue's only lease write: it must issue the
 // invocation-keyed projection with the lease binds, scan the billed
 // identity through (the resale deduction keys its idempotency on it), and

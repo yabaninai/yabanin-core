@@ -285,7 +285,7 @@ func TestCacheHitWithoutAdmissionRecordsInvocationHistory(t *testing.T) {
 	var logArgs [][]any
 	var intentInserts int
 	db := &mockDB{
-		QueryRowFn: admissionRow(nil, nil), // probe: invocation column present; admission: no rows; cache hit needs no facts
+		QueryRowFn: admissionRow(nil, nil), // admission: no rows; cache hit needs no facts
 		ExecFn: func(_ context.Context, q string, a ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -437,6 +437,86 @@ func TestChargedInvocationDeliversWithAdmissionTransition(t *testing.T) {
 	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING",
 		"intent identity is the invocation domain on a schema with the invocation column")
 	assert.Equal(t, 1, transitions, "the admission transitions to reconciled in the same transaction")
+}
+
+// unknownPriceInvocationEvent is the producer event of an admitted minted
+// delivery whose price stayed unknown — the hidden-zero placeholder
+// (estimated/resale 0 under cost_status unknown_price) — while a wallet
+// reserve was held: the shape that records the pending_price visibility row
+// in the invocation identity domain.
+func unknownPriceInvocationEvent() eventpublisher.Event {
+	ev := chargedProducerEvent()
+	ev.EstimatedCostUSD = 0
+	ev.ResaleCostUSD = 0
+	ev.CostStatus = "unknown_price"
+	ev.Reservations = `[{"scope_kind":"wallet","scope_key":"org-abc","period":"","allowance_id":7,"bound_micro_usd":120000}]`
+	return ev
+}
+
+// unknownPriceInvocationFacts is the canonical facts map behind
+// unknownPriceInvocationMsg — same producer call, so wire and stored facts
+// stay byte-consistent.
+func unknownPriceInvocationFacts() map[string]any {
+	ev := unknownPriceInvocationEvent()
+	facts, err := ev.TerminalAccountingFields()
+	if err != nil {
+		panic(err)
+	}
+	typed := make(map[string]any, len(facts))
+	for key, value := range facts {
+		typed[key] = value
+	}
+	return typed
+}
+
+// unknownPriceInvocationMsg is the wire shape of the unknown-price minted
+// delivery: every present fact stringified onto the stream message.
+func unknownPriceInvocationMsg(id string) redis.XMessage {
+	wire := make(map[string]interface{})
+	for key, value := range unknownPriceInvocationFacts() {
+		if s := value.(string); s != "" {
+			wire[key] = s
+		}
+	}
+	return redis.XMessage{ID: id, Values: wire}
+}
+
+// An admitted minted delivery with an unknown price and a held reserve
+// records its pending_price visibility row under the invocation arbiter and
+// binds [org, request, invocation, charge kind, payload] in order — never
+// the legacy NULL-domain statement.
+func TestUnknownPriceInvocationRecordsPendingPriceUnderInvocationArbiter(t *testing.T) {
+	var mu sync.Mutex
+	var jobs []execRecord
+	db := &mockDB{
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, unknownPriceInvocationFacts()),
+		ExecFn: func(_ context.Context, q string, args ...any) (pgconn.CommandTag, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Contains(q, "INSERT INTO settlement_jobs") {
+				jobs = append(jobs, execRecord{query: q, args: args})
+			}
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		},
+	}
+	c := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
+	require.NoError(t, c.processMessage(context.Background(), unknownPriceInvocationMsg("34-pp")))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, jobs, 1, "an unknown price records exactly one settlement row: the pending_price visibility record")
+	assert.Contains(t, jobs[0].query,
+		"ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING",
+		"the invocation domain conflicts on the minted identity")
+	require.Len(t, jobs[0].args, 5, "org, request, invocation, charge kind, payload")
+	assert.Equal(t, "org-abc", jobs[0].args[0])
+	assert.Equal(t, "req-inv-1", jobs[0].args[1])
+	assert.Equal(t, testInvocationID, fmt.Sprintf("%v", jobs[0].args[2]), "the billed invocation binds third")
+	assert.Equal(t, ChargeKindPendingPrice, jobs[0].args[3])
+	payload, ok := jobs[0].args[4].([]byte)
+	require.True(t, ok, "the payload binds as raw bytes")
+	assert.JSONEq(t, `{"reservations":[{"bound_micro_usd":120000,"scope_kind":"wallet"}],"termination":""}`,
+		string(payload), "the payload snapshots the held reserve")
 }
 
 // A legacy event (absent invocation_id) never touches the admission table,

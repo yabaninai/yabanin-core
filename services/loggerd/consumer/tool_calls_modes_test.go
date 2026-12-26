@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/reireirei/yabanin/pkg/config"
+	"github.com/reireirei/yabanin/pkg/credits"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -251,4 +252,40 @@ func TestEnrichProbeErrorIsNotAbsence(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, toolFactInserts(t, db, "tool_calls"), "an errored probe must not fall through to inserts")
+}
+
+// A first delivery whose tool-fact INSERT fails must fail the whole delivery
+// (rollback, no ack, redelivery): the error is never swallowed into a commit
+// and never misread as the unadmitted-terminal park, and no charge intent is
+// written behind the failed facts — the aggregate insert precedes them all.
+func TestToolFactInsertErrorFailsFirstDelivery(t *testing.T) {
+	const rid, inv = "rid-fact-fail", "ac4243ad-e481-4194-bf32-000000000602"
+	var mu sync.Mutex
+	var occurrenceInserts, settlementJobs int
+	db := &mockDB{
+		QueryRowFn: admissionRow(&fakeRow{vals: []any{"org-abc", "admitted"}}, matchingFacts(rid, inv)),
+		ExecFn: func(_ context.Context, q string, _ ...any) (pgconn.CommandTag, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.Contains(q, "INSERT INTO tool_call_invocations"):
+				occurrenceInserts++
+			case strings.Contains(q, "INSERT INTO settlement_jobs"):
+				settlementJobs++
+			}
+			if strings.Contains(q, "INSERT INTO tool_calls") {
+				return pgconn.CommandTag{}, context.Canceled
+			}
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		},
+	}
+	c := NewWithCreditStore(&mockRedis{}, db, "events:queue", silentLogger(), credits.NewStore(nil, silentLogger()))
+	err := c.processMessage(context.Background(), toolFactEvent("123-fact-fail", rid, inv))
+
+	require.ErrorIs(t, err, context.Canceled, "a tool-fact insert error fails the delivery")
+	require.NotErrorIs(t, err, errUnadmittedTerminal, "an insert error is not the unadmitted park")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, occurrenceInserts, "the failed aggregate insert precedes the occurrence rows")
+	assert.Zero(t, settlementJobs, "no charge intent is written behind the failed facts")
 }

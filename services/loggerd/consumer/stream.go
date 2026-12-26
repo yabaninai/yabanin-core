@@ -94,11 +94,11 @@ const (
 		 (org_id, request_id, invocation_id, charge_kind, amount_cents, amount_micro_usd, status, payload, allowance_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
 		 ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING`
-	// a settlement_jobs row in the non-claimable 'pending_price' state,
-	// written in the SAME delivery transaction as the request log. It is
-	// never billed (the claim query only takes pending/retry) and never a
-	// confirmed zero; the worker's expiry pass terminates it as 'unknown'
-	// after PendingPriceExpiry (24h default).
+	// pendingPriceIntent* writes a settlement_jobs row in the non-claimable
+	// 'pending_price' state, written in the SAME delivery transaction as
+	// the request log. It is never billed (the claim query only takes
+	// pending/retry) and never a confirmed zero; the worker's expiry pass
+	// terminates it as 'unknown' after PendingPriceExpiry (24h default).
 	pendingPriceIntentLegacyPartialQuery = `INSERT INTO settlement_jobs
 		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
 		 VALUES ($1, $2, $3, 0, 0, 'pending_price', $4)
@@ -2221,8 +2221,8 @@ func (c *StreamConsumer) insertPendingPriceIntent(ctx context.Context, tx InboxT
 
 // settlementExistingAmountQuery reads the amount of an already-known
 // settlement identity for the conflict diagnostic. The invocation-domain
-// variant matches on the minted identity; the plain variant serves both
-// legacy domains (a plain SELECT needs no index inference).
+// variant matches on the minted identity; the plain variant serves the
+// legacy NULL domain (a plain SELECT needs no index inference).
 const settlementExistingAmountQuery = `SELECT amount_micro_usd FROM settlement_jobs
 	WHERE org_id = $1 AND request_id = $2 AND charge_kind = $3`
 const settlementExistingAmountInvocationQuery = `SELECT amount_micro_usd FROM settlement_jobs

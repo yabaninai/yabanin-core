@@ -121,7 +121,7 @@ type mockDB struct {
 	QueryRowFn func(ctx context.Context, query string, args ...any) pgx.Row
 	// BeginTxFn, when set, replaces the default mockTx slice — for tests
 	// proving a read is routed through the delivery transaction rather
-	// than the pool (e.g. schema probes under MaxConns=1).
+	// than the pool.
 	BeginTxFn func(ctx context.Context) (InboxTx, error)
 
 	// Transactional event_inbox model: claims are visible inside

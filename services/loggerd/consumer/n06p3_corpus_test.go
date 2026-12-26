@@ -52,7 +52,7 @@ func (t *ppCaptureTx) Exec(_ context.Context, query string, args ...any) (pgconn
 
 func (t *ppCaptureTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
 	// No row read is legitimate on this surface: the intent writes are
-	// blind inserts and the old settlement schema probe is retired.
+	// blind inserts.
 	return &fakeTxRow{err: context.Canceled}
 }
 func (t *ppCaptureTx) Commit(context.Context) error   { return nil }

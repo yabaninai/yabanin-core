@@ -2,13 +2,17 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/reireirei/yabanin/pkg/labels"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,12 +58,14 @@ type rollupFakeTx struct {
 	execErr   error
 	committed bool
 	queryErr  error
+	execs     []execRecord
 }
 
-func (f *rollupFakeTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+func (f *rollupFakeTx) Exec(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
 	if f.execErr != nil {
 		return pgconn.CommandTag{}, f.execErr
 	}
+	f.execs = append(f.execs, execRecord{query: query, args: args})
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }
 
@@ -103,6 +109,18 @@ func TestRefreshWindow_Paths(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, skipped)
 		require.True(t, tx.committed)
+
+		var labelStmts []execRecord
+		for _, e := range tx.execs {
+			if strings.Contains(e.query, "FROM label_policies") {
+				labelStmts = append(labelStmts, e)
+			}
+		}
+		require.Len(t, labelStmts, 1, "the label rollup reads each org's configured keys")
+		require.Len(t, labelStmts[0].args, 3, "window bounds plus the default-key fallback bind")
+		want, err := json.Marshal(labels.DefaultPolicy().RollupKeys)
+		require.NoError(t, err)
+		assert.Equal(t, want, labelStmts[0].args[2], "$3 carries the default keys for orgs without a policy row")
 	})
 	t.Run("begin and exec errors", func(t *testing.T) {
 		_, err := (&RollupRefresher{DB: rollupFakeDB{err: errors.New("down")}}).RefreshWindow(ctx, from, to)

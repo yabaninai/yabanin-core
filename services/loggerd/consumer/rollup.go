@@ -96,10 +96,9 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`
 
 // rollupInsertLabelsPolicy restricts the label rollup to each org's
 // configured rollup_keys (label_policies.policy->'rollup_keys'), falling
-// back to the default keys bound as $3 for orgs without a policy row. The
-// baseline schema creates label_policies unconditionally, so the former
-// to_regclass existence probe and its default-keys-only statement are
-// retired.
+// back to the default keys bound as $3 for orgs without a policy row.
+// label_policies ships in the baseline schema, so the statement references
+// it unconditionally.
 const rollupInsertLabelsPolicy = `INSERT INTO label_rollup_hourly (
     home_region, org_id, hour, key, value,
     requests, tokens_in, tokens_out, cache_read_tokens, cost_usd, unpriced_requests, legacy_rows,
@@ -157,8 +156,7 @@ func (r *RollupRefresher) RefreshWindow(ctx context.Context, from, to time.Time)
 // that already holds the advisory lock, then commits it: the previous
 // window rows are deleted and rebuilt from request_logs. The label rollup
 // restricts each org's keys to its configured rollup_keys; $3 is the
-// default-key fallback for orgs without a label_policies row — the table
-// ships in the baseline schema, so no existence probe guards the statement.
+// default-key fallback for orgs without a label_policies row.
 func (r *RollupRefresher) rebuildWindow(ctx context.Context, tx rollupTx, from, to time.Time) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM analytics_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
 		return fmt.Errorf("rollup delete hourly: %w", err)
