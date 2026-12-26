@@ -9,7 +9,7 @@ const Field = "attempt_capture_v1"
 // The scalar inside terminal facts is canonical JSON. A round-trip comparison
 // rejects unknown, missing and duplicate members without trusting map semantics.
 func Decode(raw string) (*AttemptCapture, error) {
-	if len(raw) > 256*1024 {
+	if len(raw) > MaxWireBytes {
 		return nil, errAttemptMetadata
 	}
 	var c AttemptCapture
