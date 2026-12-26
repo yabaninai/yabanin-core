@@ -6,7 +6,9 @@ package budget
 // pure unit work — no PostgreSQL, no docker, no randomness. Each test
 // asserts the observable contract of the branch it reaches: the error
 // text of the exact failing site, the durable dispositions, and whether
-// the fake ever reached the commit site.
+// the fake ever reached the commit site. Statements that share a table
+// across identity domains are routed by their domain fragment, so a
+// misdomained statement can never silently satisfy another domain's test.
 
 import (
 	"context"
@@ -37,16 +39,28 @@ type pathFakeDB struct {
 	walletErr  error // wallet SELECT failure (not ErrNoRows)
 	walletVals []any // wallet row values; nil = no wallet row (ErrNoRows)
 
-	usageErr  error // idempotency SELECT failure (not ErrNoRows)
-	usageVals []any // usage row values; nil = no prior usage row (ErrNoRows)
+	usageLegacyErr      error // legacy-domain idempotency SELECT failure (not ErrNoRows)
+	usageLegacyVals     []any // legacy usage row values; nil = no prior row (ErrNoRows)
+	usageInvocationErr  error // invocation-domain idempotency SELECT failure (not ErrNoRows)
+	usageInvocationVals []any // invocation usage row values; nil = no prior row (ErrNoRows)
 
-	insertErr       error  // usage-ledger INSERT failure
-	insertTag       string // usage-ledger INSERT command tag ("" = "INSERT 0 1")
-	updateWalletErr error  // `UPDATE org_credits SET balance_cents` failure
-	markErr         error  // terminal-state `UPDATE settlement_jobs` failure
+	insertLegacyErr     error  // legacy-arbiter ledger INSERT failure
+	insertLegacyTag     string // legacy-arbiter INSERT command tag ("" = "INSERT 0 1")
+	insertInvocationErr error  // invocation-arbiter ledger INSERT failure
+	insertInvocationTag string // invocation-arbiter INSERT command tag ("" = "INSERT 0 1")
+	updateWalletErr     error  // `UPDATE org_credits SET balance_cents` failure
+	markErr             error  // terminal-state `UPDATE settlement_jobs` failure
 
 	begins  int
 	commits int
+
+	// Identity-domain routing counters: each idempotency read and each
+	// arbiter insert must be reached (or avoided) exactly as the pinned
+	// entry domain dictates.
+	usageLegacyHits      int
+	usageInvocationHits  int
+	insertLegacyHits     int
+	insertInvocationHits int
 }
 
 func (d *pathFakeDB) Begin(context.Context) (pgx.Tx, error) {
@@ -59,7 +73,11 @@ func (d *pathFakeDB) Begin(context.Context) (pgx.Tx, error) {
 
 // pathFakeTx routes the batch's statements by SQL substring. Unrouted
 // QueryRow/Query shapes fail loudly — a test silently exercising the
-// wrong statement would assert against the wrong branch.
+// wrong statement would assert against the wrong branch. Both usage-ledger
+// statements come in two identity-domain shapes against the SAME table,
+// so the credit_transactions reads and inserts are routed by their
+// identity-domain fragment (WHERE shape / ON CONFLICT arbiter), not by
+// table name.
 type pathFakeTx struct {
 	pgx.Tx // nil-embedded: only the statements the batch exercises are routed
 	parent *pathFakeDB
@@ -73,14 +91,7 @@ func (t *pathFakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comma
 	case strings.Contains(sql, "pg_advisory_xact_lock"):
 		return pgconn.CommandTag{}, d.advisoryErr
 	case strings.Contains(sql, "INSERT INTO credit_transactions"):
-		if d.insertErr != nil {
-			return pgconn.CommandTag{}, d.insertErr
-		}
-		tag := d.insertTag
-		if tag == "" {
-			tag = "INSERT 0 1"
-		}
-		return pgconn.NewCommandTag(tag), nil
+		return d.execUsageInsert(sql)
 	case strings.Contains(sql, "UPDATE org_credits") && strings.Contains(sql, "balance_cents"):
 		return pgconn.CommandTag{}, d.updateWalletErr
 	case strings.Contains(sql, "UPDATE settlement_jobs"):
@@ -88,6 +99,35 @@ func (t *pathFakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comma
 	default:
 		return pgconn.NewCommandTag("UPDATE 1"), nil
 	}
+}
+
+// execUsageInsert routes the usage-ledger INSERT by its ON CONFLICT
+// arbiter — the identity domain the statement writes. A mutated or
+// third-shape insert (e.g. a swapped arbiter) fails loudly instead of
+// silently reusing the other domain's configured outcome.
+func (d *pathFakeDB) execUsageInsert(sql string) (pgconn.CommandTag, error) {
+	const legacyArbiter = "ON CONFLICT (request_id) WHERE request_id IS NOT NULL AND invocation_id IS NULL"
+	const invocationArbiter = "ON CONFLICT (invocation_id) WHERE invocation_id IS NOT NULL"
+	switch {
+	case strings.Contains(sql, invocationArbiter):
+		d.insertInvocationHits++
+		return d.insertResult(d.insertInvocationErr, d.insertInvocationTag)
+	case strings.Contains(sql, legacyArbiter):
+		d.insertLegacyHits++
+		return d.insertResult(d.insertLegacyErr, d.insertLegacyTag)
+	default:
+		return pgconn.CommandTag{}, fmt.Errorf("pathFakeTx: unrouted credit_transactions insert shape: %s", pathFirstLine(sql))
+	}
+}
+
+func (d *pathFakeDB) insertResult(insertErr error, tag string) (pgconn.CommandTag, error) {
+	if insertErr != nil {
+		return pgconn.CommandTag{}, insertErr
+	}
+	if tag == "" {
+		tag = "INSERT 0 1"
+	}
+	return pgconn.NewCommandTag(tag), nil
 }
 
 func (t *pathFakeTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
@@ -102,16 +142,39 @@ func (t *pathFakeTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 		}
 		return pathRow{vals: d.walletVals}
 	case strings.Contains(sql, "FROM credit_transactions"):
-		if d.usageErr != nil {
-			return pathErrRow{err: d.usageErr}
-		}
-		if d.usageVals == nil {
-			return pathErrRow{err: pgx.ErrNoRows}
-		}
-		return pathRow{vals: d.usageVals}
+		return d.queryRowUsage(sql)
 	default:
 		return pathErrRow{err: fmt.Errorf("pathFakeTx: unrouted QueryRow: %s", pathFirstLine(sql))}
 	}
+}
+
+// queryRowUsage routes the idempotency SELECT by its WHERE fragment — the
+// identity domain of the row about to be written. The invocation-domain
+// lookup filters on invocation_id = $1; the legacy-domain lookup pins
+// invocation_id IS NULL on top of the request id. A mutated lookup (a
+// dropped domain filter, a swapped domain) fails loudly instead of
+// silently reusing the other domain's configured answer.
+func (d *pathFakeDB) queryRowUsage(sql string) pgx.Row {
+	switch {
+	case strings.Contains(sql, "invocation_id IS NULL"):
+		d.usageLegacyHits++
+		return d.usageRow(d.usageLegacyErr, d.usageLegacyVals)
+	case strings.Contains(sql, "invocation_id = $1"):
+		d.usageInvocationHits++
+		return d.usageRow(d.usageInvocationErr, d.usageInvocationVals)
+	default:
+		return pathErrRow{err: fmt.Errorf("pathFakeTx: unrouted credit_transactions read shape: %s", pathFirstLine(sql))}
+	}
+}
+
+func (d *pathFakeDB) usageRow(usageErr error, usageVals []any) pgx.Row {
+	if usageErr != nil {
+		return pathErrRow{err: usageErr}
+	}
+	if usageVals == nil {
+		return pathErrRow{err: pgx.ErrNoRows}
+	}
+	return pathRow{vals: usageVals}
 }
 
 func (t *pathFakeTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
@@ -366,13 +429,25 @@ func TestSettleOrgBatch_GraceOverrideParksPoison(t *testing.T) {
 }
 
 func TestSettleOrgBatch_UsageReadErrorAborts(t *testing.T) {
-	db := &pathFakeDB{
-		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-		usageErr:   errors.New("idempotency read broke"),
-	}
-	_, err := SettleOrgBatch(context.Background(), db, "org-14", 0, pathOneResaleEntry(), BatchSpenders{})
-	require.ErrorContains(t, err, "settlement batch idempotency read")
-	require.Zero(t, db.commits)
+	t.Run("legacy_domain", func(t *testing.T) {
+		db := &pathFakeDB{
+			walletVals:     []any{int64(1000), int64(0), (*int64)(nil)},
+			usageLegacyErr: errors.New("idempotency read broke"),
+		}
+		_, err := SettleOrgBatch(context.Background(), db, "org-14", 0, pathOneResaleEntry(), BatchSpenders{})
+		require.ErrorContains(t, err, "settlement batch idempotency read")
+		require.Zero(t, db.commits)
+	})
+	t.Run("invocation_domain", func(t *testing.T) {
+		db := &pathFakeDB{
+			walletVals:         []any{int64(1000), int64(0), (*int64)(nil)},
+			usageInvocationErr: errors.New("idempotency read broke"),
+		}
+		entries := []SettleEntry{{JobID: 14, Kind: SettleKindResale, RequestID: "req-14", InvocationID: "inv-14", Amount: 1000}}
+		_, err := SettleOrgBatch(context.Background(), db, "org-14", 0, entries, BatchSpenders{})
+		require.ErrorContains(t, err, "settlement batch idempotency read")
+		require.Zero(t, db.commits)
+	})
 }
 
 // A charge that would land the wallet below its floor parks the job as
@@ -402,6 +477,10 @@ func TestSettleOrgBatch_InvocationDomainSettles(t *testing.T) {
 	require.True(t, got.Settled)
 	require.True(t, got.Applied)
 	require.Equal(t, 1, db.commits)
+	require.Equal(t, 1, db.usageInvocationHits, "the invocation-domain idempotency lookup ran once")
+	require.Zero(t, db.usageLegacyHits, "the legacy-domain lookup never ran for an invocation entry")
+	require.Equal(t, 1, db.insertInvocationHits, "the invocation-arbiter insert ran once")
+	require.Zero(t, db.insertLegacyHits, "the legacy-arbiter insert never ran for an invocation entry")
 }
 
 // A legacy (request-id) identity entry: the NULL-invocation lookup and
@@ -416,6 +495,10 @@ func TestSettleOrgBatch_LegacyIdentitySettles(t *testing.T) {
 	require.True(t, dispositions[81].Settled)
 	require.True(t, dispositions[81].Applied)
 	require.Equal(t, 1, db.commits)
+	require.Equal(t, 1, db.usageLegacyHits, "the legacy-domain idempotency lookup ran once")
+	require.Zero(t, db.usageInvocationHits, "the invocation-domain lookup never ran for a legacy entry")
+	require.Equal(t, 1, db.insertLegacyHits, "the legacy-arbiter insert ran once")
+	require.Zero(t, db.insertInvocationHits, "the invocation-arbiter insert never ran for a legacy entry")
 }
 
 func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
@@ -425,41 +508,79 @@ func TestSettleOrgBatch_LedgerInsertFailuresAbort(t *testing.T) {
 			RequestID: "req-71", InvocationID: "inv-71", Amount: 50_000,
 		}}
 	}
-	t.Run("insert_exec_error", func(t *testing.T) {
+	t.Run("invocation_insert_exec_error", func(t *testing.T) {
 		db := &pathFakeDB{
-			walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-			insertErr:  errors.New("insert broke"),
+			walletVals:          []any{int64(1000), int64(0), (*int64)(nil)},
+			insertInvocationErr: errors.New("insert broke"),
 		}
 		_, err := SettleOrgBatch(context.Background(), db, "org-20", 0, invocationEntry(), BatchSpenders{})
 		require.ErrorContains(t, err, "settlement batch ledger insert")
 		require.Zero(t, db.commits)
 	})
-	t.Run("insert_swallowed_conflict", func(t *testing.T) {
+	t.Run("invocation_insert_swallowed_conflict", func(t *testing.T) {
 		// A zero-row insert would silently drop a charge; the batch must
 		// fail loudly even though the statement itself succeeded.
 		db := &pathFakeDB{
-			walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-			insertTag:  "INSERT 0 0",
+			walletVals:          []any{int64(1000), int64(0), (*int64)(nil)},
+			insertInvocationTag: "INSERT 0 0",
 		}
 		_, err := SettleOrgBatch(context.Background(), db, "org-21x", 0, invocationEntry(), BatchSpenders{})
+		require.ErrorContains(t, err, "vanished mid-transaction")
+		require.Zero(t, db.commits)
+	})
+	t.Run("legacy_insert_exec_error", func(t *testing.T) {
+		db := &pathFakeDB{
+			walletVals:      []any{int64(1000), int64(0), (*int64)(nil)},
+			insertLegacyErr: errors.New("legacy insert broke"),
+		}
+		_, err := SettleOrgBatch(context.Background(), db, "org-20", 0, pathOneResaleEntry(), BatchSpenders{})
+		require.ErrorContains(t, err, "settlement batch ledger insert")
+		require.Equal(t, 1, db.insertLegacyHits, "the failure came from the legacy-arbiter insert")
+		require.Zero(t, db.commits)
+	})
+	t.Run("legacy_insert_swallowed_conflict", func(t *testing.T) {
+		// The legacy domain's zero-row insert is equally loud: a swallowed
+		// request-arbiter conflict would drop a charge the same way.
+		db := &pathFakeDB{
+			walletVals:      []any{int64(1000), int64(0), (*int64)(nil)},
+			insertLegacyTag: "INSERT 0 0",
+		}
+		_, err := SettleOrgBatch(context.Background(), db, "org-21x", 0, pathOneResaleEntry(), BatchSpenders{})
 		require.ErrorContains(t, err, "vanished mid-transaction")
 		require.Zero(t, db.commits)
 	})
 }
 
 // A committed usage row owned by a foreign org is an identity conflict:
-// the entry parks durably, no money moves.
+// the entry parks durably, no money moves — in either identity domain.
 func TestSettleOrgBatch_IdentityConflictParks(t *testing.T) {
-	db := &pathFakeDB{
-		walletVals: []any{int64(1000), int64(0), (*int64)(nil)},
-		usageVals:  []any{"other-org"},
-	}
-	entries := []SettleEntry{{JobID: 91, Kind: SettleKindResale, RequestID: "req-91", Amount: 1000}}
-	dispositions, err := SettleOrgBatch(context.Background(), db, "org-91", 0, entries, BatchSpenders{})
-	require.NoError(t, err)
-	require.Equal(t, ReasonIdentityConflict, dispositions[91].Reason)
-	require.False(t, dispositions[91].Settled)
-	require.Equal(t, 1, db.commits)
+	t.Run("legacy_domain", func(t *testing.T) {
+		db := &pathFakeDB{
+			walletVals:      []any{int64(1000), int64(0), (*int64)(nil)},
+			usageLegacyVals: []any{"other-org"},
+		}
+		entries := []SettleEntry{{JobID: 91, Kind: SettleKindResale, RequestID: "req-91", Amount: 1000}}
+		dispositions, err := SettleOrgBatch(context.Background(), db, "org-91", 0, entries, BatchSpenders{})
+		require.NoError(t, err)
+		require.Equal(t, ReasonIdentityConflict, dispositions[91].Reason)
+		require.False(t, dispositions[91].Settled)
+		require.Equal(t, 1, db.usageLegacyHits, "the conflict came from the legacy-domain lookup")
+		require.Equal(t, 1, db.commits)
+	})
+	t.Run("invocation_domain", func(t *testing.T) {
+		db := &pathFakeDB{
+			walletVals:          []any{int64(1000), int64(0), (*int64)(nil)},
+			usageInvocationVals: []any{"other-org", int64(-1000)},
+		}
+		entries := []SettleEntry{{JobID: 92, Kind: SettleKindResale, RequestID: "req-92", InvocationID: "inv-92", Amount: 1000}}
+		dispositions, err := SettleOrgBatch(context.Background(), db, "org-91", 0, entries, BatchSpenders{})
+		require.NoError(t, err)
+		require.Equal(t, ReasonIdentityConflict, dispositions[92].Reason)
+		require.False(t, dispositions[92].Settled)
+		require.Equal(t, 1, db.usageInvocationHits, "the conflict came from the invocation-domain lookup")
+		require.Zero(t, db.usageLegacyHits)
+		require.Equal(t, 1, db.commits)
+	})
 }
 
 func TestSettleOrgBatch_WalletUpdateErrorAborts(t *testing.T) {
