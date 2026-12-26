@@ -94,7 +94,7 @@ func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 			WHERE ((invocation_id IS NOT NULL) AND (type = 'usage'::text));
 	`)
 	if err != nil {
-		t.Fatalf("apply 0028 invocation scaffolding: %v", err)
+		t.Fatalf("apply the invocation identity to the credit_transactions fixture: %v", err)
 	}
 }
 

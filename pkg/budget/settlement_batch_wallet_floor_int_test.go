@@ -71,10 +71,12 @@ func observeBlockedWalletBackend(ctx context.Context, tb testing.TB, pool *pgxpo
 // batch charges 40¢ (400_000 µUSD, remainder-clean). With the lock the
 // batch reads 150¢ after the holder commits → wallet 110¢, ledger
 // balance_after 110¢, amount_cents −40. A mutant reading without FOR
-// UPDATE sees 100¢ before the commit, records balance_after 100¢ and
-// lands the absolute update at 60¢ — losing the increment; a mutant that
-// somehow skips the lock never blocks at all and the observation deadline
-// fails the test instead.
+// UPDATE sees the stale 100¢ before the commit, records balance_after 60
+// and lands the absolute update at 60 — the +50¢ increment is lost. Such
+// a mutant does still block later — on its absolute `UPDATE org_credits`,
+// a wait the `%FROM org_credits%FOR UPDATE%` shape filter excludes — so
+// the PID-paired observation deadline is what kills it (the 60 ≠ 110 raw
+// reads are the second net).
 func TestSettleOrgBatch_WalletRowLockSerializesConcurrentTopUp(t *testing.T) {
 	pool := testdb.PostgresPool(t, func(c *pgxpool.Config) { c.MaxConns = 8 })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -113,16 +113,16 @@ func TestDeductMicroInvocation_ChangedAmountIsIntegrityConflict(t *testing.T) {
 }
 
 // A legacy charge under a correlation an invoked row already holds is a
-// genuine, independent charge on the shipped baseline. The idempotency
-// lookups are domain-scoped (deductAlreadyApplied matches the legacy
-// (org, request) pair only with invocation_id IS NULL) and the two partial
-// arbiters (uniq_credit_transactions_usage_legacy,
-// uniq_credit_transactions_invocation) never collide across domains — the
-// same coexistence the batch executor pins in pkg/budget. The fixture used
-// to add the interim global usage index, which made this charge fail with
-// 23505; that index is not part of production, so the shipped behavior is:
-// neither suppressed into a silent no-op nor misreported as a conflict —
-// it settles as its own legacy-domain row.
+// genuine, independent charge on the shipped baseline: the shipped ledger
+// carries only the two domain-split arbiters, so cross-domain rows under
+// one correlation coexist. The idempotency lookups are domain-scoped
+// (deductAlreadyApplied matches the legacy (org, request) pair only with
+// invocation_id IS NULL) and the two partial arbiters
+// (uniq_credit_transactions_usage_legacy,
+// uniq_credit_transactions_invocation) never collide across domains —
+// the same coexistence the batch executor pins in pkg/budget. The legacy
+// charge is neither suppressed into a silent no-op nor misreported as a
+// conflict — it settles as its own legacy-domain row.
 func TestDeductMicro_LegacyAfterInvokedSettlesIndependently(t *testing.T) {
 	ctx := context.Background()
 	pool := setupFixtureDB(t)
@@ -158,8 +158,7 @@ func TestDeductMicro_LegacyAfterInvokedSettlesIndependently(t *testing.T) {
 // The mirrored direction: an invoked charge under a correlation a legacy
 // row already holds is its own invocation-domain charge on the shipped
 // baseline — not swallowed by the legacy row as a replay and not a
-// collision (the interim global index that made this a 23505 is not part
-// of production).
+// collision; cross-domain rows coexist under one correlation.
 func TestDeductMicro_InvokedAfterLegacySettlesIndependently(t *testing.T) {
 	ctx := context.Background()
 	pool := setupFixtureDB(t)
