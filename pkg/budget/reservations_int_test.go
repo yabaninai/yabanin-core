@@ -711,7 +711,7 @@ func isInsufficient(err error) bool {
 }
 
 // TestBudgetReservations_ConsolidatedSchemaPresent: the reservation surface
-// the 0023 migration used to ship (budget_allowances, session_spend, the
+// (budget_allowances, session_spend, the
 // reserved/grace columns, the org reservations_mode knob) now lives in the
 // consolidated 0001_init baseline. The historical up/down file-cycle test
 // died with that consolidation; what must keep holding is that the schema

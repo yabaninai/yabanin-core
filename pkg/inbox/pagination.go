@@ -2,8 +2,8 @@
 //
 // Paging is keyset-cursor, not OFFSET: the position is the (last_seen,
 // incident_id) pair of the last served row — the exact total order the
-// list/search surface emits and the 0027 index
-// security_inbox_org_last_seen_id_idx serves. OFFSET paging shifts under
+// list/search surface emits and the
+// index security_inbox_org_last_seen_id_idx serves. OFFSET paging shifts under
 // concurrent inserts (page 2 re-serves or skips rows when a new incident
 // lands at the head); a keyset walk is immune: every row already ordered
 // BEFORE the cursor stays before it, whatever is inserted afterwards.

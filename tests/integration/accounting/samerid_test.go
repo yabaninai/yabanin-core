@@ -13,8 +13,8 @@ import (
 // TestAccountingSameOrgTwoPaidInvocationsSharedCorrelationId: TWO
 // SUCCESSFUL paid HTTP invocations in the SAME org under the SAME client
 // correlation id (distinct bodies, so no prompt-derived cache hit can
-// suppress the second paid call), one buffered and one streamed. Per 0028
-// the correlation id is correlation-only: two distinct minted invocation
+// suppress the second paid call), one buffered and one streamed. The
+// correlation id is correlation-only: two distinct minted invocation
 // IDs must bill INDEPENDENTLY — a signed wallet debit of -32 micro-USD
 // EACH, two billed request_logs rows, two independent provider receipts,
 // and two admissions that each reconcile.
@@ -23,7 +23,8 @@ import (
 // (org_id, request_id, charge_kind) and GLOBAL (request_id) — the second
 // invocation's accounting cannot land independently (it collides and must
 // fail loudly into requires_attention, never silently double-charge). The
-// case therefore FAILS on baseline by design and pins the 0028 contract.
+// case therefore FAILS on baseline by design and pins the invocation-identity
+// contract.
 func TestAccountingSameOrgTwoPaidInvocationsSharedCorrelationId(t *testing.T) {
 	s := startStand(t)
 

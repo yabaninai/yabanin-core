@@ -649,7 +649,7 @@ type mockStore struct {
 	enqueueOutboxErr   error
 	err                error
 	lastRequestFilters adminstore.RequestListFilters
-	// requestRows is an opt-in richer request fixture for row-key (0031)
+	// requestRows is an opt-in richer request fixture for row-key
 	// grant tests: physical rows carry their own key, owner and agent
 	// attribution. When nil, ListRequests keeps its historical single-row
 	// behavior so established non-grant tests are untouched.
@@ -1706,7 +1706,7 @@ func (m *mockStore) GetGlobalCostStats(_ context.Context, _ time.Time, _ time.Ti
 }
 
 // mockRequestRow models one physical request_logs row for the row-key
-// fixture: RowKey is the immutable physical identity (0031), OwnerUserID and
+// fixture: RowKey is the immutable physical identity, OwnerUserID and
 // AgentID carry the attribution the list predicate scopes on.
 type mockRequestRow struct {
 	RowKey      int64
@@ -1767,7 +1767,7 @@ func (m *mockStore) listFixtureRows(f adminstore.RequestListFilters) ([]adminsto
 	return rows, len(rows), nil
 }
 
-// GetRequestDetailRow serves the row-key pinned detail read (0031): the
+// GetRequestDetailRow serves the row-key pinned detail read: the
 // fixture's bound row is (org-1, key 1); every other key does not exist. The
 // access-context contract of GetRequestDetail still applies via delegation.
 func (m *mockStore) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
@@ -1864,7 +1864,8 @@ func (m *mockStore) GetRequestDetail(ctx context.Context, orgID, requestID strin
 		TierUsed:         "easy", CostUSD: 0.002, HomeRegion: "us",
 		// Recorded tool calls (tool_calls table source): names only.
 		ToolCalls: []adminstore.RequestToolCall{{ToolName: "bash"}, {ToolName: "read"}},
-		// Per-occurrence invocations (0014): args recorded pre-truncation;
+		// Per-occurrence invocations (tool_call_invocations rows): args
+		// recorded pre-truncation;
 		// call_id null mirrors "provider omitted the id".
 		ToolCallInvocations: []adminstore.RequestToolCallInvocation{
 			{Seq: 0, CallID: strPtr("call_b1"), ToolName: "bash", Arguments: strPtr(`{"cmd":"git status"}`)},

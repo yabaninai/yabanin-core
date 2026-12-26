@@ -21,11 +21,12 @@ import (
 	pgconn "github.com/jackc/pgx/v5/pgconn"
 )
 
-// Credential modes for the connection configuration (migration 0016, I54):
+// Credential modes for the connection configuration (I54):
 // which credential layer may authorize an invoke on this server.
 const (
 	// CredModeAuto is the legacy resolution chain — per-user active →
-	// server-level enabled → none — unchanged from pre-0016 behavior. It is
+	// server-level enabled → none — the original behavior, preserved
+	// byte-for-byte. It is
 	// the DEFAULT: existing rows and omitted API fields keep it.
 	CredModeAuto = "auto"
 	// CredModeService restricts resolution to the org/project service
@@ -42,7 +43,8 @@ const (
 // CredentialModes is the closed vocabulary accepted by Create/Update.
 var CredentialModes = []string{CredModeAuto, CredModeService, CredModeDelegated}
 
-// ValidateCredentialMode enforces the migration-0016 CHECK in the API layer
+// ValidateCredentialMode enforces the mcp_servers_credential_mode_check
+// CHECK in the API layer
 // (a rejected value is a 400, not a 500 from the DB constraint). An empty
 // value is the auto default and valid.
 func ValidateCredentialMode(mode string) error {
@@ -57,10 +59,10 @@ func ValidateCredentialMode(mode string) error {
 	return fmt.Errorf("mcpagg: credential_mode must be one of %s", strings.Join(CredentialModes, ", "))
 }
 
-// Server is a row of the mcp_servers registry (migration 0004).
+// Server is a row of the mcp_servers registry table.
 // AllowedTools is the per-server tool allow-list; an empty slice means all
 // tools on the server are callable. CredentialMode selects the credential
-// layer (migration 0016, I54); ConfigVersion versions the connection
+// layer (I54); ConfigVersion versions the connection
 // configuration — every successful Update bumps it.
 type Server struct {
 	ID             string    `json:"id"`
@@ -152,8 +154,9 @@ func (t *serverScanTarget) toServer() (*Server, error) {
 		UpdatedAt:      t.updatedAt,
 	}
 	if s.CredentialMode == "" {
-		// Defense in depth for rows read outside a migrated schema (the
-		// column is NOT NULL DEFAULT 'auto' since 0016).
+		// Defense in depth for scan anomalies (the column is
+		// NOT NULL DEFAULT 'auto' in the baseline schema, so a read row
+		// always carries a mode).
 		s.CredentialMode = CredModeAuto
 	}
 	if t.toolsJSON != nil {
@@ -355,15 +358,15 @@ func (s *Store) Delete(ctx context.Context, orgID, name string) error {
 	return nil
 }
 
-// Grant is a row of the mcp_server_grants table (migration 0006;
-// action dimension added by migration 0020). It authorizes one agent (a yag_
+// Grant is a row of the mcp_server_grants table (the allowed_actions
+// column carries the action dimension). It authorizes one agent (a yag_
 // principal, G1) to use one server, with its own tool allow-list and action
 // vocabulary. AllowedTools nil/empty means "every tool the SERVER allows" —
 // the server allow-list is always the ceiling. AllowedActions empty means
 // the OPPOSITE on the action dimension: an explicitly empty list authorizes
 // NO action (the grant stays subject-valid for audit but executes nothing) —
-// the action dimension is fail-closed, migration 0020's default
-// ["invoke","list"] preserves pre-0020 rows.
+// the action dimension is fail-closed, the column default
+// ["invoke","list"] preserves rows created without an explicit action list.
 type Grant struct {
 	ID             string    `json:"id"`
 	OrgID          string    `json:"org_id"`
@@ -437,7 +440,8 @@ func (t *grantScanTarget) toGrant() (*Grant, error) {
 		}
 	}
 	if g.AllowedActions == nil {
-		// The column is NOT NULL since 0020; nil here can only be a scan-layer
+		// The column is NOT NULL in the baseline schema; nil here can only be
+		// a scan-layer
 		// anomaly. Normalize to the explicit empty list — the action check
 		// treats empty as deny-all, so an anomaly denies rather than grants.
 		g.AllowedActions = []string{}
@@ -839,16 +843,18 @@ func encodeTools(tools []string) ([]byte, error) {
 	return json.Marshal(tools)
 }
 
-// validGrantActions is the action vocabulary (grantcheck.go, migration 0020
-// CHECK parity): the two things a grant can authorize on a server.
+// validGrantActions is the action vocabulary (grantcheck.go,
+// mcp_server_grants_actions_valid_check CHECK parity): the two things a
+// grant can authorize on a server.
 var validGrantActions = map[string]struct{}{
 	GrantActionInvoke: {},
 	GrantActionList:   {},
 }
 
 // encodeActions validates and encodes the grant action vocabulary: known
-// actions only, no duplicates, at most the full vocabulary (the CHECK in
-// migration 0020 rejects anything else — the Go side gives the same answer
+// actions only, no duplicates, at most the full vocabulary (the
+// mcp_server_grants_actions_valid_check CHECK rejects anything else — the
+// Go side gives the same answer
 // before the round trip). An empty slice encodes [] (deny all actions) —
 // a real restriction, not an omission.
 func encodeActions(actions []string) ([]byte, error) {

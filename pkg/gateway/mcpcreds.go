@@ -101,7 +101,8 @@ func parseVersion(v string) (int64, error) {
 func formatVersion(v int64) string { return strconv.FormatInt(v, 10) }
 
 // MCPCredsStore is the request-path slice of the adminstore the source
-// consumes (frozen MC-1 methods plus the migration-0016 mode lookup; the
+// consumes (frozen MC-1 methods plus the credential-mode lookup over
+// mcp_servers.credential_mode; the
 // *adminstore.Store compile pin below enforces the implementation).
 // Resolve* are the only plaintext egress points.
 type MCPCredsStore interface {
@@ -117,7 +118,7 @@ type MCPCredsStore interface {
 	StoreMCPUserCredVerifier(ctx context.Context, orgID, serverName, agentKeyID, verifier string) error
 	// ConsumeMCPUserCredVerifier reads and clears the pending verifier
 	// (single use). ok=false: no pending verifier — exchange without
-	// code_verifier (pre-0017 rows).
+	// code_verifier (rows created without one).
 	ConsumeMCPUserCredVerifier(ctx context.Context, orgID, serverName, agentKeyID string) (verifier string, ok bool, err error)
 	GetMCPUserCredential(ctx context.Context, orgID, serverName, agentKeyID string) (adminstore.MCPUserCredential, error)
 	UpsertMCPUserCredential(ctx context.Context, orgID, serverName, agentKeyID, kind, plaintextSecret string, expiresAt *time.Time) (adminstore.MCPUserCredential, error)
@@ -347,8 +348,10 @@ func (s *mcpCredsSource) resolveFresh(ctx context.Context, orgID, serverName, ag
 		}
 		return "", "", "", false, nil
 	}
-	// auto (default): the legacy chain — per-user active → server-level
-	// enabled → none, byte-for-byte the pre-0016 behavior.
+	// auto (the mcp_servers.credential_mode default): the legacy chain —
+	// per-user active → server-level
+	// enabled → none, byte-for-byte the behavior every install ran before
+	// credential modes existed.
 	if plain, kind, _, ok, err := s.store.ResolveMCPUserSecret(ctx, orgID, serverName, agentID); err != nil {
 		return "", "", "", false, err
 	} else if ok && credApplicable(kind, plain) {
@@ -1119,8 +1122,8 @@ func (s *mcpCredsSource) CompleteUserOAuth(ctx context.Context, orgID, serverNam
 	}
 
 	// PKCE (RFC 7636): consume the verifier planted at flow start (single
-	// use — read and cleared in one statement). ok=false for pre-0017 rows
-	// (no verifier stored): the exchange then runs without code_verifier,
+	// use — read and cleared in one statement). ok=false for rows without
+	// a stored verifier: the exchange then runs without code_verifier,
 	// byte-compatible with the pre-PKCE behavior.
 	verifier, hasVerifier, err := s.store.ConsumeMCPUserCredVerifier(ctx, orgID, serverName, pending.AgentKeyID)
 	if err != nil {

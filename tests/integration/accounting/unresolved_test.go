@@ -12,7 +12,8 @@ import (
 
 // TestAccountingUnresolvedAfterGraceNoFacts: crash after the paid dispatch
 // but before the response is finalized must leave an EXPLICIT,
-// tenant-scoped unresolved identification — 0028 state 'unresolved' with
+// tenant-scoped unresolved identification — admission state 'unresolved'
+// with
 // resolve_reason 'grace_elapsed_no_terminal_facts' after the grace window
 // (deterministic path: age ONLY the target's admission — captured by its
 // server-minted UUID at the pre-kill barrier — past grace, only after the

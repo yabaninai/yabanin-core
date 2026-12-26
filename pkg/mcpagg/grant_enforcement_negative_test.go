@@ -454,8 +454,9 @@ func TestGrantEnforcement_Int_CrossOrgSQLPredicate(t *testing.T) {
 // TestGrantEnforcement_Int_ActionVocabularyFailClosed is the REAL action
 // dimension: allowed_actions values written through the real admin store
 // decide invoke/list independently, refusals never egress, and the column
-// default (nil at create) keeps both actions (variant 1). Migration 0020's
-// CHECK makes any non-vocabulary value unwritable at the schema layer.
+// default (nil at create) keeps both actions (variant 1). The
+// mcp_server_grants_actions_valid_check CHECK makes any non-vocabulary value
+// unwritable at the schema layer.
 func TestGrantEnforcement_Int_ActionVocabularyFailClosed(t *testing.T) {
 	listOnly := []string{GrantActionList}
 	fx := newGrantIntOrg(t, "act-list", "knowledge", &listOnly)

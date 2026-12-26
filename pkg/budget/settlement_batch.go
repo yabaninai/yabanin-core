@@ -12,7 +12,7 @@
 //     requires_attention WITHOUT touching the wallet, exactly like the
 //     per-job path, and later jobs still apply;
 //   - usage ledger rows rely on the production partial unique indexes
-//     (ON CONFLICT DO NOTHING), one domain per entry identity (0028/0029):
+//     (ON CONFLICT DO NOTHING), one domain per entry identity:
 //     an invocation-bearing entry dedupes on the minted uuid
 //     (uniq_credit_transactions_invocation) while a legacy entry keeps the
 //     global-on-request_id domain over NULL-invocation rows
@@ -145,13 +145,14 @@ type SettleEntry struct {
 	// settlement workers must pass the claimed value.
 	FencingToken int32
 	RequestID    string
-	// InvocationID is the billed invocation identity (0028+ schemas):
+	// InvocationID is the billed invocation identity:
 	// non-empty keys the wallet idempotency read and the usage-ledger
 	// dedupe on the minted uuid instead of the shared client request id,
 	// so two invocations sharing one request id settle as two independent
 	// charges. Empty is the legacy global-on-request_id domain. The
 	// worker's claim projects it from settlement_jobs.invocation_id
-	// (NULL there = legacy row); pre-0028 claims never produce it.
+	// (NULL there = a row written without an invocation identity); claims
+	// from the legacy projection never produce it.
 	InvocationID string
 	Kind         string
 	Amount       money.MicroUSD
@@ -373,13 +374,17 @@ func verifySettlementFencing(ctx context.Context, tx pgx.Tx, entries []SettleEnt
 // aborts the transaction after a failed statement, so a reactive fallback
 // inside the batch can never succeed.
 type batchSchema struct {
-	// hasGraceColumn: org_credits.grace_floor_cents. False
-	// selects the two-column wallet read and the global grace floor.
+	// hasGraceColumn: org_credits.grace_floor_cents (created by the
+	// baseline schema). False selects the two-column wallet read and the
+	// global grace floor.
 	hasGraceColumn bool
-	// hasInvocationColumn: credit_transactions.invocation_id (0028).
-	// False is the pre-0028 ledger: the original global usage index and
+	// hasInvocationColumn: credit_transactions.invocation_id, created by
+	// the baseline schema. False would be a ledger without the column: the
+	// original global usage index and
 	// arbiter rule, and an invocation-bearing entry is refused — never
 	// downgraded to the legacy domain (the per-job path's loud failure).
+	// No supported installation reaches that state; the branch stays as a
+	// loud guard.
 	hasInvocationColumn bool
 }
 
@@ -501,12 +506,14 @@ func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e
 // DeductMicroInvocation check — a foreign org or a changed amount is an
 // identity conflict, never a charge and never a silent re-settle). A
 // legacy entry keeps the global-on-request_id lookup over the
-// NULL-invocation domain: the exact pre-0029 cross-tenant conflict
-// semantics, with invocation rows that merely share the request id text
+// NULL-invocation domain: the cross-tenant conflict semantics of
+// uniq_credit_transactions_usage_legacy, with invocation rows that merely
+// share the request id text
 // excluded. The per-org advisory lock makes the read stable against
 // concurrent writers, exactly like the per-job path's idempotency SELECT.
 // The statement is selected by the batch's one-time schema probe — an
-// invocation-bearing entry on a pre-0028 ledger is refused loudly instead
+// invocation-bearing entry on a ledger without the invocation column is
+// refused loudly instead
 // of being downgraded to the legacy domain.
 func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID string, schema batchSchema) (org string, storedMicro int64, exists bool, err error) {
 	if invocationID != "" {
@@ -522,7 +529,9 @@ func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID st
 			SELECT org_id FROM credit_transactions
 			WHERE request_id = $1 AND invocation_id IS NULL AND type = 'usage'`, requestID).Scan(&org)
 	} else {
-		// Pre-0028 ledger: the original global usage lookup.
+		// Ledger without the invocation column: the original global usage
+		// lookup. Unreachable on the baseline schema, which always creates
+		// the column.
 		err = tx.QueryRow(ctx, `
 			SELECT org_id FROM credit_transactions
 			WHERE request_id = $1 AND type = 'usage'`, requestID).Scan(&org)
@@ -538,10 +547,11 @@ func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID st
 
 // insertWalletLedgerRow writes one usage row. The statement follows the
 // entry's identity domain, selected by the batch's one-time schema probe:
-// on the 0028+ ledger an invocation-bearing entry inserts the minted uuid
+// on the baseline ledger an invocation-bearing entry inserts the minted uuid
 // and dedupes on uniq_credit_transactions_invocation while a legacy entry
 // inserts NULL and keeps the global-on-request_id arbiter of
-// uniq_credit_transactions_usage_legacy; on a pre-0028 ledger only the
+// uniq_credit_transactions_usage_legacy; on a ledger without the invocation
+// column only the
 // legacy domain exists (original statement and original global arbiter)
 // and an invocation-bearing entry is refused — never downgraded. The
 // advisory lock makes a race impossible, the arbiter keeps the insert safe
@@ -577,10 +587,10 @@ func insertWalletLedgerRow(ctx context.Context, tx pgx.Tx, orgID string, e Settl
 			ON CONFLICT (request_id) WHERE request_id IS NOT NULL AND invocation_id IS NULL AND type = 'usage' DO NOTHING`,
 			orgID, -chargeCents, balanceAfter, e.RequestID, string(meta), -int64(e.Amount))
 	case e.InvocationID == "" && !schema.hasInvocationColumn:
-		// Pre-0028 ledger: the original single-domain statement with its
-		// original global arbiter — the index 0029 contracts away still
-		// exists there, and no invocation rows can be produced on that
-		// schema.
+		// Ledger without the invocation column: the original
+		// single-domain statement with its original global arbiter.
+		// Unreachable on the baseline schema, which always creates the
+		// column and does not carry that global arbiter.
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO credit_transactions (org_id, amount_cents, balance_after, type, request_id, metadata, amount_micro_usd)
 			VALUES ($1, $2, $3, 'usage', $4, $5::jsonb, $6)

@@ -930,7 +930,8 @@ func TestCV02RequestJourneyBrowserAcceptance(t *testing.T) {
 		cv02InsertRow(t, ctx, pool, r.orgID, r.id, r.seed)
 	}
 
-	// Twin pair (0028): two physical rows legitimately share ONE request_id,
+	// Twin pair (two invocations sharing one client request id): two
+	// physical rows legitimately share ONE request_id,
 	// so the correlation detail read picks arbitrarily between them while
 	// the row-key read stays exact. The halves carry distinguishable facts
 	// and sit far outside every preset window (never listed); the browser

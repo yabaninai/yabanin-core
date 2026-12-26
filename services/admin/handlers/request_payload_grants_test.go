@@ -31,7 +31,8 @@ func (m *mockStore) CreateRequestPayloadGrantScope(orgID, requestID, rootID, sco
 	if _, err := rand.Read(token[:]); err != nil {
 		return adminstore.RequestPayloadGrant{}, err
 	}
-	// 0031: issuance binds the grant to the single physical row carrying
+	// Payload-grant issuance binds the grant to the single physical row
+	// carrying
 	// the correlation. The fixture carrier is (org-1, req-1) under row key
 	// 1; any other correlation has no carrier here.
 	if orgID != "org-1" || requestID != "req-1" {

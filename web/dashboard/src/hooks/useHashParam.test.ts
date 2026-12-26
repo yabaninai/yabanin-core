@@ -369,7 +369,8 @@ test('(inspect-navigation) native links, Back/Forward and setters keep inspector
 })
 
 test('(rowkeys-reactivity) selector-only hash mutations a scalar hook cannot see still re-render', async () => {
-  // 0028 regression: same mounted page, same org + inspect id. The scalar
+  // Row-key selector regression: same mounted page, same org + inspect id.
+  // The scalar
   // hook reads .get() (first value), so row_key=12 -> row_key=12&row_key=99
   // and absent -> row_key= leave its dependency IDENTICAL — the previous
   // successful detail would stay shown for a URL the server rejects with

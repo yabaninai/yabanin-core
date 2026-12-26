@@ -2,7 +2,7 @@
 
 package migrate
 
-// 0043_eco_units_carbon_credits final-shape audit on a disposable database
+// Eco unit and certificate ledger final-shape audit on a disposable database
 // (Docker/testcontainers, same gate as the other dimensional audits):
 //   - the squashed baseline installs the eco unit and certificate tables
 //     with their FORCE RLS posture and named organization foreign keys,

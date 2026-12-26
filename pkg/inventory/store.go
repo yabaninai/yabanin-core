@@ -46,8 +46,9 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// schemaSQL creates the registry table. The production home is migration
-// 0022_inventory_assets; this bootstrap (with IF NOT EXISTS) serves SPI
+// schemaSQL creates the registry table. The production home is the
+// inventory_assets table (created by the baseline migration); this
+// bootstrap (with IF NOT EXISTS) serves SPI
 // and test stands.
 const schemaSQL = `CREATE TABLE IF NOT EXISTS inventory_assets (
 	org_id        TEXT        NOT NULL,
@@ -158,7 +159,8 @@ type Store struct {
 func NewStore(db DB) *Store { return &Store{db: db} }
 
 // EnsureSchema creates the registry table if it is missing. In production
-// the table comes from migration 0022_inventory_assets; this bootstrap is
+// the table comes from the baseline migration (inventory_assets); this
+// bootstrap is
 // for SPI and test stands.
 func (s *Store) EnsureSchema(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, schemaSQL); err != nil {

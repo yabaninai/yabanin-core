@@ -4,7 +4,8 @@
 // interchangeable:
 //
 //   - Severity answers "how bad" (model.go dictionary low|medium|high,
-//     pinned by the 0027 CHECK). Its only source is the finding verdicts
+//     pinned by the security_inbox_severity_dict CHECK). Its only source is
+//     the finding verdicts
 //     carried by the folded events; the group law is escalation = max.
 //   - Confidence answers "how well grouped" (0..1). Its sources are
 //     grouping-quality signals only: source completeness, event count

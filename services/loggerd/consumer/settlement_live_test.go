@@ -33,10 +33,11 @@ func newSettlementLiveEnv(t *testing.T) (context.Context, *pgxpool.Pool) {
 	ctx, pool, _ := newInboxLiveEnv(t)
 	setupCreditTables(ctx, t, pool)
 	// Stand hygiene: enforce the production usage idempotency domains of
-	// migration 0028 (the migrated stand already carries them). The AF-06
+	// the baseline schema (the migrated stand already carries them). The AF-06
 	// acceptance (same legacy request id, foreign org) conflicts through
-	// the legacy domain, which keeps the pre-0029 global-on-request_id
-	// semantics for NULL-invocation rows. The 0029-contracted global index
+	// the legacy domain, which keeps the global-on-request_id
+	// semantics of uniq_credit_transactions_usage_legacy for NULL-invocation
+	// rows. The contracted-away global index
 	// must NOT be re-created: invocation rows legitimately share one
 	// client request id.
 	_, err := pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_legacy

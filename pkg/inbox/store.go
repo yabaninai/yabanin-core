@@ -85,7 +85,7 @@ RETURNING id, org_id, group_key, summary, severity, confidence, status,
 
 // storeListSQL is the W01 read surface (and the W05-C02 keyset order):
 // newest activity first, (last_seen DESC, id) is the stable total order
-// served by the 0027 index.
+// served by the security_inbox_org_last_seen_id_idx index.
 const storeListSQL = `
 SELECT id, org_id, group_key, summary, severity, confidence, status,
   assignee, first_seen, last_seen, event_count, first_event_id,

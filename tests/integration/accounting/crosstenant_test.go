@@ -12,7 +12,7 @@ import (
 // two tenants in overlapping time must remain fully tenant-scoped: each
 // org sees only its own billed row, its own wallet debit, its own
 // admissions; no org's accounting row, charge or admission appears under
-// the other org. Per 0028, a minted uuid can never collide across orgs and
+// the other org. A minted uuid can never collide across orgs and
 // the client X-Request-ID is correlation-only, so the shared id must NOT
 // dedupe or cross-wire anything.
 func TestAccountingCrossTenantScoping(t *testing.T) {

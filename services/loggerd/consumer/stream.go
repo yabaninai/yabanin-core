@@ -68,16 +68,18 @@ const (
 	// Intent statements come in three shapes and the exact bytes must match
 	// the live schema's unique indexes:
 	//   - bare legacy arbiter (org_id, request_id, charge_kind): the only
-	//     valid form on a pre-0028 schema — there, any WHERE invocation_id
-	//     predicate is a 42703 error before index inference even runs.
+	//     valid form on a schema without the invocation_id column — there,
+	//     any WHERE invocation_id
+	//     predicate is a 42703 error before index inference even runs (no
+	//     supported installation reaches that state; the baseline always
+	//     creates the column — follow-up removal candidate).
 	//   - partial legacy arbiter: the same columns plus
-	//     "WHERE invocation_id IS NULL", required once 0028's
-	//     uniq_settlement_jobs_request_legacy exists, because Postgres
+	//     "WHERE invocation_id IS NULL", required by
+	//     uniq_settlement_jobs_request_legacy, because Postgres
 	//     infers a partial index ONLY from an arbiter with the matching
 	//     predicate.
 	//   - invocation arbiter (org_id, invocation_id, charge_kind) with
-	//     "WHERE invocation_id IS NOT NULL" for invocation-domain events
-	//     (0028+ only).
+	//     "WHERE invocation_id IS NOT NULL" for invocation-domain events.
 	settlementIntentQuery = `INSERT INTO settlement_jobs
 		 (org_id, request_id, charge_kind, amount_cents, amount_micro_usd, status, payload)
 		 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
@@ -126,9 +128,11 @@ const (
 )
 
 // settlementIntentStatements selects the exact INSERT bytes for one intent
-// row from the live schema (hasColumn — the cached 0028 probe) and the
+// row from the live schema (hasColumn — the cached invocation-column probe)
+// and the
 // event's identity domain (invocation nil = legacy). An invocation-domain
-// event on a pre-0028 schema keeps the invocation bytes and fails loudly
+// event on a schema without the invocation_id column keeps the invocation
+// bytes and fails loudly
 // in the request_logs insert before this choice matters.
 func settlementIntentStatements(hasColumn bool, invocation any) (plain, withAllowance string) {
 	if invocation == nil {
@@ -153,7 +157,8 @@ func pendingPriceIntentStatement(hasColumn bool, invocation any) string {
 }
 
 // settlementSchemaProbeQuery reports whether the live schema carries the
-// invocation_id column on settlement_jobs (migration 0028+). column_name is
+// invocation_id column on settlement_jobs (present in the baseline schema).
+// column_name is
 // a bind parameter so schema-less test doubles answer 0 (int scan) instead
 // of echoing a probe row back as truth.
 const settlementSchemaProbeQuery = `SELECT count(*) FROM information_schema.columns
@@ -165,8 +170,9 @@ const settlementSchemaProbeQuery = `SELECT count(*) FROM information_schema.colu
 // caller already holds — fatal at MaxConns=1. Only a successful probe is
 // cached; a transient failure propagates (the delivery retries, the probe
 // re-runs) instead of resolving false forever. Invoked events never call
-// this: their statements are schema-self-evidencing (valid on 0028+, a
-// loud 42703 before it).
+// this: their statements are schema-self-evidencing (valid with the
+// invocation column present, a
+// loud 42703 without it).
 func (c *StreamConsumer) settlementInvocationSchemaTx(ctx context.Context, tx InboxTx) (bool, error) {
 	c.schemaMu.Lock()
 	defer c.schemaMu.Unlock()
@@ -182,7 +188,8 @@ func (c *StreamConsumer) settlementInvocationSchemaTx(ctx context.Context, tx In
 }
 
 // probeSettlementInvocationColumn reports whether the live schema carries
-// invocation_id on settlement_jobs (migration 0028+). column_name is a bind
+// invocation_id on settlement_jobs (present in the baseline schema).
+// column_name is a bind
 // parameter so schema-less test doubles answer 0 (int scan) instead of
 // echoing a probe row back as truth. A read failure returns the error —
 // callers must retry, never cache it as the old schema.
@@ -292,10 +299,10 @@ type StreamConsumer struct {
 	reclaimEvery time.Duration
 
 	// The settlement schema probe caches whether settlement_jobs carries
-	// the invocation_id column (migration 0028). The exact ON CONFLICT
-	// bytes must match the live schema: on a pre-0028 schema a
+	// the invocation_id column. The exact ON CONFLICT
+	// bytes must match the live schema: on a schema without the column a
 	// WHERE-qualified arbiter is invalid SQL (42703, the predicate
-	// references a missing column), while on a 0028+ schema the partial
+	// references a missing column), while with the column present the partial
 	// unique indexes are only inferable from an arbiter carrying the
 	// matching predicate. Only a successful probe is cached — a transient
 	// probe failure propagates so the next delivery re-probes instead of
@@ -1439,7 +1446,7 @@ func (c *StreamConsumer) handleRequestCompleteProfile(ctx context.Context, msg r
 	// (pre-truncation) so the analytics table stays queryable, then the
 	// shared side effects (policy decision, charge intents, admission
 	// transition, commit) run in the same transaction. The tool facts carry
-	// this delivery's invocation identity when it has one (0030); a legacy
+	// this delivery's invocation identity when it has one; a legacy
 	// delivery binds the NULL domain unchanged. Errors fail the delivery
 	// (rollback, no ack, redelivery) — see insertToolCalls for why nothing
 	// inside a PostgreSQL transaction is fail-soft, and how redelivery
@@ -1696,7 +1703,7 @@ var (
 	errAdmissionVoided       = errors.New("terminal event for a voided invocation admission")
 	errPaidWithoutAdmission  = errors.New("positive charge without a bound invocation admission")
 	// errAdmissionSchemaMissing surfaces an invocation-bearing event on a
-	// schema without request_admissions (pre-0028): the failed lookup has
+	// schema without the request_admissions table: the failed lookup has
 	// already aborted the transaction, and treating it as unbound would
 	// both continue on an aborted transaction and silently downgrade the
 	// identity domain.
@@ -1724,7 +1731,7 @@ type admissionBinding struct {
 
 // resolveAdmission reads the admission row bound to the event's invocation,
 // if any, under FOR UPDATE. Every read error fails the delivery: a missing
-// request_admissions table (42P01, pre-0028) has already aborted the
+// request_admissions table (42P01 — table absent) has already aborted the
 // transaction, and an invocation event on that schema must surface instead
 // of proceeding unbound.
 func (c *StreamConsumer) resolveAdmission(ctx context.Context, tx InboxTx, ev requestEvent) (admissionBinding, error) {
@@ -2069,10 +2076,12 @@ func (c *StreamConsumer) enrichRequestLogContent(ctx context.Context, tx InboxTx
 }
 
 // Tool-fact enrichment probes for the absent-children backfill path:
-//   - the coarse pre-0030 probe — the only valid form where the
-//     invocation_id column does not exist (a 42703 there fails the
-//     enrichment transaction);
-//   - the NULL-domain form, required once 0030 added the identity column:
+//   - the coarse probe — the only valid form on a schema without the
+//     invocation_id column (a 42703 there fails the
+//     enrichment transaction); no supported installation reaches that
+//     state (the baseline always creates the column) — follow-up removal
+//     candidate;
+//   - the NULL-domain form, required with the identity column present:
 //     a minted sibling sharing the client request-id must never satisfy
 //     the legacy existence check and suppress genuine legacy facts.
 const (
@@ -2083,20 +2092,22 @@ const (
 // enrichToolCallsIfAbsent replays the tool-call extraction for a
 // duplicate-invocation delivery whose children may be absent or partial.
 //
-// Identity split (0030):
+// Identity split (invocation domain):
 //   - invocation-bearing deliveries skip the existence probe entirely:
 //     every entry inserts under its own ON CONFLICT arbiter, so a partially
 //     written prior attempt (an insert error rolls back its whole delivery
 //     transaction, but a replay must not trust that) can never suppress
 //     the missing names or occurrences — each replay re-inserts everything
 //     and the arbiter no-ops exactly the rows that already exist for THIS
-//     invocation. On a pre-0030 schema the original coarse probe and the
-//     legacy bytes are kept verbatim: that is the supported
-//     rolling-deployment mode, and its inserts are non-idempotent, so the
-//     probe stays their only dedupe.
+//     invocation. On a schema without the invocation_id column the
+//     original coarse probe and the
+//     legacy bytes are kept verbatim — its inserts are non-idempotent, so
+//     the probe stays their only dedupe (no supported installation reaches
+//     that state; follow-up removal candidate).
 //   - legacy deliveries keep the coarse probe — their inserts have no
-//     arbiter in any schema — scoped to the NULL domain once 0030's column
-//     exists. Existing rows are never read to infer an invocation (no
+//     arbiter in any schema — scoped to the NULL domain (the baseline
+//     always creates the column). Existing rows are never read to infer an
+//     invocation (no
 //     guessed linkage); enrichment only replays THIS delivery's own
 //     retained sample. Existence is established only by a clean row or by
 //     pgx.ErrNoRows: any other probe error fails the enrichment (delivery
@@ -2136,8 +2147,8 @@ func (c *StreamConsumer) enrichToolCallsIfAbsent(ctx context.Context, tx InboxTx
 // enrichment only when no decision row exists for THIS delivery's identity
 // yet. The org GUC is pinned first because policy_decisions carries the org
 // isolation RLS posture and a bare probe would read zero rows. The probe
-// binds the invocation id (0033) in addition to org and request: a primary
-// and its shadow mirror may share both org_id and request_id (0028), so a
+// binds the invocation id in addition to org and request: a primary
+// and its shadow mirror may share both org_id and request_id, so a
 // bare (org, request) probe let whichever delivery materialized first
 // suppress the other's decision rows — a recovery-first mirror lost its
 // decision record while the primary still charged. Any probe error other
@@ -2248,10 +2259,11 @@ func (c *StreamConsumer) insertScopeIntent(ctx context.Context, tx InboxTx, orgI
 	payloadBytes := scopeIntentPayload(sc, tokensIn, tokensOut, costUSD, resaleUSD, modelUsed)
 
 	// The invocation-domain statements carry invocation_id in their column
-	// list and are schema-self-evidencing (invalid before 0028 — a loud
+	// list and are schema-self-evidencing (invalid without the column — a
+	// loud
 	// failure, never a silent downgrade). Only legacy-domain rows need the
-	// probe: their arbiter differs between the pre-0028 bytes and the
-	// partial index of 0028+.
+	// probe: their arbiter differs between the pre-invocation bytes and the
+	// partial unique index.
 	var plainStmt, withAllowanceStmt string
 	if invocation == nil {
 		hasColumn, perr := c.settlementInvocationSchemaTx(ctx, tx)

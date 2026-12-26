@@ -52,7 +52,8 @@ func selectedRequestRowKey(w http.ResponseWriter, r *http.Request) (int64, bool)
 // failure after the 200 write begins is final (token stays consumed, never
 // refunded). A grant redemption discloses exactly the one physical row the
 // grant is bound to (peek + read by immutable row key): a correlation several
-// rows may share (0028) can never widen or retarget the disclosure, and a
+// rows may share (sibling invocations) can never widen or retarget the
+// disclosure, and a
 // legacy pre-binding grant denies generically without burning. Every answer,
 // the payload-bearing 200 and each denial alike, carries Cache-Control: no-store.
 func (h *AdminHandlers) apiOrgRequestDetail() http.HandlerFunc {
@@ -365,7 +366,8 @@ func (h *AdminHandlers) allowRequestDetailOriginals(w http.ResponseWriter, r *ht
 // with the grant still redeemable instead of burning it on a response that
 // carries no payload. A grant redemption resolves its one bound physical row
 // first (peek, never a consume) and reads exactly that row by key — a
-// correlation several rows may share (0028) can never widen or retarget the
+// correlation several rows may share (sibling invocations) can never widen
+// or retarget the
 // disclosure; a legacy pre-binding grant is unusable (generic denial, no
 // burn). The read runs under the grant-hypothetical access the caller built;
 // its result is discarded unless the verified atomic consume succeeds — no

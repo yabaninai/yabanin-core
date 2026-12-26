@@ -20,7 +20,8 @@ import (
 	"net/http"
 )
 
-// Credential kinds (migration 0007 vocabulary, "-" when absent).
+// Credential kinds (mcp_user_credentials_kind_check vocabulary, "-" when
+// absent).
 const (
 	CredKindHeaders = "headers"
 	CredKindOAuth   = "oauth"

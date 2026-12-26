@@ -1,7 +1,7 @@
 package toolpolicy
 
 // The cross-org boundary of the
-// RUNTIME policy path end-to-end — RLS (0002 org_isolation) + the
+// RUNTIME policy path end-to-end — tool_policies org_isolation RLS + the
 // tx-pinned store + the engine cache. An org's engine must load ONLY its
 // own rows: a foreign org's deny row must be invisible (its calls stay
 // allowed) across cache refills, and the bound org's own deny must fire —

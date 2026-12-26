@@ -26,8 +26,8 @@ import (
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
-// forceTables lists every table carrying a region_isolation policy (0001,
-// 0006). Migration 0022 FORCEs RLS on exactly this set; the suite keeps the
+// forceTables lists every table carrying a region_isolation policy. The
+// baseline FORCEs RLS on exactly this set; the suite keeps the
 // list explicit so a table that silently loses its policy fails here.
 var forceTables = []string{
 	"messages",
@@ -73,8 +73,8 @@ func TestRLS_RegionIsolation(t *testing.T) {
 	}
 
 	// Logins: cluster roles are not carried by the consolidated pg_dump-based
-	// baseline (pg_dump never emits them). Replay the deploy-layer bootstrap
-	// the historical 0022 migration performed: yabanin_app NOLOGIN, then the
+	// baseline (pg_dump never emits them). Replay the deploy-layer bootstrap:
+	// yabanin_app NOLOGIN, then the
 	// deploy step below sets LOGIN + password out-of-band. rls_owner receives
 	// the tables below to prove FORCE binds a non-superuser owner (the
 	// superuser itself always bypasses RLS — that is the controlled-elevation
@@ -216,7 +216,8 @@ func TestRLS_RegionIsolation(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 
-		// The owner role owns all five region tables. FORCE (0022) must bind
+		// The owner role owns all five region tables. FORCE ROW LEVEL
+		// SECURITY must bind
 		// it to its own policies: with app.region=sg only the sg row is
 		// visible (a pre-FORCE owner would see all three), and a cross-region
 		// write violates WITH CHECK.
@@ -270,7 +271,8 @@ func TestRLS_RegionIsolation(t *testing.T) {
 	})
 
 	t.Run("consolidated baseline ships the FORCE RLS hardening", func(t *testing.T) {
-		// The historical 0022 down/up file cycle died with the 2026-10-04
+		// The historical standalone down/up file cycle died with the
+		// 2026-10-04
 		// consolidation (the hardening now ships inside 0001_init, and there
 		// is no standalone pair to cycle anymore). What must keep holding on
 		// the shipped baseline: the app role exists least-privileged, every

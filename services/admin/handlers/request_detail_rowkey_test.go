@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// rowKeyFixture seeds one correlation with two physical rows (0028: two
+// rowKeyFixture seeds one correlation with two physical rows (two
 // legitimate invocations bill and log independently) plus a cross-correlation
 // key and a cross-org key, so every selector outcome has a distinct oracle.
 func rowKeyFixture() *mockStore {

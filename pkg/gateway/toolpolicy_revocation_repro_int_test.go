@@ -54,7 +54,7 @@ type revocationSink struct {
 func newRevocationSink(t *testing.T) *revocationSink {
 	t.Helper()
 	s := &revocationSink{}
-	// TLS: the mcp_servers.url CHECK requires https:// (migration 0001),
+	// TLS: the mcp_servers_url_https_check CHECK requires https://,
 	// so live upstreams must be TLS httptest servers.
 	s.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {

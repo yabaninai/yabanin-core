@@ -9,7 +9,7 @@ package credits
 // insufficient credits, validation) are contract-legal and asserted where
 // they pin the semantics.
 //
-// Wallet rows carry the 0023 reservation columns (reserved_micro_usd,
+// Wallet rows carry the reservation columns (reserved_micro_usd,
 // grace_floor_cents) so the reserved/grace schema is part of the contract.
 
 import (
@@ -73,7 +73,8 @@ func sqlc03fSeed(t *testing.T, pool *pgxpool.Pool) *sqlc03fCreditsFixture {
 	}
 
 	// orgA: funded wallet with a sub-cent remainder, an active reserve and
-	// an explicit grace floor (0023 columns); orgB: an empty wallet on the
+	// an explicit grace floor (the baseline reservation columns); orgB: an
+	// empty wallet on the
 	// platform default floor; low: 3 cents below a -1 floor for the
 	// low-balance scan.
 	seeds := []struct {

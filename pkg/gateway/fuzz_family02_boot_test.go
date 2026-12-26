@@ -171,7 +171,7 @@ func f02DeadPGURI() string {
 // f02BootDB is the disposable real database behind the pool-backed boot
 // postures. The durable-admission path is production code with no injection
 // seam: a nil pool fails closed (503 history_unavailable before any
-// provider call), so positive paid-chat boots need the 0028 accounting
+// provider call), so positive paid-chat boots need the durable accounting
 // tables from the production migrations. The strict-mode org resolver also
 // consults api_keys for every presented bearer (an unknown key 401s with
 // "org resolution failed" before admission is ever reached), so the static
@@ -1017,7 +1017,8 @@ func f02CheckBootValidJWT(t *testing.T, bs *f02BootServer, db *f02BootDB, up *f0
 	if auth := h.Get("Authorization"); auth != "Bearer "+f02BootStaticKey {
 		t.Fatal("F02-23: upstream credential is not the exact documented fallback credential (presented JWT must never ride upstream)")
 	}
-	// Independent durable tenant identity (0028): the token org is durably
+	// Independent durable tenant identity (the request_admissions row):
+	// the token org is durably
 	// accounted even though the identity hop never crosses the egress.
 	var state, kind, org string
 	if err := db.pool.QueryRow(t.Context(),

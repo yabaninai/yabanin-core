@@ -3,13 +3,14 @@ package mcpagg
 // The four-dimension grant check — subject (the agent grant
 // row), server, tool (the effective allow-list intersection) and action
 // (invoke vs list) — consolidated from the two call sites that used to
-// duplicate it (Invoke and ListServerTools). The ACTION dimension is new
-// with that card: the vocabulary is explicit and enforced at both call
+// duplicate it (Invoke and ListServerTools). The ACTION dimension is part
+// of that contract: the vocabulary is explicit and enforced at both call
 // sites, so the per-grant action column lands in the check that already
-// consults it. The column EXISTS since migration 0020 (owner
+// consults it. The column EXISTS (owner
 // decision 2026-11-05: per-grant action column EARLY, FIX-21 item):
-// grantAllowsAction now reads Grant.AllowedActions. Rows created before 0020
-// carry the column default ["invoke","list"] — today's behavior preserved;
+// grantAllowsAction now reads Grant.AllowedActions. Rows created without an
+// explicit action list carry the column default ["invoke","list"] —
+// today's behavior preserved;
 // an explicitly empty list denies both actions (fail-closed), and unknown
 // actions are refused, never silently granted.
 //
@@ -33,9 +34,10 @@ const (
 )
 
 // grantAllowsAction reports whether the grant row authorizes the action.
-// Since migration 0020 this is column-backed: the grant's AllowedActions
+// This is column-backed: the grant's AllowedActions
 // must explicitly contain the action. The column default ["invoke","list"]
-// keeps pre-0020 rows working unchanged; an empty list denies every action
+// applies to rows created without an explicit action list; an empty list
+// denies every action
 // (the action dimension is fail-closed, unlike the tool dimension where an
 // empty allow-list means "unrestricted" — documented on Grant). Unknown
 // actions are refused — fail-closed, not silently granted.

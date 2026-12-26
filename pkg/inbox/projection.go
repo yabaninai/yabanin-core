@@ -2,7 +2,8 @@
 // (occurred_at, event_id) so replay and out-of-order delivery fold identically.
 //
 // Org mapping law: security_inbox.org_id is a uuid (FK organizations),
-// while the event wire carries the TEXT org key (0021). For a uuid-org
+// while the event wire carries the TEXT org key (secevents_documents.org_id).
+// For a uuid-org
 // deployment the TEXT key IS the uuid string, and Project enforces that
 // identity per event — an event whose org key is not exactly the target
 // org's uuid string is refused whole (the reader already guarantees row

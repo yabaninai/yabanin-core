@@ -49,7 +49,8 @@ const (
 // constraint (the server's connection-config mode governs). "" (absent) =
 // the row carries no constraint and does not participate in the mode
 // ranking. The values are intentionally identical to pkg/mcpagg's CredMode*
-// vocabulary (migration 0016) — the equality is pinned in pkg/mcpagg tests
+// vocabulary (mcp_servers.credential_mode) — the equality is pinned in
+// pkg/mcpagg tests
 // (importing it here would cycle).
 const (
 	CredentialModeAuto      = "auto"

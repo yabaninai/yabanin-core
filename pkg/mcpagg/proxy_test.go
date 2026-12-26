@@ -21,7 +21,7 @@ import (
 
 // ---------------------------------------------------------------------------
 // Store: mockDB (same pattern as pkg/adminstore/error_propagation_test.go).
-// The SQL is integration-covered (pkg/migrate + the 0004 structural test);
+// The SQL is integration-covered (pkg/migrate baseline parity tests);
 // here the Store's row-binding and error mapping are the subject.
 // ---------------------------------------------------------------------------
 
@@ -151,8 +151,8 @@ func (r *grantRow) Scan(dest ...any) error {
 	return bindGrant(r.g, dest...)
 }
 
-// bindGrant copies a Grant into the grantScanArgs address order (9 dests
-// since migration 0020 added allowed_actions between allowed_tools and
+// bindGrant copies a Grant into the grantScanArgs address order (9 dests;
+// allowed_actions sits between allowed_tools and
 // enabled).
 func bindGrant(g *Grant, dest ...any) error {
 	if len(dest) != 9 {
@@ -186,8 +186,8 @@ func bindGrant(g *Grant, dest ...any) error {
 	return nil
 }
 
-// defaultActions is migration 0020's column default — what a grant row
-// created before (or without) an explicit action list carries.
+// defaultActions is the allowed_actions column default — what a grant row
+// created without an explicit action list carries.
 func defaultActions() []string {
 	return []string{GrantActionInvoke, GrantActionList}
 }

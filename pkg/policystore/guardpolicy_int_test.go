@@ -1,7 +1,7 @@
 package policystore
 
 // SQL contract for the durable guard-pack CAS (testdb.Postgres posture of
-// sqlcontract_int_test.go): migration 0013's singleton row, written only
+// sqlcontract_int_test.go): the guard_pack_state singleton row, written only
 // through CompareAndSwap.
 //
 // Locked semantics:

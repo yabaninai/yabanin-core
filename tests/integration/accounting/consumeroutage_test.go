@@ -13,7 +13,7 @@ import (
 
 // TestAccountingConsumerOutageDrainsOnRestart: a fully served request
 // whose accounting consumer is DOWN at completion time must not lose
-// accounting: 0028 commits usage/attribution/exact cost to
+// accounting: the consumer commits usage/attribution/exact cost to
 // request_terminal_facts BEFORE the completion event is published, so
 // restarting loggerd must materialize the billed row and exactly one
 // signed wallet debit — with zero extra provider calls (ledger stays

@@ -30,7 +30,7 @@ import (
 // directory in filename order — the same set a real deployment applies. The
 // list is discovered, not hardcoded, so migration renumbering cannot drift
 // the integration suite away from the schema again (the suite previously
-// pinned 0009_pgvector.up.sql, which no longer exists).
+// pinned one hardcoded migration file name, which no longer exists).
 func applyMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	paths, err := filepath.Glob("../../../migrations/*.up.sql")

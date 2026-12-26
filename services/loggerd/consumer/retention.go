@@ -23,7 +23,8 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// NEXT-21: retention worker — per-team hot-storage windows (migration 0026)
+// NEXT-21: retention worker — per-team hot-storage windows (the
+// team_retention_policies table)
 // with a bounded cold-storage export BEFORE any hot-storage delete.
 //
 // Contract:
@@ -660,7 +661,7 @@ func (w *RetentionWorker) exportAndDeleteLineage(ctx context.Context, orgID stri
 	var order []string
 	seen := map[int64]struct{}{}
 	for batch := 0; batch < w.cfg.BatchesPerTick; batch++ {
-		// request_lineage.org_id is TEXT (0001): bind the canonical string.
+		// request_lineage.org_id is TEXT: bind the canonical string.
 		rows, err := w.db.Query(ctx, retentionLineageSelect, orgID, *eff.LineageDays, w.cfg.BatchSize)
 		if err != nil {
 			return total, fmt.Errorf("select expired request_lineage (org %s): %w", orgID, err)

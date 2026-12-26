@@ -249,8 +249,9 @@ func TestGrantMatrix_AdminActionRejectedByVocabulary(t *testing.T) {
 	assert.NotEqual(t, ActionList, Action("admin"))
 	// The Action constants are the complete v1 vocabulary surface: a value
 	// outside {invoke, list} has no executor path (builtin refuses every
-	// action except invoke) and no grant row can carry it (migration 0020
-	// CHECK + grantAllowsAction unknown-action refusal, pinned in
+	// action except invoke) and no grant row can carry it (the
+	// mcp_server_grants_actions_valid_check CHECK + grantAllowsAction
+	// unknown-action refusal, pinned in
 	// pkg/mcpagg/grant_enforcement_negative_test.go).
 	cases := []Action{"admin", "invoke ", "INVOKE", ""}
 	for _, a := range cases {

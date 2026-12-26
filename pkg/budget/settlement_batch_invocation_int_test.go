@@ -17,7 +17,7 @@ import (
 )
 
 // seedBatchInvocationJob inserts a pending settlement_jobs row carrying
-// the billed invocation identity the 0028+ claim projection reads back.
+// the billed invocation identity the claim projection reads back.
 // invocationID "" maps to SQL NULL — the legacy (NULL-invocation) domain —
 // exactly how the executor's legacy insert path writes those rows; an
 // empty-string uuid would be rejected by the column type (22P02).
@@ -57,7 +57,8 @@ func readInvocationLedger(ctx context.Context, tb testing.TB, pool *pgxpool.Pool
 	return out
 }
 
-// TestSettleOrgBatchInvocationDomains pins the 0028/0029 identity split on
+// TestSettleOrgBatchInvocationDomains pins the two-domain identity split
+// (invocation uuid vs legacy NULL-invocation rows) on
 // the fully migrated ledger: two invocations sharing ONE client request id
 // are two independent charges in the same org; the replay of either is a
 // no-op; a CHANGED amount under the same invocation uuid is an identity
@@ -164,7 +165,8 @@ func TestSettleOrgBatchInvocationDomains(t *testing.T) {
 	assert.Len(t, readInvocationLedger(ctx, t, pool, orgB), 1)
 }
 
-// TestSettleOrgBatchLegacyCrossTenantConflict keeps the pre-0029 contract
+// TestSettleOrgBatchLegacyCrossTenantConflict keeps the
+// uniq_credit_transactions_usage_legacy contract
 // for legacy rows: the usage identity is global on request_id, so a second
 // org settling the same legacy request id is parked with the identity
 // conflict and moves no money.

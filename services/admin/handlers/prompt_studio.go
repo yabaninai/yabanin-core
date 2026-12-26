@@ -70,7 +70,8 @@ const (
 	promptBodyLimit = 128 * 1024
 	// promptNameMaxLen mirrors the store/ref grammar bound.
 	promptNameMaxLen = 256
-	// promptDescriptionMaxLen mirrors the 0010 CHECK constraint.
+	// promptDescriptionMaxLen mirrors the prompts_description_len_check
+	// CHECK bound.
 	promptDescriptionMaxLen = 1024
 	// promptParamsMaxLen mirrors the store bound.
 	promptParamsMaxLen = 16 * 1024

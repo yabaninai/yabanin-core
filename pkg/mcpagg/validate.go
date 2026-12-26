@@ -13,8 +13,9 @@ import (
 // MCP-over-HTTP transport. stdio upstream servers are an explicit non-goal.
 const TransportHTTP = "http-sse"
 
-// ServerNameRe bounds the registry name: short, lowercase, URL-safe. The DB
-// CHECK (0004) enforces the same rule at the schema level; this is the
+// ServerNameRe bounds the registry name: short, lowercase, URL-safe. The
+// mcp_servers_name_check DB CHECK enforces the same rule at the schema
+// level; this is the
 // API-level check with a better error message.
 var ServerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 

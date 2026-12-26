@@ -51,7 +51,7 @@ func (s *retentionCompatStore) GetRequestDetail(ctx context.Context, orgID, requ
 	return s.mockStore.GetRequestDetail(ctx, orgID, requestID)
 }
 
-// GetRequestDetailRow mirrors GetRequestDetail for the 0031 grant path: the
+// GetRequestDetailRow mirrors GetRequestDetail for the grant path: the
 // detail contract asserts the verified grant reaches the store through the
 // row-key pinned read too.
 func (s *retentionCompatStore) GetRequestDetailRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {
