@@ -150,30 +150,36 @@ func (r *RollupRefresher) RefreshWindow(ctx context.Context, from, to time.Time)
 	if !got {
 		return true, nil
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM analytics_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
-		return false, fmt.Errorf("rollup delete hourly: %w", err)
+	return false, r.rebuildWindow(ctx, tx, from, to)
+}
+
+// rebuildWindow rewrites the rollup rows for [from, to) on a transaction
+// that already holds the advisory lock, then commits it: the previous
+// window rows are deleted and rebuilt from request_logs. The label rollup
+// restricts each org's keys to its configured rollup_keys; $3 is the
+// default-key fallback for orgs without a label_policies row — the table
+// ships in the baseline schema, so no existence probe guards the statement.
+func (r *RollupRefresher) rebuildWindow(ctx context.Context, tx rollupTx, from, to time.Time) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM analytics_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
+		return fmt.Errorf("rollup delete hourly: %w", err)
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM label_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
-		return false, fmt.Errorf("rollup delete labels: %w", err)
+	if _, err := tx.Exec(ctx, `DELETE FROM label_rollup_hourly WHERE home_region = current_setting('app.region', true) AND hour >= $1 AND hour < $2`, from, to); err != nil {
+		return fmt.Errorf("rollup delete labels: %w", err)
 	}
-	if _, err = tx.Exec(ctx, rollupInsertHourly, from, to); err != nil {
-		return false, fmt.Errorf("rollup insert hourly: %w", err)
+	if _, err := tx.Exec(ctx, rollupInsertHourly, from, to); err != nil {
+		return fmt.Errorf("rollup insert hourly: %w", err)
 	}
-	// The label rollup restricts each org's keys to its configured
-	// rollup_keys; $3 is the default-key fallback for orgs without a
-	// label_policies row. label_policies ships in the baseline schema, so
-	// no existence probe guards this statement.
 	keys, err := json.Marshal(labels.DefaultPolicy().RollupKeys)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if _, err = tx.Exec(ctx, rollupInsertLabelsPolicy, from, to, keys); err != nil {
-		return false, fmt.Errorf("rollup insert labels: %w", err)
+		return fmt.Errorf("rollup insert labels: %w", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("rollup commit: %w", err)
+		return fmt.Errorf("rollup commit: %w", err)
 	}
-	return false, nil
+	return nil
 }
 
 // Backfill rewrites [from, to) in one-day chunks.
