@@ -364,15 +364,14 @@ func (s *mcpCredsSource) resolveFresh(ctx context.Context, orgID, serverName, ag
 	return plain, kind, mcpCredLevelServer, true, nil
 }
 
-// serverCredMode reads the server's credential mode ("" → auto: rows read
-// outside a migrated schema keep the legacy chain).
+// serverCredMode reads the server's credential mode. credential_mode is NOT
+// NULL DEFAULT 'auto' and CHECK-constrained to the three modes, so a present
+// row never reads "": "" means the server row is absent, and resolveFresh's
+// default chain then misses on both layers (both resolves join mcp_servers).
 func (s *mcpCredsSource) serverCredMode(ctx context.Context, orgID, serverName string) (string, int64, error) {
 	mode, version, _, err := s.store.MCPServerCredentialMode(ctx, orgID, serverName)
 	if err != nil {
 		return "", 0, fmt.Errorf("read mcp server credential mode: %w", err)
-	}
-	if mode == "" {
-		mode = mcpagg.CredModeAuto
 	}
 	return mode, version, nil
 }
