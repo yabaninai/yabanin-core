@@ -51,7 +51,6 @@ func (r rollupFakeRow) Scan(dest ...any) error {
 
 type rollupFakeTx struct {
 	lock      bool
-	policies  bool
 	execErr   error
 	committed bool
 	queryErr  error
@@ -64,27 +63,15 @@ func (f *rollupFakeTx) Exec(context.Context, string, ...any) (pgconn.CommandTag,
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }
 
-func (f *rollupFakeTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+func (f *rollupFakeTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
 	if f.queryErr != nil {
 		return rollupFakeRow{err: f.queryErr}
-	}
-	if rollupContains(sql, "to_regclass") {
-		return rollupFakeRow{val: f.policies}
 	}
 	return rollupFakeRow{val: f.lock}
 }
 
 func (f *rollupFakeTx) Commit(context.Context) error   { f.committed = true; return nil }
 func (f *rollupFakeTx) Rollback(context.Context) error { return nil }
-
-func rollupContains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
 
 type rollupFakeDB struct {
 	tx  *rollupFakeTx
@@ -110,17 +97,11 @@ func TestRefreshWindow_Paths(t *testing.T) {
 		require.True(t, skipped)
 		require.False(t, tx.committed)
 	})
-	t.Run("writes with default keys", func(t *testing.T) {
+	t.Run("commits the label rollup with policy keys", func(t *testing.T) {
 		tx := &rollupFakeTx{lock: true}
 		skipped, err := (&RollupRefresher{DB: rollupFakeDB{tx: tx}, Region: "sg", Log: slog.Default()}).RefreshWindow(ctx, from, to)
 		require.NoError(t, err)
 		require.False(t, skipped)
-		require.True(t, tx.committed)
-	})
-	t.Run("uses label policies when the table exists", func(t *testing.T) {
-		tx := &rollupFakeTx{lock: true, policies: true}
-		_, err := (&RollupRefresher{DB: rollupFakeDB{tx: tx}}).RefreshWindow(ctx, from, to)
-		require.NoError(t, err)
 		require.True(t, tx.committed)
 	})
 	t.Run("begin and exec errors", func(t *testing.T) {
