@@ -1,8 +1,10 @@
 // Package inbox is the unified security inbox: the read side of
-// the durable security-event store (secevents_documents, migration 0021).
+// the durable security-event store (secevents_documents, created by the
+// baseline migration).
 //
-// Trigger ② single owner (E01-P04 W04-readpath-decision.md §5–6): migration
-// 0026 (RLS org_isolation), the writer pin (pkg/secevents durableInsertSQL)
+// Trigger ② single owner (E01-P04 W04-readpath-decision.md §5–6): the
+// org_isolation RLS policy on secevents_documents, the writer pin
+// (pkg/secevents durableInsertSQL)
 // and this first production reader landed as ONE change — XF-1 ("no
 // production reader exists") is closed by this package, not by a future
 // card.
@@ -73,7 +75,8 @@ const readerPinSQL = `SELECT set_config('app.current_org', $1, true)`
 
 // readerSelectSQL is the read: the explicit org predicate is the
 // defense-in-depth layer ON TOP of the org_isolation policy (contract §1.5
-// interim law — it stays after 0026). The order is a deterministic total
+// interim law — the explicit predicate stays on top of the policy in every
+// deployment). The order is a deterministic total
 // order (occurred_at, event_id) so downstream folds/replays are stable
 // under timestamp ties; presentation order is a consumer concern.
 const readerSelectSQL = `SELECT org_id, event_id, schema_version, event_type, occurred_at, document

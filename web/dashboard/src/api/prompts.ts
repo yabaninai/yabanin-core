@@ -18,7 +18,7 @@ import { fetchJSON, postJSON, type RequestOptions } from './http.ts'
 
 export type PromptLabelName = 'draft' | 'active' | 'canary' | 'custom'
 
-/** The closed label set (mirrors the 0010 CHECK constraint). */
+/** The closed label set (mirrors the prompt_labels_label_check CHECK). */
 export const PROMPT_LABEL_NAMES: readonly PromptLabelName[] = ['draft', 'active', 'canary', 'custom']
 
 export interface Prompt {

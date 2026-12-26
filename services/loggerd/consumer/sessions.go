@@ -14,8 +14,8 @@ import (
 // stays frozen for the request_logs agent/user/team columns.
 //
 // Legacy row preservation: an existing (org, raw) pair always conflicts on
-// the (org_id, client_session) arbiter (0032) and keeps its original row id
-// — including pre-0032 rows (verbatim UUIDs or global v5(raw) ids) — so
+// the sessions_org_client_session_key arbiter and keeps its original row id
+// — including legacy rows (verbatim UUIDs or global v5(raw) ids) — so
 // stored request_logs references never move.
 //
 // To predict the registry id of a new row:
@@ -28,8 +28,9 @@ func sessionRegistryUUID(orgID, raw string) string {
 // resolveSessionID registers the client session in the sessions registry and
 // returns the uuid to store in request_logs.session_id so the
 // request_logs_session_id_fkey holds. Rows carry the RAW client id (e.g. an
-// OpenCode "ses_..." X-Session-Id value) under the org-scoped (org_id,
-// client_session) conflict target (0032): sessions RLS is region-only, so
+// OpenCode "ses_..." X-Session-Id value) under the org-scoped
+// sessions_org_client_session_key conflict target: sessions RLS is
+// region-only, so
 // the scope is what keeps a delivery from returning another org's registry
 // row.
 //

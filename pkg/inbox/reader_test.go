@@ -1,8 +1,8 @@
 package inbox
 
 // E06-P01 W01-C01 (Trigger ②): acceptance tests for the first production
-// reader of secevents_documents — landing in the same change as migration
-// 0026 (RLS org_isolation) and the writer GUC pin (pkg/secevents, a
+// reader of secevents_documents — landing in the same change as the
+// org_isolation RLS policy and the writer GUC pin (pkg/secevents, a
 // same-transaction set_config — the CTE pin form was rejected in
 // E01-P04 W04-readpath-decision.md §5.2).
 //
@@ -11,8 +11,8 @@ package inbox
 //     org binding is refused with ErrOrgRequired BEFORE any statement is
 //     issued (the fail-if-called DB proves the no-query half), and the SQL
 //     contracts (tx-local pin, explicit predicate, total order);
-//   - battery (Docker, real stand): the reader against the REAL migration
-//     0026 policy on public.secevents_documents under the real yabanin_app
+//   - battery (Docker, real stand): the reader against the REAL org_isolation
+//     policy on public.secevents_documents under the real yabanin_app
 //     role — exactly-own-org reads, cross-org invisibility, tx-locality of
 //     the pin, and the org-homes agreement guard (the W04-C02 REAL pin,
 //     now enforced by the production reader).
@@ -108,8 +108,8 @@ func riEvent(org, id string, occ time.Time) secevents.Event {
 	return e
 }
 
-// riFixture seeds the REAL public table (migration 0021 schema, migration
-// 0026 policy, applied by the stand bootstrap) with two events for orgA and
+// riFixture seeds the REAL public table (baseline schema, its org_isolation
+// policy, applied by the stand bootstrap) with two events for orgA and
 // one for orgB, written through the superuser sink (migration posture,
 // bypasses RLS by design). Org tokens are unique per run, so concurrent
 // runs coexist and the exactly-own-org assertions never see foreign rows.

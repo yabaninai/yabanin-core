@@ -640,8 +640,8 @@ func (r *Resolver) ResolveOrgChecked(ctx context.Context, orgID, modelName strin
 }
 
 // orgModelSelect is the org_custom_models read used by lookupOrgModel. The
-// row set mirrors models_registry's essential routing columns (migration
-// 0003). Org scoping is enforced twice: the explicit org_id predicate (the
+// row set mirrors models_registry's essential routing columns. Org scoping
+// is enforced twice: the explicit org_id predicate (the
 // primary layer, correct under any role) and the app.current_org RLS GUC set
 // inside the transaction (defense in depth under the least-privilege role,
 // which is NOBYPASSRLS in production).

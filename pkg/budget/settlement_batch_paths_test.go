@@ -567,7 +567,8 @@ func TestSettleOrgBatch_MarkSettledErrorAborts(t *testing.T) {
 }
 
 // The ledger-insert guard against an invocation identity reaching a
-// pre-0028 statement is unreachable through SettleOrgBatch (the
+// legacy statement (a ledger without the invocation column) is
+// unreachable through SettleOrgBatch (the
 // idempotency read refuses that state first); the unit call pins the
 // guard so no future path can silently bill under the shared identity.
 func TestInsertWalletLedgerRow_RefusesInvocationOnLegacyLedger(t *testing.T) {

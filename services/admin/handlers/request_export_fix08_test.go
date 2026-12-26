@@ -293,7 +293,7 @@ func TestFIX08ExpiredGrantWithDBErrorFailsClosed(t *testing.T) {
 
 		rec := runRootExport(h, "/api/organizations/org-1/requests/export?request_id=req-1&payload_grant="+token)
 
-		// Peek denies the expiry BEFORE any preflight store call (0031),
+		// Peek denies the expiry BEFORE any preflight store call,
 		// so a failing database cannot turn an expired grant into a 500.
 		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 		require.Empty(t, store.callsSoFar())

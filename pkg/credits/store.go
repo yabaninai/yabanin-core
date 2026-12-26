@@ -41,7 +41,8 @@ var (
 )
 
 // invocationColumnProbeQuery reports whether credit_transactions carries the
-// invocation_id column (migration 0028+). column_name is a bind parameter
+// invocation_id column (present in the baseline schema). column_name is a
+// bind parameter
 // so a probe against an unexpected surface cannot echo a row back as
 // truth. The probe runs on the pool before any transaction is held and
 // only a successful read is cached.
@@ -208,7 +209,8 @@ type Store struct {
 	mu    sync.RWMutex
 
 	// Ledger schema probe: whether credit_transactions carries the
-	// invocation_id column (migration 0028+). Only a successful probe is
+	// invocation_id column (present in the baseline schema). Only a
+	// successful probe is
 	// cached — a transient failure propagates and the next deduction
 	// re-probes, never a silent legacy fallback that would mis-key the
 	// idempotency lookup.
@@ -477,19 +479,22 @@ func (s *Store) Deduct(ctx context.Context, orgID string, amountCents int64, req
 }
 
 // DeductMicroInvocation deducts an exact micro-USD amount keyed by the
-// billed invocation identity (0028+). invocationID is either empty — the
+// billed invocation identity. invocationID is either empty — the
 // legacy request-keyed domain above — or a canonical uuid (nil, URN,
 // braced or re-spelled variants are rejected before touching the database,
-// so a malformed identity can never reach an idempotency key). On 0028+
-// schemas the usage row's idempotency key is the invocation alone
+// so a malformed identity can never reach an idempotency key). On the
+// baseline schema the usage row's idempotency key is the invocation alone
 // (uniq_credit_transactions_invocation), verified against the charged org
 // and the exact signed amount before counting as idempotent: two
 // legitimate invocations from one org sharing a client request id bill
 // independently, while the same identity under another tenant or a
 // different amount is an integrity conflict, never a silent no-op. On a
-// pre-0028 schema the invocation-keyed insert fails loudly (missing
+// schema without the invocation_id column the invocation-keyed insert
+// fails loudly (missing
 // column) — retry, then requires_attention — instead of billing under the
-// shared legacy key.
+// shared legacy key. No supported installation reaches that state (the
+// baseline always creates the column); the probe-guard path is a follow-up
+// removal candidate.
 func (s *Store) DeductMicroInvocation(ctx context.Context, orgID string, amount money.MicroUSD, requestID, invocationID string, metadata map[string]interface{}) error {
 	if invocationID != "" {
 		if id, err := uuid.Parse(invocationID); err != nil || id == uuid.Nil || id.String() != invocationID {
@@ -645,10 +650,12 @@ func (s *Store) rollbackDeduct(ctx context.Context, tx pgx.Tx) {
 // the same identity but another tenant or a different amount is an
 // integrity conflict (ErrChargeIdentityConflict), never a silent no-op. A
 // legacy charge matches the (org, request) pair constrained to the legacy
-// domain (invocation_id IS NULL on 0028+ schemas, exactly
+// domain (invocation_id IS NULL, exactly
 // uniq_credit_transactions_usage_legacy): an invoked row under the same
-// correlation must never suppress a genuine legacy charge. Pre-0028 schemas
-// keep the original bytes — no invoked rows can exist there.
+// correlation must never suppress a genuine legacy charge. Schemas without
+// the invocation_id column
+// keep the original bytes — no invoked rows can exist there; no supported
+// installation reaches that state (the baseline always creates the column).
 func (s *Store) deductAlreadyApplied(ctx context.Context, tx pgx.Tx, orgID string, amount money.MicroUSD, requestID, invocationID string, hasInvocationColumn bool) (bool, error) {
 	var existingID int64
 	var err error
@@ -766,8 +773,10 @@ func usageMetadataJSON(metadata map[string]interface{}) ([]byte, error) {
 // rows are legitimate: they carry a purely fractional charge whose residue
 // is durable on the wallet. The invocation identity column participates
 // whenever the schema has it — an explicit NULL for a legacy-domain row is
-// the same stored value as the omitted column, so both 0028 domains share
-// one statement; only pre-0028 schemas (no column) need the original bytes.
+// the same stored value as the omitted column, so both identity domains share
+// one statement; only schemas without the column need the original bytes
+// (no supported installation reaches that state; the baseline always
+// creates the column).
 func (s *Store) insertUsageTransaction(ctx context.Context, tx pgx.Tx, orgID, requestID, invocationID string, chargeCents, newBalance int64, amount money.MicroUSD, metaBytes []byte, hasInvocationColumn bool) error {
 	// Use sql.NullString for request_id — empty string becomes NULL.
 	reqID := sql.NullString{String: requestID, Valid: requestID != ""}

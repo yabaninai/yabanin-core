@@ -62,7 +62,7 @@ export function useHashParam(key: string): [string, (v: string) => void] {
   return [value, set]
 }
 
-/** 0028: URLSearchParams.get collapses a multi-valued param to its first
+/** URLSearchParams.get collapses a multi-valued param to its first
  *  value, so the scalar hook above cannot even OBSERVE selector-only
  *  mutations (row_key=12 -> row_key=12&row_key=99 keeps .get() at '12';
  *  absent -> row_key= keeps it at ''). This variant adopts the COMPLETE

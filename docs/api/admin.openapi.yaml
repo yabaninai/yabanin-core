@@ -3337,7 +3337,7 @@ paths:
 
   # ── Root-only: guard detector-pack lifecycle ─────────────
   #    Deployment-global activation record for guard detector packs
-  #    (migration 0013 guard_pack_state, written only through the durable
+  #    (the guard_pack_state table, written only through the durable
   #    compare-and-swap in pkg/policystore). Activation stages + verifies the
   #    on-disk pack first; only a winning CAS publishes it, so exactly one
   #    concurrent activation wins and every loser gets 409 with the LIVE

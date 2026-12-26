@@ -113,16 +113,19 @@ func namesFromDoc(doc interface{}) []string {
 // Tool-fact INSERT statements come in two shapes and the exact bytes must
 // match the live schema's indexes (mirroring the settlement intent
 // convention at stream.go's settlementIntentStatements):
-//   - bare legacy bytes: the only valid form on a pre-0030 schema — there
-//     the invocation_id column is a 42703 error before index inference runs;
-//   - invocation bytes carrying the identity column with the 0030 partial
-//     arbiter "WHERE invocation_id IS NOT NULL", valid once
-//     uniq_tool_calls_invocation / uniq_tool_call_invocations_occurrence
-//     exist, making every entry its own redelivery no-op.
+//   - bare legacy bytes: the only valid form on a schema without the
+//     invocation_id column — there
+//     the invocation_id column is a 42703 error before index inference runs
+//     (no supported installation reaches that state; the baseline always
+//     creates the column — follow-up removal candidate);
+//   - invocation bytes carrying the identity column with the partial
+//     arbiter "WHERE invocation_id IS NOT NULL" over
+//     uniq_tool_calls_invocation / uniq_tool_call_invocations_occurrence,
+//     making every entry its own redelivery no-op.
 //
 // The legacy domain has no arbiter in either schema: legacy redelivery
 // semantics (delivery-inbox dedupe, the coarse enrichment probe) stay
-// exactly what they were before 0030.
+// exactly what they were before the identity column existed.
 const (
 	toolCallInsertLegacyQuery = `INSERT INTO tool_calls (request_id, org_id, task_id, model_used, tool_name)
 		 VALUES ($1, $2, $3, $4, $5)`
@@ -138,13 +141,17 @@ const (
 
 // toolCallInsertStatements selects the exact INSERT bytes for the two
 // tool-fact tables from the live schema (hasToolFactInvocation — the cached
-// 0030 probe) and the event's identity domain (invocation nil = legacy).
+// invocation-column probe) and the event's identity domain (invocation nil =
+// legacy).
 //
-// An invocation-domain event on a pre-0030 schema keeps the legacy bytes:
+// An invocation-domain event on a schema without the invocation_id column
+// keeps the legacy bytes:
 // unlike settlement money, tool facts are fail-soft analytics — the rows
-// still land, in the NULL domain, exactly as the pre-0030 writer wrote
+// still land, in the NULL domain, exactly as the legacy writer wrote
 // them. No linkage is guessed: the identity is simply absent until the
-// schema carries it, and a later 0030 deployment never backfills it.
+// schema carries it, and a later deployment never backfills it. (No
+// supported installation reaches that schema state — follow-up removal
+// candidate.)
 func toolCallInsertStatements(hasToolFactInvocation bool, invocation any) (names, occurrences string) {
 	if invocation == nil || !hasToolFactInvocation {
 		return toolCallInsertLegacyQuery, toolCallInvocationInsertLegacyQuery
@@ -153,24 +160,26 @@ func toolCallInsertStatements(hasToolFactInvocation bool, invocation any) (names
 }
 
 // toolFactSchemaProbeQuery reports whether the live schema carries the
-// invocation_id column on tool_calls (migration 0030+; tool_call_invocations
-// ships its column in the same migration, so one probe governs both).
+// invocation_id column on tool_calls (present in the baseline schema;
+// tool_call_invocations
+// ships its column with it, so one probe governs both).
 // column_name is a bind parameter so schema-less test doubles answer 0
 // (int scan) instead of echoing a probe row back as truth.
 const toolFactSchemaProbeQuery = `SELECT count(*) FROM information_schema.columns
 	WHERE table_schema = current_schema() AND table_name = 'tool_calls' AND column_name = $1`
 
 // toolFactInvocationSchemaTx resolves whether the tool-fact tables carry
-// invocation_id (0030+), using the delivery's own transaction — a pool-level
+// invocation_id, using the delivery's own transaction — a pool-level
 // probe could wait on a connection the caller already holds, fatal at
 // MaxConns=1. Mirrors settlementInvocationSchemaTx in mechanics but not in
 // caching: only an AFFIRMATIVE probe is cached. A negative result is a
 // property of the schema version, not of the deployment — one live consumer
-// routinely spans the migration window (first paid call pre-0030, the next
-// one after the migrator ran), and this writer degrades fail-soft to legacy
+// routinely spans a schema-change window (first paid call before the
+// migrator ran, the next
+// one after), and this writer degrades fail-soft to legacy
 // bytes, so a cached negative would silently keep unbound inserts forever.
-// A cached affirmative is safe: 0030 never rolls back under a live consumer
-// in a supported rollout, and if an operator did downgrade, the invocation
+// A cached affirmative is safe: the schema never rolls back under a live
+// consumer in a supported rollout, and if an operator did downgrade, the invocation
 // bytes fail loudly instead of silently reverting. Probe errors propagate
 // (delivery retries, probe re-runs); absence is revalidated next delivery.
 func (c *StreamConsumer) toolFactInvocationSchemaTx(ctx context.Context, tx InboxTx) (bool, error) {
@@ -192,21 +201,24 @@ func (c *StreamConsumer) toolFactInvocationSchemaTx(ctx context.Context, tx Inbo
 
 // insertToolCalls persists one row per distinct tool name the model requested in
 // this response, plus one tool_call_invocations row per occurrence with the
-// reassembled arguments (0014). Runs inside the delivery transaction. An insert
+// reassembled arguments. Runs inside the delivery transaction. An insert
 // error is returned, not swallowed: PostgreSQL aborts the whole transaction on
 // the first failed statement (later statements would only collect 25P02), so
 // "fail-soft inside the tx" cannot exist — the honest contract is a failed
 // delivery (rollback, no ack, redelivery), and convergence on replay is
-// structural: post-0030 every entry carries its own ON CONFLICT arbiter so a
+// structural: with the identity column present every entry carries its own
+// ON CONFLICT arbiter so a
 // partially written prior attempt cannot suppress missing names or occurrences,
-// and pre-0030 the rollback left no rows behind for the coarse probe to trip
+// and without it the rollback left no rows behind for the coarse probe to trip
 // over.
 //
 // invocationValue is the delivery's own invocation identity (nil for legacy
-// events). When present and the schema carries the 0030 shape, both tables
+// events). When present and the schema carries the identity column, both
+// tables
 // record it and two invocations sharing a client request-id keep
 // independent rows; the linkage is never guessed — a nil identity (or a
-// pre-0030 schema) binds the legacy NULL domain with the exact legacy
+// schema without the column) binds the legacy NULL domain with the exact
+// legacy
 // statement bytes: no request-id correlation, no backfill from sibling rows.
 func (c *StreamConsumer) insertToolCalls(ctx context.Context, tx InboxTx, requestID, orgID, taskID, modelUsed, sample interface{}, invocationValue any) error {
 	sampleStr := toString(sample)

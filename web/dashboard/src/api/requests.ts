@@ -8,10 +8,11 @@ import { parseDetailJSON } from './requestDetailJSON.ts'
 export interface RequestRow {
   request_id: string
   org_id: string
-  // Physical request_logs row identity (0028): a correlation can legitimately
+  // Physical request_logs row identity: a correlation can legitimately
   // span several rows, so request_id alone is ambiguous in the list. Decimal
   // STRING on the wire (the bigint exceeds 2^53, where a JS number would
-  // round and point the inspector at the wrong row). Absent = legacy row.
+  // round and point the inspector at the wrong row). Absent = synthetic row
+  // with no physical key.
   row_key?: string
   model_requested?: string
   model_used: string
@@ -157,8 +158,9 @@ export interface RequestDetail {
   // Authoritative where upstream_response is cut short; always a list —
   // empty means "none recorded".
   tool_calls: Array<{ tool_name: string }>
-  // Per-occurrence tool calls with reassembled arguments (0014; rows exist
-  // only for requests logged after that migration). These are the most
+  // Per-occurrence tool calls with reassembled arguments (tool_call_invocations
+  // rows; absent or empty means none recorded for the request). These are
+  // the most
   // authoritative source — args recorded pre-truncation at log time.
   tool_call_invocations: Array<{
     seq: number

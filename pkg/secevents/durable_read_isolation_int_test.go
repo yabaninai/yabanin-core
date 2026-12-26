@@ -17,9 +17,10 @@ import (
 )
 
 // w04PolicySQL is the decided tenant boundary, verbatim from the W04-C01
-// decision record §5 (TEXT-org adaptation of the 0002 house shape). The
-// fixture applies it to its own schema; production lands it as migration
-// 0022 with the first reader.
+// decision record §5 (TEXT-org adaptation of the tool_policies org_isolation
+// house shape). The
+// fixture applies it to its own schema; production carries the same policy
+// (org_isolation on secevents_documents) in the baseline migration.
 const w04PolicySQL = `
 ALTER TABLE secevents_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE secevents_documents FORCE ROW LEVEL SECURITY;
@@ -29,7 +30,8 @@ CREATE POLICY org_isolation ON secevents_documents
 `
 
 // w04ReadFixture provisions a fixture-schema stand: the durable table via
-// EnsureSchema (the SPI/test-stand home of the 0021 shape), the decided
+// EnsureSchema (the SPI/test-stand home of the secevents_documents table
+// shape), the decided
 // policy, and the deploy-layer grants the bootstrap gives yabanin_app on
 // migrated tables (the fixture models table + policy + grants together —
 // that triple IS the production posture being pinned). Seeding goes through
@@ -115,7 +117,8 @@ func w04AppRoleConn(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *pgxp
 }
 
 // REAL arms (real PostgreSQL RLS, real app posture; the policy DDL itself is
-// the MODELED part — fixture-applied copy of the decided migration 0022):
+// the MODELED part — fixture-applied copy of the decided org_isolation
+// boundary):
 // the deny-all default, org binding, cross-org read/write rejection, and
 // transaction-local GUC semantics of the decided boundary.
 func TestDurableReadIsolation_RLSPolicyAppPosture(t *testing.T) {
@@ -247,9 +250,11 @@ func TestDurableReadIsolation_RLSPolicyAppPosture(t *testing.T) {
 }
 
 // MODELED arms: the interim predicate law (contract §1.5) as reader SQL.
-// No production reader exists; this SQL mirrors what ANY operational
-// read of the table must do until migration 0022 lands, and stays the
-// defense-in-depth layer after. Runs on the superuser fixture pool — the
+// This SQL mirrors what ANY operational
+// read of the table must keep doing alongside the org_isolation policy: the
+// explicit predicate stays the
+// defense-in-depth layer on top of RLS (the pkg/inbox Reader pins the same
+// law). Runs on the superuser fixture pool — the
 // operational posture today.
 func TestDurableReadIsolation_PredicateLawInterim(t *testing.T) {
 	pool, orgA, orgB, idsA, idsB := w04ReadFixture(t)

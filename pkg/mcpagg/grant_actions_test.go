@@ -11,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// N05-P06-T02 / FIX-21 teeth: migration 0020 moved the ACTION dimension of
-// the grant check from "every enabled row authorizes both" to the per-grant
-// allowed_actions column. These tests pin the column-backed behavior: the
+// N05-P06-T02 / FIX-21 teeth: the ACTION dimension of
+// the grant check is the per-grant
+// allowed_actions column (not "every enabled row authorizes both"). These
+// tests pin the column-backed behavior: the
 // seam grantAllowsAction consults the column, empty = deny-all (fail-closed,
 // unlike the tool dimension where empty means unrestricted), the Go encoder
 // rejects unknown/duplicate actions before the DB CHECK does, and the proxy

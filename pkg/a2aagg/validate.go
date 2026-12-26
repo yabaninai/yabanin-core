@@ -20,9 +20,9 @@ import (
 	"github.com/reireirei/yabanin/pkg/ssrf"
 )
 
-// AgentNameRe bounds the registry name: short, lowercase, URL-safe. The DB
-// CHECK (0015) enforces the same rule at the schema level; this is the
-// API-level check with a better error message.
+// AgentNameRe bounds the registry name: short, lowercase, URL-safe. The
+// a2a_agents_name_check CHECK enforces the same rule at the schema level;
+// this is the API-level check with a better error message.
 var AgentNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // MaxAgentNameLen caps the name length (the DB text type does not).

@@ -781,7 +781,7 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	w.l.Info("credits store initialized", "grace_cents", storeCfg.GracePeriodCents, "cache_ttl", storeCfg.CacheTTL)
 
 	// Resale pricing (P6) + P6.10/G2 budget enforcers (same pool; nil-safe in
-	// the handlers so deploys without the 0101 tables are fine).
+	// the handlers so deployments without the budget tables are fine).
 	markupPricer := pricing.NewMarkupPricer(w.pool, w.dbPricer, w.l.With("component", "reseller-pricer"))
 	gw.markupPricer = markupPricer
 	w.l.Info("DB pricer + reseller markup wired — base cost from models_pricing, resale with markup")
@@ -862,7 +862,8 @@ func buildGatewayAccounting(ctx context.Context, w *gatewayWiring, gw *gateway) 
 	w.l.Info("whitelist loader initialized")
 
 	// YABANIN_KEY_RATE_LIMITS (default OFF — no middleware, no Redis calls, no
-	// extra headers). Requires both the DB (limits source, migration 0027) and
+	// extra headers). Requires both the DB (limits source, the
+	// key_rate_limits table) and
 	// Redis (shared window state); without either the feature stays off — the
 	// fail-open at wiring granularity.
 	if keyRateLimitsFlagEnabled() {
@@ -1718,8 +1719,8 @@ type gatewayAccounting struct {
 	cache    responseCache
 	cacheSvc *cache.CacheService
 	cleaner  *cache.Cleaner
-	// P6.10/G2: budget enforcers (nil-safe in the handlers so deploys without
-	// the 0101 tables are fine).
+	// P6.10/G2: budget enforcers (nil-safe in the handlers so deployments
+	// without the budget tables are fine).
 	budgetEnforcer teamBudgetChecker
 	agentEnforcer  agentBudgetChecker    // G2: per-agent daily budget (nil = not wired)
 	creditStore    *credits.Store        // prepaid credits wallet per org (nil when no DB)

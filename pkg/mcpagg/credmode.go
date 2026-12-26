@@ -4,7 +4,8 @@ package mcpagg
 // proxy consults a CredModePolicy per call and refuses to egress when the
 // resolved credential layer violates the policy-selected mode. This is the
 // enforcement half of "the choice is set by the connection setting AND the
-// policy" (owner decision I54): the connection-config mode (migration 0016)
+// policy" (owner decision I54): the connection-config mode
+// (mcp_servers.credential_mode)
 // remains the default; a policy row can pin service/delegated/auto for a
 // (subject, server, tool) tuple, and the pin is ENFORCED — a delegated pin
 // must never silently run on the org's (stronger) service credential and

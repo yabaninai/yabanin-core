@@ -142,7 +142,7 @@ There are **two independent** hash chains in this system. Do not mix them up:
 | Chain | Table | Scope | Origin | Status |
 |---|---|---|---|---|
 | **Request lineage** | `request_lineage` | per-org, successfully recorded attestations | baseline `0001_init` | shipped (chain + verify + export) |
-| **Admin audit log** | `admin_audit_logs` | per-operator, admin mutations | baseline `0001_init`; chain protocol (`0019_audit_snapshots_chain`) | shipped (chain written by the admin write path; verify — integration tests) |
+| **Admin audit log** | `admin_audit_logs` | per-operator, admin mutations | baseline `0001_init` (chain protocol included) | shipped (chain written by the admin write path; verify — integration tests) |
 
 They are separate append-only ledgers with separate schemas, separate writers,
 and separate verification. This section documents the **request-lineage** chain

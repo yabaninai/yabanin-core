@@ -12,8 +12,8 @@ import (
 
 // These tests pin the block coverage critical-go requires in pkg/credits:
 // the no-DB wallet read path, the caller-mapped zero-balance view, the
-// retry sleep honoring context cancellation, and the pre-0028 insert
-// error wrapping.
+// retry sleep honoring context cancellation, and the no-invocation-column
+// insert error wrapping.
 
 func TestCheckBalanceWithoutDBKeepsZeroBalanceView(t *testing.T) {
 	store := NewStore(nil, slog.Default())

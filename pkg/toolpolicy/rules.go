@@ -139,7 +139,7 @@ type RuleSpec struct {
 	// unconstrained row never loosens a constrained one: rows without a
 	// credential_mode simply do not participate in the mode ranking. Vocabulary
 	// values are intentionally identical to pkg/mcpagg's CredMode* constants
-	// (migration 0016); the equality is pinned by a test in pkg/mcpagg (this package
+	// (mcp_servers.credential_mode); the equality is pinned by a test in pkg/mcpagg (this package
 	// must not import it — cycle).
 	CredentialMode string `json:"credential_mode,omitempty"`
 }

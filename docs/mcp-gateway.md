@@ -298,7 +298,7 @@ The grant references `agent_keys.id` (the agent principal). A grant is an
 material. A disabled grant is inert until an operator enables it (the same
 availability behavior as `mcp_servers.enabled`).
 
-Migration `0007` adds the credential tables — `mcp_server_credentials`
+The baseline migration creates the credential tables — `mcp_server_credentials`
 (server-level) and `mcp_user_credentials` (per-`(server, agent)`) — described
 in §6.
 

@@ -54,7 +54,8 @@ func pollUntil(t *testing.T, d time.Duration, what string, cond func() error) {
 	}
 }
 
-// admissionStates is the 0028 lifecycle vocabulary. Observing any other
+// admissionStates is the request_admissions lifecycle vocabulary. Observing
+// any other
 // value is a product defect in itself, not an unknown to tolerate.
 var admissionStates = map[string]bool{
 	"admitted":   true,
@@ -64,7 +65,7 @@ var admissionStates = map[string]bool{
 }
 
 // requireAdmissionVocabulary fails on any admission state outside the
-// published 0028 lifecycle vocabulary.
+// published request_admissions lifecycle vocabulary.
 func requireAdmissionVocabulary(t *testing.T, a admissionRow) {
 	t.Helper()
 	if !admissionStates[a.State] {

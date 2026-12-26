@@ -29,7 +29,7 @@ import { listMcpServers, type McpServer } from './mcp.ts'
 export type { McpServer }
 export { listMcpServers }
 
-/** Per-user credential statuses (migration 0007 vocabulary, adminstore). */
+/** Per-user credential statuses (mcp_user_credentials_status_check vocabulary, adminstore). */
 export type McpUserCredStatus = 'pending' | 'active' | 'orphaned' | 'needs_reauth' | 'needs_update'
 
 const mcpCredKinds = ['headers', 'oauth'] as const

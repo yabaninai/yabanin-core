@@ -15,7 +15,8 @@ import (
 var regionIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
 // AppRole is the dedicated non-owner application role every pool connection
-// must assume (migration 0022). The role cannot bypass region RLS: it is no
+// must assume (created by the deploy-layer role bootstrap, alongside the
+// region_isolation RLS policies). The role cannot bypass region RLS: it is no
 // table owner, NOBYPASSRLS, and table owners are FORCE-bound anyway.
 const AppRole = "yabanin_app"
 
@@ -37,7 +38,8 @@ func setRegionGUC(ctx context.Context, conn *pgx.Conn, region string) error {
 }
 
 // assumeAppRole downgrades the session to AppRole before any query runs. It
-// is the fixed role name from migration 0022, never user input, so it is
+// is the fixed role name of the non-owner application role, never user
+// input, so it is
 // inlined as a literal (SET ROLE cannot take bind parameters). Failing here
 // fails the connection: a pool that cannot drop owner/superuser privileges
 // must not serve traffic (fail closed).
@@ -66,7 +68,8 @@ func AfterConnectRegion(region string) func(ctx context.Context, conn *pgx.Conn)
 // downgrades to the non-owner AppRole (SET ROLE), then binds the app.region
 // GUC, so RLS policies are enforced and scoped no matter which login the DSN
 // carries. Connections fail closed when the role is missing — i.e. when the
-// migrations (0022) have not been applied.
+// deploy-layer role bootstrap (and with it the region_isolation RLS
+// policies) has not been applied.
 func ConfigurePool(cfg *pgxpool.Config, region string) error {
 	if err := ValidateRegion(region); err != nil {
 		return err

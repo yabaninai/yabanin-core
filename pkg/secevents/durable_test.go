@@ -114,10 +114,11 @@ func TestDurableSinkAppPostureUnderRLS(t *testing.T) {
 	// No EnsureSchema here on purpose: the app role MUST NOT hold CREATE on
 	// the public schema (bootstrap grants DML only), and CREATE TABLE IF NOT
 	// EXISTS still requires it. The table exists via the stand's migrations
-	// (0021); the app posture is DML-only.
+	// (the baseline creates secevents_documents); the app posture is DML-only.
 
-	// THE key pin: the app role writes successfully under the REAL 0026
-	// policy (FORCE RLS + org_isolation) because RecordContext pins the org
+	// THE key pin: the app role writes successfully under the REAL
+	// org_isolation policy (FORCE RLS + org_isolation) because RecordContext
+	// pins the org
 	// in the same transaction as the INSERT — the WITH CHECK sees the
 	// binding at insert time.
 	e := validEvent()

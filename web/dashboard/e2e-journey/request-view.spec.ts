@@ -175,7 +175,7 @@ test('AC-REQUEST-VIEW restores filter, window and physical row through detail, r
   }
   page.off('request', observeDetail)
 
-  // Same-correlation twins (0028): two physical rows share one request_id,
+  // Same-correlation twins: two physical rows share one request_id,
   // so a correlation-only read answers arbitrarily between them while the
   // row-key read is exact. Deep-link each half by its own key: the drawer
   // must render that half's facts — never the sibling's — and the link must

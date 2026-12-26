@@ -6,7 +6,7 @@
 // link opens exactly one inspector and a plain URL stays a plain URL.
 
 export const INSPECT_PARAM = 'inspect'
-// 0028: the inspect target's physical row selector. `inspect` names the
+// The inspect target's physical row selector. `inspect` names the
 // correlation (request_id); `row_key` names the one physical request_logs
 // row the user clicked out of the possibly-many sharing that correlation.
 // Decimal string on the wire (see api/requests.ts RequestRow.row_key).

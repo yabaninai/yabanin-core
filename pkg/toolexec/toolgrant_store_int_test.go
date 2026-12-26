@@ -4,8 +4,8 @@ package toolexec
 // and the negative scenario (подмена tool name, редирект, path/URL
 // injection) through the REAL boundary: disposable migrated Postgres under
 // the application posture (testdb.PostgresApp, yabanin_app NOBYPASSRLS),
-// the real toolpolicy.Store as the engine loader (org_isolation RLS,
-// migration 0002), and the executor wired exactly as the gateway builds it
+// the real toolpolicy.Store as the engine loader (tool_policies org_isolation
+// RLS), and the executor wired exactly as the gateway builds it
 // (gateway.go: NewExecutor(...).WithToolGuard(sharedEngine) — the object
 // in-memory loaders; this file pins the same decisions when the policy rows
 // travel the admin store path (withOrgTx GUC pin → RLS → ListEnabled).

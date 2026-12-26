@@ -1,7 +1,7 @@
 // Package dataclass — persistent org-scoped taxonomies (store).
 //
 // The taxonomy store keeps one row per organization in
-// dataclass_taxonomies (migration 0025_dataclass_taxonomies). Reads and
+// dataclass_taxonomies (created by the baseline migration). Reads and
 // writes run inside one transaction whose app.current_org GUC is pinned
 // to the target org (the pkg/toolpolicy Store.withOrgTx parity): pooled
 // connections never leak the binding, and under the non-owner

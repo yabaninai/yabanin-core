@@ -111,10 +111,10 @@ wait_http() {
 log "waiting for postgres"
 pg_wait || fail "postgres did not become ready within 60s"
 
-# The one-shot migrate service runs the full set sequentially; wait until a LATE
-# migration's artifact exists (org_credits, from migration 0090) as proof the
-# whole set ran. Waiting on an early table (models_registry, 0008) is not enough
-# — the credit guard needs org_credits (0090) and would 503 otherwise.
+# The one-shot migrate service runs the full migration set; wait until the
+# org_credits artifact exists (created by the baseline migration) as proof the
+# whole set ran. Waiting on an early-created table (models_registry) is not
+# enough — the credit guard needs org_credits and would 503 otherwise.
 log "waiting for migrations to complete (org_credits present)"
 for i in $(seq 1 120); do
   if pg_exec -tAc "SELECT to_regclass('org_credits')" 2>/dev/null | grep -q org_credits; then
