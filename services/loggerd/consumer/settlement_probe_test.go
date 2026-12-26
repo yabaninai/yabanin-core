@@ -75,7 +75,7 @@ func TestClaimBatch_ProbeFailureThenSuccessUsesInvocationProjection(t *testing.T
 	inner := &fakeSettlementDB{}
 	db := &claimProbeDB{fakeSettlementDB: inner, answers: []pgx.Row{
 		&errRow{err: context.Canceled}, // first tick: transient failure
-		&intRow{n: 1},                  // second tick: 0028+ observed
+		&intRow{n: 1},                  // second tick: invocation column observed
 	}}
 	w := &SettlementWorker{db: db, cfg: SettlementConfig{BatchSize: 5, LeaseTTL: 60_000_000_000}, logger: silentLogger()}
 

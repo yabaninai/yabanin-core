@@ -116,11 +116,15 @@ const (
 		FROM claimed
 		ORDER BY id`
 
-	// claimReadyJobsQueryInvocation is the 0028+ projection: same lease
+	// claimReadyJobsQueryInvocation is the invocation-aware projection: same
+	// lease
 	// semantics, plus the invocation identity so the resale deduction can
 	// key its idempotency on the billed invocation rather than the shared
 	// client request id. Picked by probe (settlementInvocationSchema);
-	// pre-0028 schemas keep the legacy projection above.
+	// schemas without the invocation_id column keep the legacy projection
+	// above (no supported installation reaches that state — the baseline
+	// always creates the column; the legacy projection is a follow-up
+	// removal candidate).
 	claimReadyJobsQueryInvocation = `WITH claimed AS (
 			UPDATE settlement_jobs SET
 				status = 'processing',
@@ -390,8 +394,8 @@ type settlementJob struct {
 	Payload     []byte
 	Attempts    int32
 	NextBackoff time.Duration // filled at claim time for observability
-	// InvocationID is the billed invocation identity on 0028+ schemas
-	// (nil for legacy-domain rows); it keys the resale deduction's
+	// InvocationID is the billed invocation identity (nil for legacy-domain
+	// rows); it keys the resale deduction's
 	// idempotency check instead of the shared client request id.
 	InvocationID *string
 }

@@ -151,7 +151,8 @@ type SettleEntry struct {
 	// so two invocations sharing one request id settle as two independent
 	// charges. Empty is the legacy global-on-request_id domain. The
 	// worker's claim projects it from settlement_jobs.invocation_id
-	// (NULL there = legacy row).
+	// (NULL there = a row written without an invocation identity); claims
+	// from the legacy projection never produce it.
 	InvocationID string
 	Kind         string
 	Amount       money.MicroUSD
@@ -449,9 +450,10 @@ func (w *batchWallet) applyEntry(ctx context.Context, tx pgx.Tx, orgID string, e
 // signed amount are re-verified, mirroring the per-job
 // DeductMicroInvocation check — a foreign org or a changed amount is an
 // identity conflict, never a charge and never a silent re-settle). A
-// legacy entry keeps the request-keyed lookup constrained to the
-// NULL-invocation domain (exactly the uniq_credit_transactions_usage_legacy
-// arbiter), with invocation rows that merely share the request id text
+// legacy entry keeps the global-on-request_id lookup over the
+// NULL-invocation domain: the cross-tenant conflict semantics of
+// uniq_credit_transactions_usage_legacy, with invocation rows that merely
+// share the request id text
 // excluded. The per-org advisory lock makes the read stable against
 // concurrent writers, exactly like the per-job path's idempotency SELECT.
 func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID string) (org string, storedMicro int64, exists bool, err error) {
@@ -474,13 +476,15 @@ func existingUsageOrg(ctx context.Context, tx pgx.Tx, requestID, invocationID st
 }
 
 // insertWalletLedgerRow writes one usage row. The statement follows the
-// entry's identity domain: an invocation-bearing entry inserts the minted
-// uuid and dedupes on uniq_credit_transactions_invocation while a legacy
-// entry inserts NULL and keeps the global-on-request_id arbiter of
-// uniq_credit_transactions_usage_legacy. The advisory lock makes a race
-// impossible, the arbiter keeps the insert safe even if a foreign writer
-// ever bypassed the lock, and a swallowed conflict would under-charge —
-// so a zero-row insert is an explicit error, never a silent no-op.
+// entry's identity domain:
+// on the baseline ledger an invocation-bearing entry inserts the minted uuid
+// and dedupes on uniq_credit_transactions_invocation while a legacy entry
+// inserts NULL and keeps the global-on-request_id arbiter of
+// uniq_credit_transactions_usage_legacy. The
+// advisory lock makes a race impossible, the arbiter keeps the insert safe
+// even if a foreign writer ever bypassed the lock, and a swallowed
+// conflict would under-charge — so a zero-row insert is an explicit error,
+// never a silent no-op.
 func insertWalletLedgerRow(ctx context.Context, tx pgx.Tx, orgID string, e SettleEntry, balanceAfter, chargeCents int64) error {
 	var rp struct {
 		Model     string `json:"model"`

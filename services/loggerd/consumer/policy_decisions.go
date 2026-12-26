@@ -5,7 +5,7 @@ package consumer
 // field — a JSON ARRAY of decision objects, one per executed policy, in
 // execution order: [{policy_id, version, mode, verdict, findings[],
 // duration_ms}] — and this writer lands each decision in policy_decisions
-// (migration 0009) inside the SAME delivery transaction as the request log,
+// inside the SAME delivery transaction as the request log,
 // so the decisions and the request they belong to commit or retry together.
 //
 // CORE-TRACE-05 storage envelope: every decision lands as a versioned
@@ -37,7 +37,7 @@ package consumer
 //     90d-retention, content-free observability surface (owner decision).
 //     Step traces carry engine-generated, value-free skip reasons/errors,
 //     clipped to the same bounds.
-//   - RLS: policy_decisions carries the 0002/0007 org_isolation posture
+//   - RLS: policy_decisions carries the org_isolation posture
 //     (ENABLE+FORCE); the insert pins the app.current_org GUC to the event's
 //     org inside the delivery tx, so the write passes WITH CHECK under the
 //     application role. Events without org_id are skipped (nothing to scope
@@ -397,7 +397,8 @@ func max64(v, floor int64) int64 {
 
 // insertPolicyDecision writes one policy_decisions row PER producer decision
 // inside the delivery transaction (same commit as the request log). Each row
-// records the invocation it was produced for (0033; empty for legacy shapes)
+// records the invocation it was produced for (the invocation_id column;
+// empty for legacy shapes)
 // so the duplicate-enrichment probe can tell a mirror decision from its
 // primary's. Absent policy field, empty org or request-less legacy shapes
 // skip silently; a DB error fails the delivery (the retry re-delivers the

@@ -15,7 +15,7 @@ import (
 // semantics. A crashed streamed invocation followed by a SECOND, distinct
 // HTTP invocation under the SAME client correlation id must bill EXACTLY
 // ONCE for the completed work: two legitimate invocations (distinct minted
-// UUIDs per 0028) share the correlation id and bill independently — only
+// UUIDs) share the correlation id and bill independently — only
 // the completed one charges — with exactly one signed wallet debit of -32
 // micro-USD, exactly one billed request_logs row, and the crashed
 // invocation's row (if any) never claiming success/usage. The completed

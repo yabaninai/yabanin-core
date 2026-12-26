@@ -11,7 +11,8 @@ import (
 )
 
 // newTestStore boots the disposable Postgres container with the FULL
-// production migration set (through 0025_dataclass_taxonomies — the
+// production migration set (the baseline creates
+// dataclass_taxonomies — the
 // table exists only through migrations, there is no EnsureSchema path).
 func newTestStore(t *testing.T) *Store {
 	t.Helper()

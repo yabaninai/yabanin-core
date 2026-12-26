@@ -232,10 +232,11 @@ func (h *AdminHandlers) preflightRequestExport(w http.ResponseWriter, r *http.Re
 	// The pre-flight count is a discarded metadata read over the SAME
 	// predicate the disclosure stream will walk — user filters included —
 	// so the row cap matches what the stream would emit. For a grant
-	// redemption the predicate is pinned to the bound physical row key
-	// (0031): the count decides whether the bound row still exists AND
+	// redemption the predicate is pinned to the bound physical row key:
+	// the count decides whether the bound row still exists AND
 	// matches the caller's filters (zero → 404, token untouched), while
-	// correlation siblings sharing request_id (0028) can neither satisfy
+	// correlation siblings sharing request_id (sibling invocations) can
+	// neither satisfy
 	// the pin nor trip the 1000-row cap against an exactly-one-row grant.
 	// No row from this call is ever emitted; disclosure still requires
 	// the verified atomic consume before any payload byte is written.

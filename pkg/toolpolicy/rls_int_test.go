@@ -1,6 +1,7 @@
 package toolpolicy
 
-// 0002_tool_policies_org_isolation). Under the application posture
+// RLS tenant isolation on tool_policies (the org_isolation policy). Under
+// the application posture
 // (SET ROLE yabanin_app, NOBYPASSRLS — the mcpcreds_int_test.go parity) a
 // foreign org's rows are invisible and cross-tenant writes are rejected;
 // an unbound session sees nothing at all (fail closed). The production

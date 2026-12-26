@@ -15,8 +15,8 @@
 #             incl. typmod, indexes, constraints) must match byte-for-byte,
 #             so equal table COUNTS over a different table SET fail, and
 #             typmod-only drift (numeric(10,2) vs numeric(12,4)) fails too
-#             (additive migrations such as 0030/0031 change columns/indexes,
-#             not just counts).
+#             (the schema inventory carries columns/indexes, not just
+#             counts).
 # Docker absent → exit 77 (explicit skip), never a pass.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -29,7 +29,7 @@ fi
 # derive_expected_head: highest version in the EMBEDDED migration set — the
 # set the built binary actually applies (kept in sync with migrations/ by
 # pkg/migrate.TestEmbeddedMigrationsInSyncWithRoot). Derived from current
-# product source so new migrations (e.g. 0030/0031) raise the expectation
+# product source so changes to the embedded migration set raise the expectation
 # without touching this gate.
 derive_expected_head() {
   ls pkg/migrate/migrations/*.up.sql 2>/dev/null \

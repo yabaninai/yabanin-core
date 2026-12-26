@@ -2,7 +2,7 @@ package budget
 
 // fully migrated Postgres (testdb.Postgres, no build tag — the harness
 // posture of pkg/adminstore sqlcontract_int_test.go). The contract runs the
-// production SQL of the team/agent enforcers, the 0023 reservation store
+// production SQL of the team/agent enforcers, the reservation store
 // (all four §4.1 scopes incl. reserved_micro_usd / grace_floor_cents) and
 // the batched settlement executor, failing on any *pgconn.PgError (rejected
 // columns/types/placeholders) or rows breakage. Business outcomes (no
@@ -125,7 +125,8 @@ func sqlc03fBudgetSeed(t *testing.T, pool *pgxpool.Pool) *sqlc03fBudgetFixture {
 	}
 
 	// Wallets: the money org holds 100 USD with the platform-default floor
-	// (grace_floor_cents NULL, 0023 columns at rest); the batch no-wallet
+	// (grace_floor_cents NULL, the baseline reservation columns at rest); the
+	// batch no-wallet
 	// org has deliberately no org_credits row.
 	_, err := pool.Exec(ctx, `
 		INSERT INTO org_credits (org_id, balance_cents, remainder_micro_usd, reserved_micro_usd, grace_floor_cents)
@@ -254,8 +255,8 @@ func TestSQLContractBudget(t *testing.T) {
 	// Shared-DB isolation: ReconcileRelease (and the zero-remainder branches)
 	// scan every lapsed allowance in the database, not just this fixture's.
 	// Sibling suites in this binary intentionally leave lapsed/expired
-	// allowances behind; the historical 0023 up/down cycle used to wipe them
-	// as a side effect, and the 0001_init consolidation removed that
+	// allowances behind; the historical migration up/down cycle used to wipe
+	// them as a side effect, and the 0001_init consolidation removed that
 	// accident. Park foreign candidates as released so the exact-sum
 	// assertions below see only fixture state. Sibling cleanups already ran,
 	// so this cannot break a live test.
@@ -301,7 +302,8 @@ func TestSQLContractBudget(t *testing.T) {
 	assert.Equal(t, int64(200),
 		sqlc03fBudgetScalar(t, pool, `SELECT cost_cents FROM agent_spend_daily WHERE agent_id::text = $1 AND day = $2`, fx.AgentSpend, fx.Day))
 
-	// --- Reservation store (0023): every §4.1 scope, refusals, returns,
+	// --- Reservation store (budget_allowances): every §4.1 scope,
+	// refusals, returns,
 	// renewals, settle decrement and reconcile.
 	rs := NewReservationStoreWithConfig(pool, nil, ReservationConfig{DefaultGraceFloorCents: grace})
 

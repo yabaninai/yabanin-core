@@ -75,7 +75,7 @@ func TestRequestLogsLiveSchemaMatchesManifest(t *testing.T) {
 }
 
 // archiveFixture seeds two request_logs rows on the fully migrated stand:
-// one carrying the 0028 invocation identity, one legacy row with NULL
+// one carrying an invocation identity, one legacy row with NULL
 // invocation_id — the exact population a hot→cold transfer must carry
 // through without losing or fabricating invocation linkage.
 const (

@@ -4,8 +4,8 @@ package policystore
 // guardhooks.PolicyVersionCAS port. This adapter is THE
 // coordination point whenever a DB pool exists: the gateway startup
 // (pkg/gateway loadGuardHooks → guardpack_durable.go) and the admin API
-// surface both CAS through this one singleton row (guard_pack_state,
-// migration 0013) — exactly one concurrent winner among all replicas and
+// surface both CAS through this one singleton row (the guard_pack_state
+// table) — exactly one concurrent winner among all replicas and
 // processes, every loser reads the winner's version from the same row.
 // Without a DB pool the gateway falls back to the local no-op store:
 // env-based activation keeps working and there is nothing to coordinate.

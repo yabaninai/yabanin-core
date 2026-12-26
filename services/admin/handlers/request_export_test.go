@@ -69,7 +69,7 @@ func (s *exportRetentionStore) GetRequestDetail(ctx context.Context, orgID, requ
 	return s.mockStore.GetRequestDetail(ctx, orgID, requestID)
 }
 
-// GetRequestDetailRow mirrors GetRequestDetail for the 0031 grant path: the
+// GetRequestDetailRow mirrors GetRequestDetail for the grant path: the
 // row-key pinned pre-consume read must record the payload access the handler
 // attached, or the detail contract assertions go blind.
 func (s *exportRetentionStore) GetRequestDetailRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {

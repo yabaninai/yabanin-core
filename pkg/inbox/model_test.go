@@ -1,7 +1,7 @@
 package inbox
 
 // Unit battery for the Incident model contract — the Go
-// mirror of migration 0027's CHECK dictionaries plus the fold invariants.
+// mirror of the security_inbox CHECK dictionaries plus the fold invariants.
 // No Docker: every arm is decided in-process.
 
 import (
@@ -91,7 +91,8 @@ func TestStoreModelValidateRefusesEveryInvalidShape(t *testing.T) {
 }
 
 func TestStoreModelDictionariesMatchTheMigrationContract(t *testing.T) {
-	// The Go dictionaries must cover exactly the 0027 CHECK arrays: any
+	// The Go dictionaries must cover exactly the security_inbox CHECK
+	// arrays: any
 	// drift (a state or severity level added here but not in the
 	// migration, or vice versa) breaks at this pin, not at runtime.
 	assert.ElementsMatch(t,

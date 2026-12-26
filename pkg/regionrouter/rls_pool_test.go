@@ -33,7 +33,7 @@ func requireDockerRegional(t *testing.T) {
 
 // applyRegionalMigrations prepares the container with the schema the RLS
 // pool wiring depends on. Since the 2026-10-04 consolidation the historical
-// chain (0001 tables, 0006 rollups, 0022 FORCE RLS + policies) ships inside
+// chain (tables, rollups, FORCE RLS + policies) ships inside
 // the single 0001_init baseline. The yabanin_app role is deploy-layer
 // bootstrap (pg_dump does not emit cluster roles, so the baseline does not
 // carry it): the stand replays that step with the same NOLOGIN/NOBYPASSRLS
@@ -53,11 +53,12 @@ func applyRegionalMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("apply %s: %w", name, err)
 		}
 	}
-	// Deploy-layer role bootstrap: the historical 0022 migration created the
-	// yabanin_app role and granted it the application surface, but pg_dump
+	// Deploy-layer role bootstrap: the yabanin_app role and its application
+	// surface grants are deploy-layer bootstrap, but pg_dump
 	// does not emit cluster roles, so the consolidated baseline does not
-	// carry them. This is the same SQL 0022 ran, replayed as the deploy
-	// layer would: NOLOGIN (deploy adds LOGIN and the password out-of-band;
+	// carry them. The stand replays the same SQL the deploy
+	// layer would run: NOLOGIN (deploy adds LOGIN and the password
+	// out-of-band;
 	// SET ROLE from the superuser session does not need LOGIN), never
 	// BYPASSRLS, DML across public but no DDL and no ownership.
 	bootstrap := `DO $$ BEGIN

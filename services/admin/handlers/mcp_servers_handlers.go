@@ -110,7 +110,7 @@ func (h *AdminHandlers) CreateMCPServer() http.HandlerFunc {
 			return
 		}
 		// An omitted credential_mode stores 'auto' (the legacy chain) — the
-		// pre-0016 default keeps old API callers byte-compatible (I54: the
+		// original default keeps old API callers byte-compatible (I54: the
 		// mode is the connection configuration's selection).
 		if err := mcpagg.ValidateCredentialMode(req.CredentialMode); err != nil {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: err.Error()})

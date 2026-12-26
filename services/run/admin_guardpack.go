@@ -15,8 +15,8 @@ package run
 //
 // The admin and gateway processes each hold their own lifecycle instance —
 // in-memory hook chains cannot be shared across processes — which is safe by
-// construction: the durable row is the coordination point (one-statement
-// CAS in migration 0013), so activation state converges across both
+// construction: the durable row is the coordination point (the one-statement
+// guard_pack_state CAS), so activation state converges across both
 // processes and every replica.
 
 import (

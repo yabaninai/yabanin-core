@@ -68,7 +68,8 @@ func TestJapanPack_AzureOpenAI_RegionMismatch_Denied(t *testing.T) {
 }
 
 // TestJapanPack_BedrockVertex_StillNotPromised: providers without adapters
-// stubs in migration 0005 must not translate into promised support.
+// (registry stub rows only in provider_jurisdictions) must not translate into
+// promised support.
 func TestJapanPack_BedrockVertex_StillNotPromised(t *testing.T) {
 	t.Parallel()
 	for _, family := range []string{"bedrock", "vertex"} {

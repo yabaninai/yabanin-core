@@ -4,8 +4,8 @@
 // of truth in secevents_documents, read through the org-bound Reader) into
 // one operator-facing row per group of equivalent findings. The projection
 // (projection.go) creates and advances incidents; operators (W04) advance
-// status/assignee. The dictionaries are pinned by CHECK constraints in
-// migration 0027 — this file mirrors them in Go so an invalid value is
+// status/assignee. The dictionaries are pinned by the security_inbox CHECK
+// constraints — this file mirrors them in Go so an invalid value is
 // refused before it ever reaches the database.
 
 package inbox
@@ -89,7 +89,7 @@ type Incident struct {
 // ErrInvalidIncident reports a model-level validation failure.
 var ErrInvalidIncident = errors.New("inbox: invalid incident")
 
-// Validate enforces the model contract mirrored from the 0027 CHECK
+// Validate enforces the model contract mirrored from the security_inbox CHECK
 // constraints plus the fold invariants. Operator fields (Status/Assignee)
 // are validated for vocabulary only.
 func (i Incident) Validate() error {

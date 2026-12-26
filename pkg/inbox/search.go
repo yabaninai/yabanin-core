@@ -81,8 +81,8 @@ func (f SearchFilters) validate() error {
 // searchSelectPrefix is the shared read surface for search and keyset
 // pagination (W05-C02): the full column list (storeListSQL's shape), the
 // mandatory org predicate as $1, and — appended by the callers — the
-// total order last_seen DESC, id ASC that the 0027 index
-// security_inbox_org_last_seen_id_idx serves.
+// total order last_seen DESC, id ASC that the
+// index security_inbox_org_last_seen_id_idx serves.
 const searchSelectPrefix = `
 SELECT id, org_id, group_key, summary, severity, confidence, status,
   assignee, first_seen, last_seen, event_count, first_event_id,

@@ -25,8 +25,10 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 // setupFixtureDB returns a fixture-owned, isolated-schema pool on the shared
 // stand — the ownership boundary for every raw-DDL fixture in this package
 // (testdb.PostgresOwnedSchema, the A05 primitive). setupTestTables builds
-// the illustrative interim posture (0028 shape including the global usage
-// index that 0029 contracts away) and teardownTestTables DROPs the tables;
+// the illustrative interim posture (the invocation-column shape including
+// the global usage
+// index the production baseline no longer carries) and teardownTestTables
+// DROPs the tables;
 // inside the fixture schema that DDL can never reshape the public migrated
 // schema that overshoot, sqlcontract, the crash/starter corpora and the
 // migrated_posture invariant measure directly. Unqualified fixture DDL
@@ -38,7 +40,8 @@ func setupFixtureDB(t *testing.T) *pgxpool.Pool {
 
 func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	// Mirrors the migrated shape (0001 + 0018 fractional money); on the
+	// Mirrors the baseline shape (including the fractional-money columns);
+	// on the
 	// disposable stand the production migrations already created these, so
 	// this is a no-op guard that also restores tables after a teardown.
 	_, err := pool.Exec(ctx, `
@@ -70,7 +73,8 @@ func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("create credit_transactions: %v", err)
 	}
-	// 0001 usage-identity backstop, restored alongside the 0028 expansion:
+	// Global usage-identity backstop, restored next to the domain-split
+	// arbiters:
 	// sibling tests drop and recreate credit_transactions in older shapes
 	// and -shuffle decides who runs first, so every setup guarantees the
 	// full interim posture (original global index live next to the
@@ -84,11 +88,12 @@ func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("restore the production usage-identity unique index: %v", err)
 	}
-	// 0028 invocation identity (expand), byte-mirrored: the invocation
+	// Invocation identity, byte-mirrored: the invocation
 	// column plus the domain-split usage arbiters. The original global
 	// index above intentionally stays live alongside them — the interim
-	// posture pinned by the migration: same-correlation usage rows still
-	// collide loudly until 0029 contracts it away.
+	// posture this fixture pins: same-correlation usage rows still
+	// collide loudly under it (the production baseline no longer carries
+	// that global index).
 	_, err = pool.Exec(ctx, `
 		ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS invocation_id uuid;
 		CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_legacy

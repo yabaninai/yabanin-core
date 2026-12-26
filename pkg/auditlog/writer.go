@@ -26,7 +26,8 @@ import (
 // data are v2 and are only verified by version-aware verifiers (fail-closed
 // on unknown versions).
 const (
-	// HashVersionV1 is the legacy payload formula (pre-0019 rows).
+	// HashVersionV1 is the legacy payload formula (rows without
+	// snapshot/reason data).
 	HashVersionV1 = 1
 	// HashVersionV2 extends the payload with the snapshot/reason data.
 	HashVersionV2 = 2

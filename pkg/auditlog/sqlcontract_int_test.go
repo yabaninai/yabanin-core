@@ -5,8 +5,9 @@ package auditlog
 // run over database/sql (pgx stdlib driver, same bridge as
 // pkg/adminstore/audit_int_test.go), so the append protocol's advisory-lock
 // serialization, head read, versioned INSERT and the verifier's full-column
-// chain walk execute against the production schema (0019 snapshot/reason
-// columns included). Business outcomes (chain intact, tamper detected) are
+// chain walk execute against the production schema (the admin_audit_logs
+// snapshot/reason columns included). Business outcomes (chain intact, tamper
+// detected) are
 // asserted, and any *pgconn.PgError fails the test.
 
 import (

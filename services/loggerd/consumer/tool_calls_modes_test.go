@@ -16,20 +16,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Review-2 and rollout controls for the tool-fact identity split (migration
-// 0030). The writer under test selects statement bytes and probe domains
+// Review-2 and rollout controls for the tool-fact identity split (the
+// tool_calls/tool_call_invocations invocation_id columns). The writer under
+// test selects statement bytes and probe domains
 // from the live schema and the event's own identity — these tests pin the
 // mode branches and the edges a coarse or over-caching design gets wrong:
 //
-//   - pre-0030 schema: exact legacy bytes and the coarse probe, verbatim
-//     (the supported rolling-deployment mode);
-//   - a single live consumer spanning the migration window: the negative
+//   - schema without the identity column: exact legacy bytes and the coarse
+//     probe, verbatim (unreachable on the baseline schema — follow-up
+//     removal candidate);
+//   - a single live consumer spanning a schema-change window: the negative
 //     probe is revalidated, so the first paid call after the migrator ran
 //     switches to invocation bytes (no permanently cached absence);
-//   - 0030 + minted identity: invocation bytes, per-entry replay, no coarse
+//   - minted identity: invocation bytes, per-entry replay, no coarse
 //     probe at all — a partially written prior attempt cannot suppress the
 //     missing names or occurrences;
-//   - 0030 + legacy identity: the NULL-domain probe — a minted sibling
+//   - legacy identity: the NULL-domain probe — a minted sibling
 //     sharing the client request-id never satisfies the legacy existence
 //     check;
 //   - existence is established only by a clean row or pgx.ErrNoRows: an
@@ -131,7 +133,8 @@ func duplicateExecTags(db *retCaptureDB, mu *sync.Mutex) {
 	}
 }
 
-// An invocation-bearing delivery against a pre-0030 schema keeps the exact
+// An invocation-bearing delivery against a schema without the identity
+// column keeps the exact
 // legacy statement bytes and never binds the identity: there is no column to
 // receive it, and no linkage is guessed after the fact.
 func TestToolFactsPre0030SchemaKeepsExactLegacyBytes(t *testing.T) {
@@ -242,7 +245,8 @@ func TestToolFactsMixedSiblingsShareRequestIDThroughEnrich(t *testing.T) {
 	assert.Len(t, bound, 2, "both sibling invocations keep independent tool facts")
 }
 
-// A duplicate invocation-bearing delivery post-0030 never issues the coarse
+// A duplicate invocation-bearing delivery on the baseline schema never
+// issues the coarse
 // existence probe: every entry replays under its own arbiter, so partially
 // written prior attempts cannot suppress the missing names or occurrences.
 func TestEnrichMintedSkipsProbeAndReplaysPerEntry(t *testing.T) {
@@ -271,7 +275,8 @@ func TestEnrichMintedSkipsProbeAndReplaysPerEntry(t *testing.T) {
 	require.Len(t, toolFactInserts(t, db, "tool_call_invocations"), 2, "every occurrence replayed")
 }
 
-// The legacy existence probe on a 0030 schema is scoped to the NULL domain:
+// The legacy existence probe on the baseline schema is scoped to the NULL
+// domain:
 // a minted sibling row sharing the client request-id must not satisfy it
 // and suppress genuine legacy facts. The defense-in-depth branch is proven
 // by direct call (the duplicate-invocation gate above it is
@@ -282,7 +287,7 @@ func TestEnrichLegacyProbeScopedToNullDomain(t *testing.T) {
 	var sawNullDomainProbe bool
 	db.QueryRowFn = func(_ context.Context, q string, _ ...any) pgx.Row {
 		if strings.Contains(q, "information_schema.columns") && strings.Contains(q, "'tool_calls'") {
-			return &fakeRow{vals: []any{1}} // 0030 live
+			return &fakeRow{vals: []any{1}} // identity column live
 		}
 		if strings.Contains(q, "FROM tool_calls") {
 			if strings.Contains(q, "invocation_id IS NULL") {
@@ -316,7 +321,7 @@ func TestEnrichProbeErrorIsNotAbsence(t *testing.T) {
 	db := newRetCaptureDB()
 	db.QueryRowFn = func(_ context.Context, q string, _ ...any) pgx.Row {
 		if strings.Contains(q, "information_schema.columns") && strings.Contains(q, "'tool_calls'") {
-			return &fakeRow{vals: []any{1}} // 0030 live
+			return &fakeRow{vals: []any{1}} // identity column live
 		}
 		if strings.Contains(q, "FROM tool_calls") {
 			return errRow{err: context.Canceled} // transport failure, not absence
@@ -355,7 +360,7 @@ func TestToolFactProbeFailurePropagatesUncached(t *testing.T) {
 			if probes == 1 {
 				return errRow{err: context.Canceled}
 			}
-			return &fakeRow{vals: []any{1}} // 0030 on the retry
+			return &fakeRow{vals: []any{1}} // identity column on the retry
 		}
 		return base(ctx, q, args...)
 	}

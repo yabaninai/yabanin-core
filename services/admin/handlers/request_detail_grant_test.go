@@ -60,7 +60,7 @@ func (s *detailSeamStore) GetRequestDetail(ctx context.Context, orgID, requestID
 	return d, err
 }
 
-// GetRequestDetailRow is the grant path's pre-consume read (0031): the row-key
+// GetRequestDetailRow is the grant path's pre-consume read: the row-key
 // pinned lookup that decides 404 vs 500 before the consume. The seam flags
 // and stage recording mirror the GetRequestDetail override.
 func (s *detailSeamStore) GetRequestDetailRow(ctx context.Context, orgID string, rowKey int64) (*adminstore.RequestDetail, error) {

@@ -1,7 +1,8 @@
 package a2aagg
 
-// The org-managed registry of external A2A agents (migration 0015). The
-// shape mirrors mcpagg's server store: org-scoped CRUD over the DB
+// The org-managed registry of external A2A agents (a2a_agents table,
+// created by the baseline migration). The shape mirrors mcpagg's server
+// store: org-scoped CRUD over the DB
 // interface (mockable in tests), inert rows until enabled.
 
 import (

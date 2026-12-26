@@ -438,11 +438,11 @@ func (s *Store) Deduct(ctx context.Context, orgID string, amountCents int64, req
 }
 
 // DeductMicroInvocation deducts an exact micro-USD amount keyed by the
-// billed invocation identity. invocationID is either empty — the legacy
-// request-keyed domain above — or a canonical uuid (nil, URN, braced or
-// re-spelled variants are rejected before touching the database, so a
-// malformed identity can never reach an idempotency key). The usage row's
-// idempotency key is the invocation alone
+// billed invocation identity. invocationID is either empty — the
+// legacy request-keyed domain above — or a canonical uuid (nil, URN,
+// braced or re-spelled variants are rejected before touching the database,
+// so a malformed identity can never reach an idempotency key). On the
+// baseline schema the usage row's idempotency key is the invocation alone
 // (uniq_credit_transactions_invocation), verified against the charged org
 // and the exact signed amount before counting as idempotent: two
 // legitimate invocations from one org sharing a client request id bill

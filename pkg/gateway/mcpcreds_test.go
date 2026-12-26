@@ -501,7 +501,8 @@ func TestMCPCompleteOAuth_PKCEVerifierJoinsExchange(t *testing.T) {
 }
 
 func TestMCPCompleteOAuth_PrePKCERowExchangesWithoutVerifier(t *testing.T) {
-	// A pending row created before migration 0017 carries no verifier: the
+	// A pending row created before the PKCE verifier column existed carries
+	// no verifier: the
 	// exchange must stay byte-compatible (no code_verifier form field).
 	var gotForm url.Values
 	tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
