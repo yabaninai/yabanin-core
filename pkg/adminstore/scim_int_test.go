@@ -2,7 +2,7 @@ package adminstore
 
 // -short): SCIM token lifecycle, provisioning idempotency, the no-RLS org
 // isolation posture (explicit org predicates), group→membership semantics,
-// the synced-fields/deactivation sync, and the migration 0012 up/down pair.
+// and the synced-fields/deactivation sync.
 // Secrets posture: only the sha256 of a token may exist at rest.
 
 import (
@@ -459,8 +459,8 @@ func TestScimSyncDeactivate_Integration(t *testing.T) {
 // scim_tokens / scim_identities deliberately carry NO RLS (the bearer-auth
 // lookup resolves the org FROM the token hash, which an app.current_org-gated
 // RLS policy would hide). If this test fails, someone enabled RLS on these
-// tables without reworking the auth path — revisit migration 0012's header
-// and pkg/adminstore/scim.go before proceeding.
+// tables without reworking the auth path — revisit the no-RLS rationale in
+// pkg/adminstore/scim.go before proceeding.
 func TestScimNoRLSPosture_Integration(t *testing.T) {
 	pool := openAdminTestPool(t)
 	ctx := context.Background()

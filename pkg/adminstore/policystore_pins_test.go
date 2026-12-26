@@ -1,6 +1,6 @@
 package adminstore
 
-// Unit coverage for the persisted prompt pins (migration 0011) and the
+// Unit coverage for the persisted prompt pins (shipped in the baseline) and the
 // all-or-error snapshot / CAS contracts of policystore.go. Default profile:
 // no database — every store call runs against the mock pgxdb/auditTx doubles
 // (store_test.go) with SQL-dispatched hooks, so the tests survive shuffle and

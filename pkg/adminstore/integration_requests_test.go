@@ -26,9 +26,6 @@ import (
 
 func startStoreDB(t *testing.T) (*Store, string) {
 	t.Helper()
-	if loopbackNamespaceOptedIn(t.Name()) {
-		return startStoreDBLoopbackNamespace(t)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	container, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",
@@ -331,7 +328,7 @@ func TestIntegration_GetRequestDetail_ToolCalls(t *testing.T) {
 			c.req, c.org, c.tool)
 		require.NoError(t, err)
 	}
-	// Per-occurrence invocations (0014): two occurrences for req-a —
+	// Per-occurrence invocations: two occurrences for req-a —
 	// including a same-name repeat with its own arguments — plus a foreign
 	// row that must stay invisible to org-1.
 	seedInvocations := []struct {

@@ -110,9 +110,14 @@ func TestRunURIBoundaryCorpus(t *testing.T) {
 // downgrade target on real stands, one subtest per boundary value, in a
 // deterministic order per stand (Down only ever moves down; each row re-ups
 // before the next target). The structural stand proves target placement
-// without data probes; the data stand proves that the baseline-set probe row
-// survives every intermediate downgrade target, that zero and negative
-// targets both mean full revert, and that no target restores deleted data.
+// without data probes; the data stand proves that the probe row survives the
+// non-destructive target, that zero and negative targets both mean full
+// revert, and that no target restores deleted data.
+//
+// The single-pair set has no intermediate targets: the only below-head
+// target is the full reset at 0, walked structurally below and in the data
+// stand. Target 1 is the head itself, so the baseline structure is what
+// survives it.
 func TestDownTargetBoundaryCorpus(t *testing.T) {
 	if dups := duplicateUpVersions(); len(dups) > 0 {
 		t.Skipf("skipping: embedded migrations have duplicate version(s) %s — fix the numbering first", dups)
@@ -145,28 +150,23 @@ func TestDownTargetBoundaryCorpus(t *testing.T) {
 			require.Equal(t, int64(jointScenario.headVersion), res.Version)
 			require.Equal(t, 1, res.Applied)
 		})
-		t.Run("target 14 reverts the 0015..0018 alterations", func(t *testing.T) {
-			res, err := Down(ctx, dsn, "sg", 14)
+		t.Run("target 0 reverts the whole baseline structure", func(t *testing.T) {
+			res, err := Down(ctx, dsn, "sg", 0)
 			require.NoError(t, err)
-			require.Equal(t, int64(14), res.Version)
-			require.Equal(t, 1, res.Applied)
-			// The 0015/0016/0017/0018 downs undo the alterations above 14,
-			// the 0014 table itself stays: landing on N removes exactly
-			// what sits above N.
-			requireTableExists(t, dsn, "principal_delegations")
+			require.Equal(t, int64(0), res.Version)
+			require.Equal(t, 0, res.Applied)
+			// Landing on 0 removes exactly what sits above it — in the
+			// single-pair set that is the whole baseline structure — and the
+			// ledger row goes with it (the full-reset contract).
+			requireTableMissing(t, ctx, pool, "guard_pack_state",
+				"the 0001 down must drop the baseline tables on a full revert")
+			var rows int
+			require.NoError(t, pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&rows))
+			require.Equal(t, 0, rows, "after a full revert the bookkeeping table must be empty")
 		})
 		reup, err := Run(ctx, dsn, "sg")
 		require.NoError(t, err, "re-upgrade between targets must succeed")
 		require.Equal(t, int64(jointScenario.headVersion), reup.Version)
-		t.Run("target 11 reverts all later migrations (reserved gaps skipped)", func(t *testing.T) {
-			res, err := Down(ctx, dsn, "sg", 11)
-			require.NoError(t, err)
-			require.Equal(t, int64(11), res.Version)
-			require.Equal(t, 1, res.Applied)
-			requireTableMissing(t, ctx, pool, "sso_group_role_rules",
-				"the 0012 tables must be gone at version 11")
-			requireTableExists(t, dsn, "policy_prompt_pins")
-		})
 	})
 
 	// --- Data stand: baseline-data and full-revert boundaries.
@@ -185,15 +185,17 @@ func TestDownTargetBoundaryCorpus(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, int64(1), res.Version)
 			require.Equal(t, 1, res.Applied)
+			// Version 1 is the head itself in the single-pair set, so the
+			// downgrade is a no-op: the baseline structure and its data are
+			// exactly what survives this target.
+			requireTableExists(t, dsn, "guard_pack_state")
 			requireRowCount(t, ctx, pool, "organizations", 1,
 				"the 0001 baseline data must survive a downgrade to the baseline itself")
-			requireTableMissing(t, ctx, pool, "guard_pack_state",
-				"incremental structures must be gone at version 1")
 			reup, err := Run(ctx, dsn, "sg")
 			require.NoError(t, err)
 			require.Equal(t, int64(jointScenario.headVersion), reup.Version)
-			requireRowCount(t, ctx, pool, "guard_pack_state", 0,
-				"re-created structures start empty: deleted probe data is not restored")
+			requireRowCount(t, ctx, pool, "organizations", 1,
+				"the no-op downgrade keeps the probe row across the re-up")
 		})
 
 		t.Run("target zero reverts everything", func(t *testing.T) {

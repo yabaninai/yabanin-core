@@ -38,7 +38,7 @@ func redactCaller() Caller {
 // previewNow so previewPeriod is closed for engine-side validation too.
 func newRedactHarness(t *testing.T, pool testPGPool, batchSize int) (*Engine, *MemoryJournaler) {
 	t.Helper()
-	seedSchemaMigrations(t, context.Background(), pool, 16)
+	seedSchemaMigrations(t, context.Background(), pool, 1)
 	clock := newFakeClock()
 	clock.Advance(8 * 24 * time.Hour) // 2026-03-10T11:30Z
 	journal := &MemoryJournaler{}
@@ -427,7 +427,7 @@ func TestRedactContentSnapshotDrift_Integration(t *testing.T) {
 	// fixture head before the first stamp read: without this the test
 	// silently depended on another suite having created the table earlier
 	// in the binary (42P01 under -shuffle order or a standalone -run).
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	stamp, err := SchemaStampFromDB(ctx, pool)
 	require.NoError(t, err)
 	goodDigest, err := SelectionDigest(OpRedactContent, sel, stamp)
@@ -451,9 +451,9 @@ func TestRedactContentSnapshotDrift_Integration(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = pool.Exec(ctx, `INSERT INTO schema_migrations (version, dirty) VALUES (17, false)`)
+	_, err = pool.Exec(ctx, `INSERT INTO schema_migrations (version, dirty) VALUES (2, false)`)
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 17`) })
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 2`) })
 
 	claimed, err := engine.ExecuteNext(ctx, "worker-redact-drift")
 	require.NoError(t, err)
@@ -483,7 +483,7 @@ func TestRedactContentAuditChain_Integration(t *testing.T) {
 
 	store := adminstore.New(pool, slog.Default(), nil)
 	journaler := NewAuditJournaler(store.InsertAuditLogEntry)
-	seedSchemaMigrations(t, ctx, pool, 16)
+	seedSchemaMigrations(t, ctx, pool, 1)
 	clock := newFakeClock()
 	clock.Advance(8 * 24 * time.Hour)
 	engine := NewEngine(NewMemoryJobStore(clock.Now), journaler, EngineConfig{

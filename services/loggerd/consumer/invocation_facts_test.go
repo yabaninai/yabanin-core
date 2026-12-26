@@ -189,7 +189,7 @@ func TestLegacyProbeUsesDeliveryTransactionNotPool(t *testing.T) {
 }
 
 // probeServingTx is a delivery transaction whose row reads answer only
-// the settlement schema probe (as pre-0028) and fail anything else — a
+// the settlement schema probe (as a legacy schema without the invocation column) and fail anything else — a
 // single-connection control proving the probe ran inside the tx.
 type probeServingTx struct {
 	parent *mockDB
@@ -253,7 +253,7 @@ func TestProbeTimeoutThenSuccessIsNotCachedAsOldSchema(t *testing.T) {
 	assert.Equal(t, 2, probeCalls, "the failed probe was not cached")
 	require.NotEmpty(t, intentQueries, "the successful delivery records its charge intent")
 	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
-		"the successful probe picks the bare pre-0028 arbiter")
+		"the successful probe picks the bare legacy arbiter")
 }
 
 // The resolve reason names the path that made the admission durable: a

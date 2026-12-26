@@ -205,7 +205,7 @@ For providers that support prompt caching (Anthropic):
 ## Verified text chat for an organization
 
 This optional mode serves only organization models that have passed a live
-credential check. It is off by default. Install migration 0039 and deploy the
+credential check. It is off by default. Deploy the
 same configuration on the admin service and all gateways. Use a separate
 installation for initial evaluation. Keep legacy clients on their existing
 installation until their routes and required capabilities have been checked.
@@ -257,7 +257,8 @@ policies before enabling this mode. No judge request reaches a provider.
    admissions and retains a revision. To restore a previous route, submit
    its exact provider, URL and key against the current revision and verify it
    again. Disable all verified routes before reverting to legacy mode or
-   rolling back migration 0039. Back up the database before a downgrade.
+   resetting the schema with the baseline down migration. Back up the database
+   before such a reset.
 
 ### Root API
 

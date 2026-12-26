@@ -12,7 +12,16 @@ import (
 	testpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
-func TestRun_DimensionalReportsUpDownReupgrade(t *testing.T) {
+// dimensional_reports final-shape audit on a disposable database
+// (Docker/testcontainers, same gate as the other dimensional audits): the
+// squashed baseline installs the report-definition table with its owner and
+// organization cascades, and the seeded dimensional observation is readable
+// with its exact shape underneath a stored definition.
+//
+// The shipped set is the single baseline pair with no below-head target:
+// the final shape below is what a fresh install gets.
+
+func TestRun_DimensionalReportsFinalShape(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	container, err := testpostgres.Run(ctx, "pgvector/pgvector:pg16",
@@ -25,25 +34,14 @@ func TestRun_DimensionalReportsUpDownReupgrade(t *testing.T) {
 
 	up, err := Run(ctx, dsn, "sg")
 	require.NoError(t, err)
-	require.EqualValues(t, 45, up.Version)
+	require.EqualValues(t, jointScenario.headVersion, up.Version)
 	assertReportCascades(t, ctx, pool)
 	seedDimensionalAndMoneyRow(t, ctx, pool)
 	var org string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT org_id::text FROM dimensional_components WHERE component_id = 'comp-cycle'`).Scan(&org))
-	owner := createReportMigrationOwner(t, ctx, pool, "rollback")
+	owner := createReportMigrationOwner(t, ctx, pool, "preset")
 	insertReportMigrationPreset(t, ctx, pool, org, owner)
 	requireReportMigrationRows(t, ctx, pool, 1)
-
-	down, err := Down(ctx, dsn, "sg", 43)
-	require.NoError(t, err)
-	require.EqualValues(t, 43, down.Version)
-	requireTableMissing(t, ctx, pool, "dimensional_reports", "downgrade removes definitions")
-	assertReportMigrationObservation(t, ctx, pool, org)
-
-	up, err = Run(ctx, dsn, "sg")
-	require.NoError(t, err)
-	require.EqualValues(t, 45, up.Version)
-	requireReportMigrationRows(t, ctx, pool, 0)
 	assertReportMigrationObservation(t, ctx, pool, org)
 }
 
@@ -92,6 +90,9 @@ func requireReportMigrationRows(t *testing.T, ctx context.Context, pool *pgxpool
 	require.Equal(t, expected, rows)
 }
 
+// assertReportMigrationObservation reads the seeded dimensional observation
+// through the live schema: quantity, unit and event nanos exactly as
+// inserted.
 func assertReportMigrationObservation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string) {
 	t.Helper()
 	var quantity, unit string

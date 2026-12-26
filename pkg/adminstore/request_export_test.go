@@ -403,7 +403,7 @@ func TestSearchRequestArchiveDelegatesToValidatedHotList(t *testing.T) {
 }
 
 // TestStreamRequestExportEmitsEveryRowSharingACorrelation is the core
-// exact-row identity regression (0028 contract): two legitimate invocations
+// exact-row identity regression (the baseline row-identity contract): two legitimate invocations
 // may share the client-supplied request id, bill independently and log as
 // two physical request_logs rows. The walk must emit BOTH rows, load each
 // detail by its own row key (never by the shared correlation), and preserve

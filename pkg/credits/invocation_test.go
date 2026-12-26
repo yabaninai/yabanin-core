@@ -116,8 +116,9 @@ func TestDeductMicroInvocation_ChangedAmountIsIntegrityConflict(t *testing.T) {
 // A legacy charge after an invoked charge under the same correlation must
 // never be silently suppressed by the invoked row: the idempotency lookup
 // no longer matches it, so the insert runs and collides loudly with the
-// still-live global usage index (interim posture until 0029) — an error
-// that parks for attention, never a no-op and never a double charge.
+// still-live global usage index (the fixtures' illustrative interim
+// posture) — an error that parks for attention, never a no-op and never a
+// double charge.
 func TestDeductMicro_LegacyAfterInvokedIsNeverSilentlySuppressed(t *testing.T) {
 	ctx := context.Background()
 	pool := setupFixtureDB(t)
@@ -144,7 +145,8 @@ func TestDeductMicro_LegacyAfterInvokedIsNeverSilentlySuppressed(t *testing.T) {
 
 // The mirrored direction: an invoked charge after a legacy row under the
 // same correlation is not swallowed by the legacy key — it fails loudly on
-// the still-live global usage index (interim posture until 0029).
+// the still-live global usage index (the fixtures' illustrative interim
+// posture).
 func TestDeductMicro_InvokedAfterLegacyCollidesLoudly(t *testing.T) {
 	ctx := context.Background()
 	pool := setupFixtureDB(t)

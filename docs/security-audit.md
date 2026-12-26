@@ -67,7 +67,7 @@ controls:
 | Streaming mutation | torn writes leak pre-substitution values across chunk boundaries | prefix gate (64 tokens / 500 ms) denies before release; chunk-carry holds partial matches; transform runs before the cache writer ([pipeline.md §7](pipeline.md)) |
 | Decision log | sensitive content persisting via findings | evidence stored hashed; quoted user content persists only in shadow/debug retention; 90-day retention (`PolicyDecisionsRetentionDays`, enforced by the loggerd purge loop) |
 
-### MCP credentials threat model (pkg/mcpagg, migration 0007)
+### MCP credentials threat model (pkg/mcpagg, credential tables shipped in the `0001_init` baseline)
 
 See [MCP gateway credentials](mcp-gateway.md). Secrets exist only as `enc:`-encrypted envelopes
 (fail-closed writes), under org-isolation RLS; reads return masked rows only

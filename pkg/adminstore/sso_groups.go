@@ -3,7 +3,7 @@ package adminstore
 // SSO group → local-role mapping.
 //
 // Each organization may DECLARE rules binding IdP group memberships to local
-// admin roles (sso_group_role_rules, migration 0012). The rules are applied
+// admin roles (sso_group_role_rules). The rules are applied
 // at every SSO login: ResolveSSORole decides, per org, whether the caller's
 // groups map onto a role. The decision model is deliberately small and
 // fail-closed:
@@ -25,8 +25,9 @@ package adminstore
 //
 // ISOLATION POSTURE — NO RLS, org predicate in every query: the SSO login
 // path runs before any org context exists, so an app.current_org-gated RLS
-// policy would hide every row at the only moment the mapping is applied (the
-// full rationale is on migration 0012). Every query below carries the
+// policy would hide every row at the only moment the mapping is applied
+// (the baseline therefore ships these tables without RLS, deliberately).
+// Every query below carries the
 // explicit org predicate; the int tests assert cross-org isolation.
 
 import (

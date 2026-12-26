@@ -438,17 +438,26 @@ func TestRun_FreshInstallListsOnlyOperatorModels(t *testing.T) {
 	require.Equal(t, int64(1), total)
 }
 
-// TestRun_RecordedVersionUpgradeKeepsOperatorModels is the upgrade half of
-// the contract: registry rows an operator already owns when the later shipped
-// migrations apply are the same rows afterwards, by id, name and state.
-func TestRun_RecordedVersionUpgradeKeepsOperatorModels(t *testing.T) {
+// TestRun_NoopRunKeepsOperatorModels pins the operator-rows contract:
+// registry rows an operator already owns
+// are exactly the same rows (by id, name and state) after the shipped
+// migrate path runs over the populated stand.
+//
+// The shipped set has no later migrations for an already-recorded stand to
+// apply. What remains exercisable — and what protects operator rows when a
+// future 0002 ships — is a Run over a stand already populated at the head:
+// the run must be a no-op on the ledger and must not disturb any
+// operator-owned row.
+func TestRun_NoopRunKeepsOperatorModels(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	connStr, ownerPool, _ := spinBaselineStand(t, ctx)
-	stamp1CohortApply(t, ctx, connStr)
+	up, err := Run(ctx, connStr, "sg")
+	require.NoError(t, err, "the fresh install must land at the head")
+	require.Equal(t, int64(jointScenario.headVersion), up.Version)
 
-	// An enabled and a disabled operator model, and a disabled example row an
-	// older installation still carries.
+	// An enabled and a disabled operator model, and a disabled example row
+	// an existing installation carries.
 	rows := [][2]any{{"kept-enabled", true}, {"kept-disabled", false}, {regionalExampleModels[0], false}}
 	for _, r := range rows {
 		_, err := ownerPool.Exec(ctx, `INSERT INTO models_registry (model_name, display_name, provider, enabled)
@@ -472,10 +481,11 @@ func TestRun_RecordedVersionUpgradeKeepsOperatorModels(t *testing.T) {
 		return out
 	}
 	before := snapshot()
-	up, err := Run(ctx, connStr, "sg")
-	require.NoError(t, err, "the recorded version must upgrade over the shipped migrations")
-	require.Equal(t, int64(jointScenario.headVersion), up.Version)
-	require.Equal(t, before, snapshot(), "an upgrade must keep every operator-owned row with its id and state")
+	again, err := Run(ctx, connStr, "sg")
+	require.NoError(t, err, "the run over the populated stand must succeed")
+	require.Equal(t, int64(jointScenario.headVersion), again.Version)
+	require.Equal(t, 1, again.Applied, "the run over the populated stand must be a ledger no-op")
+	require.Equal(t, before, snapshot(), "a run must keep every operator-owned row with its id and state")
 }
 
 // TestRun_MisBaselineRLSBreaksSeedBootstrap — runtime negative evidence for

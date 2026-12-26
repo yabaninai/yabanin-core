@@ -21,7 +21,7 @@ type RequestToolCall struct {
 }
 
 // RequestToolCallInvocation is one tool-call OCCURRENCE with its reassembled
-// arguments, from the tool_call_invocations table (0014). loggerd extracts
+// arguments, from the tool_call_invocations table. loggerd extracts
 // these from the PRE-truncation upstream sample, so the arguments survive
 // even when the stored snapshot is cut before the fragments. CallID and
 // Arguments are nil when absent (provider omitted the id; args never
@@ -173,7 +173,7 @@ type RequestDetail struct {
 	// from the pre-truncation sample). Always a list — empty means "none
 	// recorded", never null, so the contract is stable for clients.
 	ToolCalls []RequestToolCall `json:"tool_calls"`
-	// Per-occurrence tool calls with reassembled arguments (0014; rows exist
+	// Per-occurrence tool calls with reassembled arguments (rows exist
 	// only for requests logged after that migration). Same always-a-list
 	// contract as ToolCalls.
 	ToolCallInvocations []RequestToolCallInvocation `json:"tool_call_invocations"`
@@ -316,7 +316,7 @@ func (s *Store) GetRequestDetailOriginalsRow(ctx context.Context, orgID string, 
 
 // GetRequestDetailRowInCorrelation returns the full request_logs row
 // addressed by the immutable row key, scoped to the org AND the correlation
-// the caller named (0028): the exact-row identity for API callers that
+// the caller named: the exact-row identity for API callers that
 // selected a physical row out of a correlation-keyed list or link. A key
 // that belongs to a different org, a different correlation of the same org,
 // or that is unknown, purged or NULL-correlated returns ErrNotFound — the
@@ -388,7 +388,7 @@ const requestDetailRowSelect = `
 // getRequestDetailOn loads one authorized request detail on the given
 // executor — the pool or an export snapshot transaction — addressed by the
 // legacy correlation key (org_id + request_id). When several physical rows
-// share the correlation (legitimate per 0028) the database picks one
+// share the correlation (legitimate under the baseline row-identity contract) the database picks one
 // arbitrarily; that ambiguity is inherent to the correlation address itself.
 func getRequestDetailOn(ctx context.Context, ex exportQueryRunner, orgID, requestID string) (*RequestDetail, error) {
 	if orgID == "" || requestID == "" {
@@ -401,7 +401,7 @@ func getRequestDetailOn(ctx context.Context, ex exportQueryRunner, orgID, reques
 // immutable request_logs.id row key (org_id + id): the exact-row identity the
 // export walk uses, so every emitted detail is the very row the list page
 // selected even when several rows share the client correlation. Tool facts
-// bind by invocation identity where the row carries one (0030); a legacy
+// bind by invocation identity where the row carries one; a legacy
 // NULL-invocation row keeps the correlation-uniqueness guard (see
 // loadRequestDetail).
 func getRequestDetailOnKey(ctx context.Context, ex exportQueryRunner, orgID string, rowKey int64) (*RequestDetail, error) {
@@ -415,7 +415,7 @@ func getRequestDetailOnKey(ctx context.Context, ex exportQueryRunner, orgID stri
 // key predicate and applies the payload boundary decision. guardCorrelation
 // (the exact-row path) additionally guards the LEGACY tool-child association:
 // legacy child rows are keyed by (org_id, request_id) only — a correlation two
-// legitimate invocations may share (0028) — so for a legacy row (no
+// legitimate invocations may share — so for a legacy row (no
 // invocation identity) whose org holds more than one row carrying that
 // correlation, child facts are not attributable to this physical row and NONE
 // of them attach rather than silently attaching a sibling invocation's
@@ -475,7 +475,7 @@ func loadRequestDetail(ctx context.Context, ex exportQueryRunner, keyWhere, orgI
 
 // uniqueCorrelationCarrier reports whether the org holds exactly one
 // request_logs row carrying this correlation: the precondition for
-// associating NULL-invocation tool facts (legacy rows, or facts a pre-0030
+// associating NULL-invocation tool facts (legacy rows, or facts a legacy
 // writer mode emitted for a minted request) with that row. An empty/NULL
 // correlation can never be unique-carrier (tool facts carry NOT NULL
 // request_ids and cannot reference it at all).
@@ -519,9 +519,9 @@ func requestDetailHidden(access RequestPayloadAccess, payloadDeny, payloadOwner,
 // attachRequestChildren loads the tool facts for d — the distinct tool names
 // and the per-occurrence invocations — org-scoped exactly like the main row,
 // sourced pre-truncation by loggerd. The bind predicate is the single
-// association rule of this package (toolFactMatchesRow, 0030): invocation-
+// association rule of this package (toolFactMatchesRow): invocation-
 // bearing facts bind exactly to their own invocation ($3, NULL = never), and
-// NULL-invocation facts (legacy, or pre-0030 writer mode) bind only when
+// NULL-invocation facts (legacy writer mode) bind only when
 // this row is the org's unique carrier of the correlation ($4). An empty
 // result is a valid "none recorded" state; a transport/scan failure is
 // surfaced, not swallowed.
@@ -546,9 +546,9 @@ func attachRequestChildren(ctx context.Context, ex exportQueryRunner, d *Request
 	if err := tcRows.Err(); err != nil {
 		return nil, fmt.Errorf("request detail tool calls rows: %w", err)
 	}
-	// Per-occurrence invocations with arguments (0014), same org scoping and
+	// Per-occurrence invocations with arguments, same org scoping and
 	// association rule as the distinct-name query above. Rows only exist for
-	// post-0014 requests; empty = legacy/sample-only.
+	// invocation-bearing requests; empty = legacy/sample-only.
 	d.ToolCallInvocations = []RequestToolCallInvocation{}
 	invRows, err := ex.Query(ctx, `
 		SELECT seq, call_id, tool_name, arguments FROM tool_call_invocations

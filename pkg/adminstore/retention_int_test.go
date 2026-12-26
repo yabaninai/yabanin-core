@@ -1,7 +1,7 @@
 package adminstore
 
 // NEXT-21 DB round-trip for the per-team retention policy surface
-// (migration 0026) against a disposable Postgres: upsert/get/delete,
+// against a disposable Postgres: upsert/get/delete,
 // unknown-team and validation errors, the enabled-only listing and the
 // effective org MIN/OR aggregation the retention worker consumes.
 

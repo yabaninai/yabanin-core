@@ -20,10 +20,10 @@ import (
 // because the file:// source pointed at a nested dir, the file source driver was
 // not imported, and the DSN was malformed).
 //
-// It skips (with a clear reason) while the embedded set has a duplicate version
-// number (currently 0035), which golang-migrate rejects. Once the migration
-// numbering is fixed, this test must go green — that is the acceptance gate for
-// in-process migrate.
+// It skips (with a clear reason) if the embedded set ever carries duplicate
+// version numbers, which golang-migrate rejects. The shipped single-pair set
+// has none, so with the shipped source this is the in-process acceptance
+// gate for migrate.
 func TestRun_AppliesFullSchemaOnFreshDB(t *testing.T) {
 	if dups := duplicateUpVersions(); len(dups) > 0 {
 		t.Skipf("skipping: embedded migrations have duplicate version(s) %s — "+

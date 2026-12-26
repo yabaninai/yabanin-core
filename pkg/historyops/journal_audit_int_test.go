@@ -34,7 +34,7 @@ func TestJournalRidesAdminAuditChain(t *testing.T) {
 	// Engine harness identical to the unit tests, but the journal rides the
 	// durable admin audit seam.
 	clock := newFakeClock()
-	stamp := SchemaStamp{MigrationHead: 16, FamiliesSchemaVersion: FamiliesSchemaVersion}
+	stamp := SchemaStamp{MigrationHead: 1, FamiliesSchemaVersion: FamiliesSchemaVersion}
 	engine := NewEngine(NewMemoryJobStore(clock.Now), journaler, EngineConfig{
 		Now:   clock.Now,
 		Stamp: func(context.Context) (SchemaStamp, error) { return stamp, nil },

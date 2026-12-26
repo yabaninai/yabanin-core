@@ -34,8 +34,9 @@ func cbEvent(org, id string, occ time.Time) secevents.Event {
 	return e
 }
 
-// cbFixture stands up the real boundary: a fully migrated stand (all
-// migrations including 0026 org_isolation, applied by the testdb bootstrap),
+// cbFixture stands up the real boundary: a fully migrated stand (the whole
+// baseline including the secevents org_isolation RLS, applied by the testdb
+// bootstrap),
 // a superuser pool (migration posture, bypasses RLS by design) and an
 // app-role pool (NOBYPASSRLS — the production surface both consumer paths
 // run on). Org tokens are unique per run so concurrent runs coexist. Both A
@@ -72,7 +73,7 @@ func TestConsumerBoundary_WritePathRegressionUnderBoundary(t *testing.T) {
 
 	// Direct sink write through the app-role surface: the pin admits it.
 	st, err := secevents.NewDurableSink(app).RecordContext(ctx, cbEvent(orgA, id, base))
-	require.NoError(t, err, "the write path must stay green under the boundary (app role, real 0026)")
+	require.NoError(t, err, "the write path must stay green under the boundary (app role, shipped RLS)")
 	require.Equal(t, secevents.DurableInserted, st)
 
 	// Redelivery (fresh sink, lost-acknowledgment model): already durable
@@ -234,7 +235,7 @@ func cbList(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pinOrg, predi
 //   - the exact PRIMARY KEY of a foreign event under the own-org pin →
 //     zero rows: the predicate defeats row-address probing;
 //   - an unpinned app-role statement sees nothing at all (the deny-all
-//     default of the 0026 NULLIF posture).
+//     default of the shipped NULLIF posture).
 //
 // The raw-SQL foreign-pin arm documents why the Go-boundary derivation law
 // is load-bearing rather than redundant: the POLICY itself trusts the

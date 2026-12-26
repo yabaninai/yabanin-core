@@ -67,8 +67,7 @@ func (r *mcpGrantRow) Scan(dest ...any) error {
 
 func mcpGrantBind(g *mcpagg.Grant, dest ...any) error {
 	// Same column order as mcpagg grantScanCols (id, org, agent, server,
-	// tools-json, actions-json, enabled, created, updated — actions added by
-	// migration 0020).
+	// tools-json, actions-json, enabled, created, updated).
 	var tools []byte
 	if len(g.AllowedTools) > 0 {
 		b, _ := jsonMarshalTools(g.AllowedTools)

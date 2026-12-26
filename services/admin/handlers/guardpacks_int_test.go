@@ -1,7 +1,7 @@
 package handlers_test
 
 // Real-Postgres integration for the guard-pack lifecycle API (testdb
-// posture): the durable CAS (pkg/policystore.GuardPolicyCAS, migration 0013)
+// posture): the durable CAS (pkg/policystore.GuardPolicyCAS)
 // behind the real PackLifecycle, driven end-to-end through SetupRouter.
 //
 // Locked scenarios:

@@ -287,7 +287,7 @@ func TestCacheHitWithoutAdmissionRecordsInvocationHistory(t *testing.T) {
 	var logArgs [][]any
 	var intentInserts int
 	db := &mockDB{
-		QueryRowFn: admissionRow(1, nil, nil), // probe: 0028+; admission: no rows; cache hit needs no facts
+		QueryRowFn: admissionRow(1, nil, nil), // probe: invocation column present; admission: no rows; cache hit needs no facts
 		ExecFn: func(_ context.Context, q string, a ...any) (pgconn.CommandTag, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -437,7 +437,7 @@ func TestChargedInvocationDeliversWithAdmissionTransition(t *testing.T) {
 	defer mu.Unlock()
 	require.NotEmpty(t, intentQueries, "the wallet charge intent commits with the log")
 	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, invocation_id, charge_kind) WHERE invocation_id IS NOT NULL DO NOTHING",
-		"intent identity is the invocation domain on a 0028+ schema")
+		"intent identity is the invocation domain on a schema with the invocation column")
 	assert.Equal(t, 1, transitions, "the admission transitions to reconciled in the same transaction")
 }
 
@@ -454,7 +454,7 @@ func TestLegacyEventSkipsAdmissionBinding(t *testing.T) {
 				seenAdmissionLookup = true
 			}
 			if strings.Contains(query, "information_schema.columns") {
-				// Pre-0028 probe answer: the bare legacy arbiter.
+				// Legacy probe answer: no invocation column, so the bare legacy arbiter.
 				return &fakeRow{vals: []any{0}}
 			}
 			return errRow{err: pgx.ErrNoRows}
@@ -483,7 +483,7 @@ func TestLegacyEventSkipsAdmissionBinding(t *testing.T) {
 	assert.NotContains(t, logSQL, "invocation_id", "legacy row bytes are unchanged")
 	require.NotEmpty(t, intentQueries)
 	assert.Contains(t, intentQueries[0], "ON CONFLICT (org_id, request_id, charge_kind) DO NOTHING",
-		"legacy intent bytes stay on the bare pre-0028 arbiter when the probe reports no column")
+		"legacy intent bytes stay on the bare legacy arbiter when the probe reports no column")
 }
 
 // A voided admission still parks on the failed-event handler, and the

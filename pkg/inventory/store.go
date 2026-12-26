@@ -1,10 +1,10 @@
 // Persistent store for the observable asset registry.
 //
-// The production home of the table DDL is migration
-// 0022_inventory_assets (migrations/ and pkg/migrate/migrations/);
+// The production home of the table DDL is the consolidated baseline
+// (0001_init, mirrored in migrations/ and pkg/migrate/migrations/);
 // EnsureSchema below is the idempotent bootstrap for SPI and test stands
-// and is a no-op once the migration has run (its DDL mirrors migration
-// 0022 plus IF NOT EXISTS) — the same posture as pkg/secevents.
+// and is a no-op once the baseline has run (its DDL mirrors the baseline
+// table plus IF NOT EXISTS) — the same posture as pkg/secevents.
 //
 // Import semantics: UpsertAssets classifies every row of one import batch
 // atomically (single transaction) into created/updated/unchanged — the

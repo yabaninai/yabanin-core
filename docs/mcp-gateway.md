@@ -472,7 +472,8 @@ resolver cache invalidates immediately.
   (`secret_last4`, `has_secret`) — no API response can carry the plaintext
   or the ciphertext, and no struct field could hold it.
 - Secrets are encrypted at rest with the `enc:`-prefixed envelope
-  (`pkg/encryption`, BYOK parity, migration `0007` tables). Writes are
+  (`pkg/encryption`, BYOK parity, credential tables shipped in the
+  `0001_init` baseline). Writes are
   fail-closed: without a configured encryptor the write is refused — a
   missing encryption config can never silently downgrade to plaintext.
 - Every operation runs in one transaction whose `app.current_org` GUC is

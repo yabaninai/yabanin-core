@@ -127,7 +127,7 @@ the contract leaf starts from zero schema:
 - **No producer; new contract leaf required.** The migrations contain no
   attempt/span table; the only attempt columns are the request summary
   scalars `attempt_count`/`retry_count`
-  (migrations/0001_init.up.sql:1734-1735), written as event totals and
+  (migrations/0001_init.up.sql:1836-1837), written as event totals and
   persisted as nullable pointers (full evidence chain in
   `field-matrix.md` §(d) item 1; nullable pointers at
   pkg/adminstore/request_detail.go:163-168).
@@ -277,14 +277,14 @@ the VISUALIZERS contract work section requires.
   (dependency neighborhood), V18 (icicle spans). Today: request detail serves
   per-request occurrences `seq`/`call_id`/`tool_name`/`arguments`
   (pkg/adminstore/request_detail.go:20-26, :176, :321-333) from
-  `tool_call_invocations` (migrations/0001_init.up.sql:2057-2066) whose only
+  `tool_call_invocations` (migrations/0001_init.up.sql:2161-2171) whose only
   timing is `created_at`; the cross-request surface is the default-30-day
   aggregate report `GET /api/organizations/{id}/tool-calls` (route
   services/admin/handlers/router_analytics.go:60;
   handler services/admin/handlers/request_list.go:395 — default 30 days,
   `days` query-param override at :400-403; wire
   web/dashboard/src/api/requests.ts:89-110) over `tool_calls`
-  (migrations/0001_init.up.sql:2087-2096) which adds `task_id`/`model_used`.
+  (migrations/0001_init.up.sql:2192-2201) which adds `task_id`/`model_used`.
   No outcome/status or duration column exists anywhere; no request-list
   filter selects by tool name (filter vocabulary at
   services/admin/handlers/request_list.go:229-256). Tool rows exist only

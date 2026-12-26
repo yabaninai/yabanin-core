@@ -23,7 +23,7 @@ const dimensionalCSVInsertSQL = `INSERT INTO public.dimensional_components (
 	$15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`
 
 // DimensionalCSVIdentityConflictError identifies only collisions on the
-// migration 0038 CSV identity index; primary-key collisions remain raw errors.
+// CSV identity unique index; primary-key collisions remain raw errors.
 type DimensionalCSVIdentityConflictError struct {
 	TenantID   string
 	Meter      string

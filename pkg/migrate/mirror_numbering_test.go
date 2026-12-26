@@ -103,39 +103,19 @@ func scanEmbeddedNumbering(t *testing.T) numberingScan {
 	return scan
 }
 
-// reservedGaps holds version slots deliberately absent from the embedded set
-// because a parallel delivery in the same fleet window claimed them first.
-// History: 0018_approval_operations forced the 0018→0019 renumbering and
-// 0020_mcp_grant_actions took 0020 against both pending heads; 0019 closed
-// that era and the reservation list drained at 0001..0021.
+// reservedGaps holds version slots deliberately absent from the embedded set.
+// The shipped set is the single 0001_init pair with no reservation: there is
+// no shipped numbering history behind it, and the next migration takes 0002.
 //
-// Window through head 0029: slot 0023 alone is claimed outside this
-// tree's embedded set —
-//   - 0023: permanently reserved unused (convergence rule: no delivery
-//     may take it).
-//
-// 0022 is present in the embedded set (inventory assets); its former
-// reservation was deleted when the migration entered this tree, per the
-// rule below. The same holds for 0025 (data classification taxonomies,
-// present via e04p01a) and 0024 (fleet registry, E03-P01, present via
-// e03p01b): present in the embedded set, former reservations deleted
-// on entry.
-//
-// When a reserved migration promotes into this tree, delete its entry here
-// in the same change (an entry whose version IS present would mask nothing —
-// the contiguity walk only consults reservedGaps for absent slots — but a
-// stale entry after promotion is dead prose).
 // The exception mechanism stays as the tripwire: a version absent from
 // the embedded set WITHOUT a reservation here still fails the contiguity
 // check — the exception is fixed in code, never assumed silently.
-var reservedGaps = map[string]string{
-	"0023": "permanently reserved unused (ebetaplan3b review2 convergence rule); no delivery may claim 0023",
-}
+var reservedGaps = map[string]string{}
 
 // TestMigrationNumberingContiguousFrom0001 — the numbering discipline the
 // README pins: one unbroken 0001..head sequence, so "next free = head+1" is
-// unambiguous and the shared set applied by fresh install and the stamp-1
-// upgrade cohort is the same 0002..head range in both stories.
+// unambiguous and the set applied by a fresh install is exactly the shipped
+// sequence with no hidden slots.
 func TestMigrationNumberingContiguousFrom0001(t *testing.T) {
 	scan := scanEmbeddedNumbering(t)
 	if len(scan.violations) > 0 {
@@ -176,8 +156,8 @@ type numberingContract struct {
 
 // The two English README anchors state the numbering contract:
 //
-//   - Next available migration number: **0016**. …
-//   - Current embedded head: **0015** (`delegation_ttl_bound`, …)
+//   - Next available migration number: **0002**. …
+//   - Current embedded head: **0001** (`init`, …)
 var readmeNextFreeRe = regexp.MustCompile(`Next available migration number: \*\*(\d{4})\*\*`)
 var readmeHeadRe = regexp.MustCompile(`Current embedded head: \*\*(\d{4})\*\* \(\x60([a-z0-9_]+)\x60`)
 
@@ -257,7 +237,11 @@ func TestNumberingContractCheckDetectsDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("head version %q must be numeric: %v", head, err)
 	}
-	wrong := numberingContract{headVersion: "0001", headName: "init", nextFree: fmt.Sprintf("%04d", headNumber+2)}
+	wrong := numberingContract{
+		headVersion: fmt.Sprintf("%04d", headNumber+1),
+		headName:    scan.stems[head] + "_renamed",
+		nextFree:    fmt.Sprintf("%04d", headNumber+2),
+	}
 	bad := contractMismatches(wrong, scan)
 	joined := strings.Join(bad, "; ")
 	for _, claim := range []string{"head version", "head name", "next free"} {

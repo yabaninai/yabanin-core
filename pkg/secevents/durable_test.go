@@ -1,15 +1,18 @@
 package secevents
 
-// E06-P01 W01-C01 (Trigger ②): the WRITER half of the 0026 posture, landed
-// in the same change as the RLS migration and the first production reader
+// E06-P01 W01-C01 (Trigger ②): the WRITER half of the shipped tenant
+// boundary posture, landed with the RLS DDL and the first production reader
 // (pkg/inbox). Three pins:
 //   - SQL shape (always on, no DB): the writer GUC-pin law — durablePinSQL
 //     (transaction-local set_config), durableNeedsPinSQL (bypass roles skip
 //     the pin: for them it is inert residue) and the exactly-once INSERT.
-//   - mirror pin (always on, no DB): migration 0026 up/down are the W04 §5.1
-//     decision DDL verbatim (formatting-insensitive), so the tenant
-//     boundary can never drift from the decided one.
-//   - battery (Docker, real stand): the sink under the REAL 0026 policy on
+//   - mirror pin (always on, no DB): the baseline 0001_init.up.sql carries
+//     the W04 §5.1 decision DDL verbatim (formatting-insensitive), so the
+//     tenant boundary can never drift from the decided one. The down side
+//     of the squashed set has no per-object counterpart: 0001_init.down.sql
+//     is a full schema reset (DROP TABLE ... CASCADE), covered by the
+//     migration set's down-side guards rather than a W04 mirror.
+//   - battery (Docker, real stand): the sink under the REAL shipped policy on
 //     public.secevents_documents with the real yabanin_app role — insert,
 //     exactly-once redelivery, cross-org write rejection from the policy's
 //     WITH CHECK arm, pin locality under the app posture, and NO GUC
@@ -23,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,28 +71,36 @@ func TestDurableWriterLeavesNoGUCResidueOnBypassSessions(t *testing.T) {
 	assert.Nil(t, guc, "a bypass write must leave the GUC truly unset — not even the '' placeholder")
 }
 
-// w04DecisionRlsUp/Down are the W04-readpath-decision.md §5.1 DDL,
-// verbatim — the source the migration files must mirror.
+// w04DecisionRlsUp is the W04-readpath-decision.md §5.1 DDL, verbatim —
+// the source the shipped baseline must mirror. The decision's reverse DDL
+// has no per-object home in the squashed set: 0001_init.down.sql resets the
+// whole schema (DROP TABLE ... CASCADE), so only the up side is mirrored.
 const w04DecisionRlsUp = `ALTER TABLE public.secevents_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.secevents_documents FORCE ROW LEVEL SECURITY;
 CREATE POLICY org_isolation ON public.secevents_documents
   USING (org_id = NULLIF(current_setting('app.current_org', true), ''))
   WITH CHECK (org_id = NULLIF(current_setting('app.current_org', true), ''))`
 
-const w04DecisionRlsDown = `DROP POLICY org_isolation ON public.secevents_documents;
-ALTER TABLE public.secevents_documents NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE public.secevents_documents DISABLE ROW LEVEL SECURITY`
+// baselineMigrationUp reads the squashed baseline up migration — the
+// production home of the secevents DDL (same resolution as the other
+// mirror pins).
+func baselineMigrationUp(t *testing.T) string {
+	t.Helper()
+	raw, err := fs.ReadFile(os.DirFS("../../migrations"), "0001_init.up.sql")
+	require.NoError(t, err, "migrations/0001_init.up.sql must exist next to the secevents DDL homes")
+	return string(raw)
+}
 
-func TestMigration0026MirrorsW04DecisionRLS(t *testing.T) {
-	root := os.DirFS("../../migrations") // same resolution as the 0021 mirror pin
-	up, err := fs.ReadFile(root, "0026_secevents_documents_rls.up.sql")
-	require.NoError(t, err, "migrations/0026_secevents_documents_rls.up.sql must exist")
-	assert.Equal(t, normalizeDDL(w04DecisionRlsUp), normalizeDDL(string(up)),
-		"migration 0026 up must be the W04 §5.1 decision DDL verbatim (formatting-insensitive)")
-	down, err := fs.ReadFile(root, "0026_secevents_documents_rls.down.sql")
-	require.NoError(t, err, "migrations/0026_secevents_documents_rls.down.sql must exist")
-	assert.Equal(t, normalizeDDL(w04DecisionRlsDown), normalizeDDL(string(down)),
-		"migration 0026 down must be the W04 §5.1 reverse DDL verbatim")
+func TestBaselineSeceventsRLSMirrorsW04Decision(t *testing.T) {
+	norm := normalizeDDL(baselineMigrationUp(t))
+	for _, stmt := range strings.Split(w04DecisionRlsUp, ";") {
+		want := strings.TrimSpace(stmt)
+		if want == "" {
+			continue
+		}
+		assert.Contains(t, norm, normalizeDDL(want),
+			"the shipped baseline must carry the W04 §5.1 decision DDL verbatim (formatting-insensitive)")
+	}
 }
 
 func TestDurableSinkAppPostureUnderRLS(t *testing.T) {

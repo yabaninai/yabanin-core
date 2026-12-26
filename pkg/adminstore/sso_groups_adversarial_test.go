@@ -38,7 +38,7 @@ func TestResolveSSORole_AdversarialEdges(t *testing.T) {
 	})
 
 	t.Run("corrupted empty-role grant alone stays a no-op grant decision", func(t *testing.T) {
-		// migration-0012 permits a grant row with a NULL role (only
+		// The shipped schema permits a grant row with a NULL role (only
 		// non-NULL is CHECKed); ListSSOGroupRoleRules surfaces it as Role "".
 		// The resolver reports the match with the empty role — the ROLE
 		// VALIDITY gate is the store's write path (SetSSOGrantedRole), which

@@ -53,7 +53,7 @@ var (
 	// carrier row in the org, so no physical row can be bound or resolved.
 	ErrRequestPayloadGrantTargetMissing = errors.New("request payload grant target missing")
 	// ErrRequestPayloadGrantTargetAmbiguous indicates several physical rows
-	// carry the correlation (legitimate per 0028), so no single row may be
+	// carry the correlation (legitimate under the baseline row-identity contract), so no single row may be
 	// addressed by the grant: fail closed.
 	ErrRequestPayloadGrantTargetAmbiguous = errors.New("request payload grant target ambiguous")
 )
@@ -139,8 +139,8 @@ func reserveRequestGrantIssuance(ctx context.Context, tx auditTx, orgID, request
 }
 
 // resolveRequestPayloadGrantTarget binds a new grant to exactly one physical
-// request_logs row: the client correlation alone is not row identity (0028
-// allows two invocations to share it), so issuance resolves the carrier
+// request_logs row: the client correlation alone is not row identity (two
+// invocations may share it), so issuance resolves the carrier
 // inside the same locked transaction and refuses fail-closed when the
 // target is gone or ambiguous rather than minting an addressable-wider
 // grant.

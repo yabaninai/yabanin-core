@@ -8,7 +8,7 @@ package adminstore
 // closes both gaps with a single-row durable record plus a transactional
 // materialization:
 //
-//   - migration 0019 adds rates_catalog_state (id = 1 CHECK): the active
+//   - rates_catalog_state (id = 1 CHECK): the active
 //     pack bytes plus their provenance (catalog version/digest, pack
 //     SHA256, operator, instant). Active-of-record = that row when it
 //     exists, else the committed bundled pack;

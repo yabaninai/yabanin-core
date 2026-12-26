@@ -56,7 +56,7 @@ func dimensionalCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 // an independent write path, so the store's lineage gate resolves against
 // rows it did not write itself. The quantity stays NULL: unknown precision
 // carries no quantity — the store's Go validation rejects that combination
-// before any SQL runs (0035's CHECK constraints do not enforce it), the
+// before any SQL runs (the shipped CHECK constraints do not enforce it), the
 // rule the fixtures themselves must honor.
 func dimensionalSeedCandidate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgID, tenantID, eventID, meter, unit string) {
 	t.Helper()
@@ -1003,7 +1003,7 @@ func TestDimensionalComponents_CorrectionLineage_Integration(t *testing.T) {
 	require.Equal(t, "comp-co2-unknown", got[0].CorrectsComponentID, "the chain link stores the explicit reference")
 
 	// Legacy fail-closed on real rows: stripping the stored binding by raw
-	// SQL (a pre-0036 row the single-candidate backfill could not resolve)
+	// SQL (a row whose reference no stored predecessor resolves)
 	// leaves the exact replay unverifiable — the store refuses it loudly
 	// instead of re-resolving lineage or deduping silently.
 	_, err = pool.Exec(ctx,

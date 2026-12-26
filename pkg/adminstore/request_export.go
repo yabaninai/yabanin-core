@@ -152,7 +152,7 @@ func processExportCandidate(ctx context.Context, detail requestExportDetail, org
 // cap, and boundary semantics stay unit-testable without a live database.
 //
 // Row identity is EXACT: the client-supplied request id is a correlation
-// field only (0028) — two legitimate invocations may share it, each billing
+// field only — two legitimate invocations may share it, each billing
 // and logging as its own request_logs row — so the walk addresses every
 // detail by the immutable row key the list selected and emits each physical
 // row independently.

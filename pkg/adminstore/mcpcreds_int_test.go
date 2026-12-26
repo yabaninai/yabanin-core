@@ -3,7 +3,7 @@ package adminstore
 // Integration tests against the disposable, fully migrated Postgres
 // stand (testcontainers). Covers: server-level CRUD + rotation + encryption
 // at rest, per-user grant ceiling + statuses, RLS org isolation for BOTH
-// tables (two orgs, application posture), the 0007 up/down pair, orphaning
+// tables (two orgs, application posture), the baseline up/down pair, orphaning
 // on kind change, and the plan's readiness criterion: a dump of the
 // credential tables contains no plaintext secret material.
 
@@ -467,8 +467,8 @@ func seedAgentOnly(t *testing.T, pool *pgxpool.Pool, orgID string) string {
 	return agentID
 }
 
-// TestMCPUserCredential_PKCEVerifier_Integration (N05-P02-T03, RFC 7636 +
-// migration 0017): the pending row carries the encrypted verifier, the
+// TestMCPUserCredential_PKCEVerifier_Integration (N05-P02-T03, RFC 7636):
+// the pending row carries the encrypted verifier, the
 // consume is single-use (cleared in the same statement), org B cannot
 // touch org A's verifier (org scope), and nothing plaintext lands at rest.
 func TestMCPUserCredential_PKCEVerifier_Integration(t *testing.T) {
@@ -506,7 +506,7 @@ func TestMCPUserCredential_PKCEVerifier_Integration(t *testing.T) {
 		fx.orgA, fx.serverA, fx.agentA).Scan(&present))
 	assert.False(t, present, "the verifier is single-use")
 
-	// Second consume (and pre-0017 rows): ok=false, no error.
+	// Second consume (and verifier-less rows): ok=false, no error.
 	_, ok, err = fx.store.ConsumeMCPUserCredVerifier(ctx, fx.orgA, fx.serverA, fx.agentA)
 	require.NoError(t, err)
 	assert.False(t, ok)

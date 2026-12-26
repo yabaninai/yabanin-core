@@ -13,14 +13,13 @@ import (
 	"github.com/google/uuid"
 )
 
-// (migration 0012_scim).
-//
-// ISOLATION POSTURE — NO RLS, org predicate in every query. Both tables are
-// platform objects with the org bound in the row (migration 0012 header
-// documents the full rationale): the bearer-auth lookup resolves the org
-// FROM the token hash, so an app.current_org-gated RLS policy (which hides
-// every row while the GUC is unset — production connections start fresh,
-// migration 0002) would make token authentication impossible. The explicit
+// SCIM provisioning storage (scim_tokens, scim_identities — shipped in the
+// baseline; these are platform tables without RLS). Both tables
+// are platform objects with the org bound in the row (the ISOLATION POSTURE
+// below documents the full rationale): the bearer-auth lookup resolves the
+// org FROM the token hash, so an app.current_org-gated RLS policy (which hides
+// every row while the GUC is unset — production connections start fresh)
+// would make token authentication impossible. The explicit
 // `org_id = $n` predicate in EVERY query below is the primary isolation
 // layer (same discipline as member_invites.go: "correct under any role");
 // the handler tests and the DB-gated integration tests assert it.

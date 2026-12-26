@@ -26,7 +26,7 @@ func certificateCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 }
 
 // requireSameCertificate pins that two answers state one stored record.
-// issued_at and retired_at are timestamptz columns (0043): the carrier keeps
+// issued_at and retired_at are timestamptz columns (shipped in the baseline): the carrier keeps
 // the instant and no zone, and a row read back carries the decoding client's
 // location, so the instants compare by Equal and never by struct identity.
 func requireSameCertificate(t *testing.T, want, got dimensions.CarbonCreditCertificate) {

@@ -6,8 +6,8 @@
 #      services, published ports bind 127.0.0.1 only
 #   S2 canonical seed + documented first request (smoke.sh) on the clean stack
 #   S3 empty DB: every embedded migration applied on the fresh volume,
-#     against the pinned schema contract (head 0045, 44 pairs, 0023
-#     reserved) — never a derived max()/count
+#     against the pinned schema contract (head 0001, one up/down pair)
+#     — never a derived max()/count
 #   S3b/S3c managed beta views (frozen): exactly the seven views with
 #     content-minimized columns; per-org values pinned independently
 #     (fixture 3 requests/1 error, DAU 3/3, ttfq 90s, byok provider,
@@ -77,10 +77,10 @@ fail() { echo "REGRESSION FAIL: $*" >&2; exit 1; }
 step() { printf '\n=== %s ===\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 
-# Pin the expected set independently of both SQL trees. Version 0023 stays reserved.
-SCHEMA_HEAD=45
-SCHEMA_UP_SET=$(printf '%04d ' {1..22} {24..45})
-SCHEMA_UP_SET=${SCHEMA_UP_SET% }
+# Pin the expected set independently of both SQL trees: the shipped set is
+# the single 0001_init pair, and the next migration takes 0002.
+SCHEMA_HEAD=1
+SCHEMA_UP_SET="0001"
 
 python3 scripts/quickstart/check_schema.py "$SCHEMA_HEAD" "$SCHEMA_UP_SET"
 if [[ $# == 1 && $1 == --check-schema-only ]]; then
@@ -649,7 +649,7 @@ downs=$(migration_versions down)
 dbver=$(dbq "SELECT version FROM schema_migrations")
 dirty=$(dbq "SELECT dirty FROM schema_migrations")
 viol=$(schema_contract_violations "$dbver" "$dirty" "$ups" "$downs")
-[[ -z "$viol" ]] || fail "S3: schema contract violated (pinned head $SCHEMA_HEAD, 44 pairs, 0023 reserved): $viol"
+[[ -z "$viol" ]] || fail "S3: schema contract violated (pinned head $SCHEMA_HEAD, one pair 0001_init): $viol"
 counts=$(dbq "SELECT (SELECT count(*) FROM organizations)||'/'||(SELECT count(*) FROM api_keys)||'/'||(SELECT count(*) FROM admin_users)")
 [[ "$counts" == "1/1/1" ]] || fail "S3: seeded counts $counts != 1/1/1"
 credits=$(dbq "SELECT count(*) FROM org_credits WHERE balance_cents > 0")
@@ -659,11 +659,11 @@ credits=$(dbq "SELECT count(*) FROM org_credits WHERE balance_cents > 0")
 # the pinned check above could pass vacuously.
 neg_head=$(schema_contract_violations 28 f "$ups" "$downs")
 [[ "$neg_head" == *"28 != pinned head $SCHEMA_HEAD"* ]] || fail "S3: oracle missed lowered head: $neg_head"
-neg_missing=$(schema_contract_violations "$dbver" f "${SCHEMA_UP_SET% *}" "$downs")
+neg_missing=$(schema_contract_violations "$dbver" f "" "$downs")
 [[ "$neg_missing" == *"up set mismatch"* ]] || fail "S3: oracle missed missing head migration: $neg_missing"
 neg_dirty=$(schema_contract_violations "$dbver" t "$ups" "$downs")
 [[ "$neg_dirty" == *"dirty=t"* ]] || fail "S3: oracle missed dirty schema_migrations: $neg_dirty"
-note "schema head=$dbver (pinned $SCHEMA_HEAD), dirty=f, 44 up/down pairs (0023 reserved); oracle catches lowered head / missing head migration / dirty"
+note "schema head=$dbver (pinned $SCHEMA_HEAD), dirty=f, one up/down pair (0001_init); oracle catches lowered head / missing head migration / dirty"
 
 # --- S3b managed beta views: seven names, content-minimized columns,
 # frozen per-org values, app-role reads (expectations pinned, never
@@ -1058,7 +1058,7 @@ downs=$(migration_versions down)
 dbver=$(idbq "SELECT version FROM schema_migrations")
 dirty=$(idbq "SELECT dirty FROM schema_migrations")
 viol=$(schema_contract_violations "$dbver" "$dirty" "$ups" "$downs")
-[[ -z "$viol" ]] || fail "S9: schema contract violated on the empty DB (pinned head $SCHEMA_HEAD, 44 pairs, 0023 reserved): $viol"
+[[ -z "$viol" ]] || fail "S9: schema contract violated on the empty DB (pinned head $SCHEMA_HEAD, one pair 0001_init): $viol"
 counts=$(idbq "SELECT (SELECT count(*) FROM organizations)||'/'||(SELECT count(*) FROM api_keys)||'/'||(SELECT count(*) FROM admin_users)")
 [[ "$counts" == "0/0/0" ]] || fail "S9: wiped DB not empty: $counts"
 empty_code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" \

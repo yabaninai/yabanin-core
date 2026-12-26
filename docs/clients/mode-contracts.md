@@ -65,7 +65,7 @@ Codex's ChatGPT-OAuth login is explicitly not a gateway auth path
 - Capability flags: personal keys mint with `can_mint_sessions=false` and
   `can_read_usage=false` — the insert does not set them
   (`pkg/adminstore/developers.go:192`) and the columns default false
-  (`migrations/0001_init.up.sql:393-394`). Only an org admin holding
+  (`migrations/0001_init.up.sql:487-488`). Only an org admin holding
   `keys.manage` can flip the flags afterwards via the CAS surface
   (`services/admin/handlers/api_key_labels.go:95`; grant row
   `docs/ui-grant-scope-matrix.md:78`).
@@ -224,7 +224,7 @@ are issuance (admin, not portal), the managed capability flags, and optional
   (gate `services/admin/handlers/router_keys.go:16`, POST `:18`; store insert
   `pkg/adminstore/keys.go:17`; grant row `docs/ui-grant-scope-matrix.md:78`).
 - `can_mint_sessions` / `can_read_usage` start false (column defaults,
-  `migrations/0001_init.up.sql:393-394`) and are set only through the
+  `migrations/0001_init.up.sql:487-488`) and are set only through the
   admin CAS surface (`services/admin/handlers/api_key_labels.go:95`).
 - Optional `ybs_` session children (`pkg/auth/sessionkeys.go:10`): minted by
   the parent over `/v1/yabanin/session-keys` (`pkg/gateway/gateway.go:1980`),

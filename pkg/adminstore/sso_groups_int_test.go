@@ -1,7 +1,7 @@
 package adminstore
 
 // DB-gated integration coverage for the SSO group→role mapping storage
-// (migration 0012): rule CRUD upsert semantics, org-scoped rule visibility,
+// (sso_group_role_rules): rule CRUD upsert semantics, org-scoped rule visibility,
 // cross-org isolation, and the provenance upsert/clear lifecycle. Requires a
 // live Postgres via pkg/testdb (skipped in plain `go test ./...` runs).
 

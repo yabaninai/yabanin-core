@@ -2,15 +2,16 @@
 
 package migrate
 
-// 0042_dimensional_methods lifecycle audit on a disposable database
-// (Docker/testcontainers, same gate as TestRun_UpDownUpCycle):
-//   - the up adds the method table with its FORCE RLS posture, its named
-//     organization foreign key and the input-binding column on
-//     dimensional_components,
-//   - the down to 0041 removes both and keeps every component quantity,
-//   - the re-upgrade restores empty structure, and a constrained login sees
-//     method rows only inside its organization and binds method_inputs only
-//     there.
+// dimensional_methods final-shape audit on a disposable database
+// (Docker/testcontainers, same gate as the other dimensional audits):
+//   - the squashed baseline installs the method table with its FORCE RLS
+//     posture, its named organization foreign key and the input-binding
+//     column on dimensional_components,
+//   - a constrained login sees method rows only inside its organization and
+//     binds method_inputs only there.
+//
+// The shipped set is the single baseline pair with no below-head target:
+// the final shape below is what a fresh install gets.
 
 import (
 	"bytes"
@@ -32,9 +33,9 @@ const methodCycleDocument = `{"method_id":"usage.credits"}`
 const methodBindCycle = `UPDATE dimensional_components SET method_inputs = $2::jsonb
 	WHERE org_id = $1 AND tenant_id = $3 AND event_id = $4 AND component_id = $5 AND method_inputs IS NULL`
 
-// TestRun_DimensionalMethodsUpDownReupgrade runs the 0042 cycle against a
-// fresh container.
-func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
+// TestRun_DimensionalMethodsFinalShape pins the baseline's dimensional_methods
+// posture against a fresh container.
+func TestRun_DimensionalMethodsFinalShape(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -43,7 +44,7 @@ func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
 		testpostgres.WithUsername("postgres"),
 		testpostgres.WithPassword("postgres"),
 	)
-	require.NoError(t, err, "docker/testcontainers must be available for the 0042 cycle audit")
+	require.NoError(t, err, "docker/testcontainers must be available for the dimensional_methods final-shape audit")
 	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 	connStr := dimensional0038Connection(t, ctx, container)
 	p := mustPool(t, connStr)
@@ -51,9 +52,9 @@ func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
 
 	up1, err := Run(ctx, connStr, "sg")
 	require.NoError(t, err, "initial upgrade should apply the full schema")
-	require.EqualValues(t, 45, up1.Version, "the fresh install must land at the current head")
+	require.EqualValues(t, int64(jointScenario.headVersion), up1.Version, "the fresh install must land at the current head")
 	requireTableExists(t, connStr, "dimensional_methods")
-	requireMethodColumn(t, ctx, p, true)
+	requireMethodColumn(t, ctx, p)
 	requireMethodForeignKeyNamed(t, ctx, p)
 	var rowLevel, forced bool
 	require.NoError(t, p.QueryRow(ctx, `SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'dimensional_methods'`).Scan(&rowLevel, &forced))
@@ -91,47 +92,19 @@ func TestRun_DimensionalMethodsUpDownReupgrade(t *testing.T) {
 	probe := methodRLSProbe(t, ctx, p, connStr)
 	requireMethodRowsScopedToOrganization(t, ctx, probe, orgID)
 	requireMethodBindScopedToOrganization(t, ctx, probe, orgID)
-
-	// Down to 0041: methods and input bindings are gone, quantities stay.
-	down1, err := Down(ctx, connStr, "sg", 41)
-	require.NoError(t, err, "downgrade to 0041 should succeed")
-	require.EqualValues(t, 41, down1.Version)
-	requireTableMissing(t, ctx, p, "dimensional_methods", "the 0042 down must drop the method table")
-	requireMethodColumn(t, ctx, p, false)
-	var afterDown string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT quantity_text FROM dimensional_components WHERE component_id = 'comp-cycle'`).Scan(&afterDown))
-	require.Equal(t, quantity, afterDown, "a downgrade must keep component quantities")
-
-	up2, err := Run(ctx, connStr, "sg")
-	require.NoError(t, err, "re-upgrade should succeed")
-	require.EqualValues(t, 45, up2.Version)
-	requireTableExists(t, connStr, "dimensional_methods")
-	requireMethodColumn(t, ctx, p, true)
-	var methods int64
-	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM dimensional_methods`).Scan(&methods))
-	require.Zero(t, methods, "a down never restores data")
-	var binding *string
-	require.NoError(t, p.QueryRow(ctx,
-		`SELECT method_inputs::text FROM dimensional_components WHERE component_id = 'comp-cycle'`).Scan(&binding))
-	require.Nil(t, binding, "the restored column starts unbound; documents already admitted are not re-bound")
 }
 
-// requireMethodColumn asserts whether dimensional_components carries the
-// 0042 input-binding column.
-func requireMethodColumn(t *testing.T, ctx context.Context, p *pgxpool.Pool, present bool) {
+// requireMethodColumn asserts dimensional_components carries the
+// input-binding column.
+func requireMethodColumn(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
 	t.Helper()
 	var n int
 	require.NoError(t, p.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'dimensional_components' AND column_name = 'method_inputs'`).Scan(&n))
-	if present {
-		require.Equal(t, 1, n, "method_inputs should exist")
-		return
-	}
-	require.Zero(t, n, "the 0042 down must drop method_inputs")
+	require.Equal(t, 1, n, "method_inputs should exist")
 }
 
 // requireMethodForeignKeyNamed pins the organization foreign key to the
-// name its sibling tables (0035, 0037) give theirs.
+// name its sibling dimensional tables give theirs.
 func requireMethodForeignKeyNamed(t *testing.T, ctx context.Context, p *pgxpool.Pool) {
 	t.Helper()
 	var n int

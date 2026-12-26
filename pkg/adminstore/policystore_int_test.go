@@ -4,7 +4,7 @@ package adminstore
 // stand (testcontainers). Covers: policy CRUD round-trip (versions,
 // activation, attachments), per-org name uniqueness, up/down migration
 // cleanliness, org RLS isolation (a foreign org sees nothing — the
-// 0002/0007 posture with the app.current_org GUC), and the version-key bump
+// baseline posture with the app.current_org GUC), and the version-key bump
 // contract (store → bumper on every mutation; Redis round-trip against a
 // real container, no miniredis in this repo).
 

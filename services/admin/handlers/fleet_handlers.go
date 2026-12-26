@@ -26,7 +26,7 @@ import (
 // org_id is the LICENSE org coordinate (TEXT, identity-model §3 — the
 // coordinate enrollments and heartbeats are signed for), not an
 // adminstore uuid; the path carries it verbatim and the store's RLS
-// scope (migration 0024) is the same coordinate. GET-only on purpose:
+// scope is the same coordinate. GET-only on purpose:
 // mutations do not exist on this plane («N/A мутаций»); enrollment,
 // heartbeats and revocation flow through their own signed seams.
 //

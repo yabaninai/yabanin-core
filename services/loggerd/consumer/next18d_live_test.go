@@ -26,9 +26,9 @@ import (
 // state.
 //
 // The §13 reservation schema (budget_allowances, reserved columns,
-// session_spend, allowance_id, reservations_mode) lands with NEXT-18a's
-// 0023 migration; the fixture applies the same idempotent DDL block so the
-// tests run before and after that merge.
+// session_spend, allowance_id, reservations_mode) ships in the baseline;
+// the fixture applies the same idempotent DDL block so the tests run on
+// any stand state.
 
 const (
 	n18dOrg       = "181d0000-0000-4000-8000-00000000000a"
@@ -61,7 +61,7 @@ func newNext18dEnv(t *testing.T) (context.Context, *pgxpool.Pool, *redis.Client)
 
 // applyConsumerReservationFixture mirrors the §13 schema block (ADR-0001
 // rev. 3) for the consumer-package live tests. Idempotent additive DDL —
-// a no-op once NEXT-18a's 0023 migration is applied by the runner.
+// a no-op once the baseline is applied by the runner.
 func applyConsumerReservationFixture(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(ctx, `
@@ -107,12 +107,11 @@ func applyConsumerReservationFixture(ctx context.Context, t *testing.T, pool *pg
 		                          CHECK (reservations_mode IN ('off','shadow','enforce')),
 		                          ADD COLUMN IF NOT EXISTS default_output_cap_tokens integer CHECK (default_output_cap_tokens > 0)`)
 	require.NoError(t, err)
-	// The production usage idempotency domains (migration 0028). The
-	// pre-0029 global request-id index was contracted away by 0029 and
-	// must NOT be re-created: invocation rows legitimately share one
-	// client request id, so the global domain would reject them. On the
-	// migrated stand both indexes already exist; the idempotent creates
-	// are stand hygiene only.
+	// The production usage idempotency domains. The superseded global
+	// request-id index must NOT be re-created: invocation rows legitimately
+	// share one client request id, so the global domain would reject them.
+	// On the migrated stand both shipped indexes already exist; the
+	// idempotent creates are stand hygiene only.
 	_, err = pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_legacy
 		ON credit_transactions (request_id)
 		WHERE request_id IS NOT NULL AND invocation_id IS NULL AND type = 'usage'`)

@@ -425,7 +425,7 @@ func (o *PolicyDecisionHandlers) parseDecisionFilters(w http.ResponseWriter, r *
 	}
 	if p := r.URL.Query().Get("policy_version"); p != "" {
 		// Review F1 (2026-11-01): parse in the int32 range, not full int
-		// width. The store column is integer (migration 0001) and pgx v5.10
+		// width. The store column is integer and pgx v5.10
 		// binds a wider Go int through its int4 encoder, which HARD-ERRORS on
 		// values past 2^31-1 (pgtype/int.go:745 "is greater than maximum
 		// value for int4") — a full-width Atoi turned e.g. 99999999999999

@@ -24,9 +24,10 @@ import (
 // setupSettlementStand builds this corpus's illustrative interim posture
 // inside an isolated fixture schema (setupFixtureDB hands each test one):
 // the setupTestTables base shape plus the original global usage index
-// (uniq_credit_transactions_usage_request_id, migration 0001) that 0029
-// contracts away on the real stand — the durable request-identity backstop
-// this corpus pins. None of that DDL can reach the public migrated schema.
+// (uniq_credit_transactions_usage_request_id) that the shipped baseline's
+// domain-split unique scopes supersede on the real stand — the durable
+// request-identity backstop this corpus pins. None of that DDL can reach
+// the public migrated schema.
 func setupSettlementStand(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	setupTestTables(ctx, t, pool)

@@ -258,8 +258,8 @@ also matches the value-binding pair contract (its event id differs; meter
 and unit agree): missing, ambiguous, cross-tenant and pair-incompatible
 references are typed rejections that persist nothing, so correction chains
 stay explicit and append-only. On acceptance the store binds the resolved
-predecessor's event id on the stored row (`corrects_event_id`, migration
-0036): lineage is decided once at admission, a replay's dedup verdict rides
+predecessor's event id on the stored row (`corrects_event_id`, shipped in the
+`0001_init` baseline): lineage is decided once at admission, a replay's dedup verdict rides
 that stored binding — later predecessors with the same component id cannot
 orphan or re-point an accepted correction, and a replay never re-resolves —
 while a row whose reference could not be resolved (ambiguous legacy data)
@@ -289,8 +289,8 @@ Missing and unauthorized reports both return `404`. The optional
 page number does not change the saved filters; attempts to override filters
 are rejected. Gateway and agent keys are not admin sessions.
 
-Migration 0044 adds only the report definition table; apply it before running the
-new admin service. There is no backfill and older services can ignore the table.
+The report definition table ships in the `0001_init` baseline. There is no
+backfill and older services can ignore the table.
 SQL checks the timestamp text lengths, not timestamp or window validity. The
 service validates on save and again on read. An invalid stored definition returns
 `409` without querying observations; save a valid replacement to recover.
@@ -301,7 +301,7 @@ needed: rollback drops saved reports, not observations.
 
 A calculation method is stored as data, not code: a strict JSON document
 admitted once per organization under `(method_id, version)` and stored
-verbatim with the SHA-256 of its exact bytes (migration 0042). Registering the
+verbatim with the SHA-256 of its exact bytes (`0001_init` baseline). Registering the
 same bytes again returns the same identity; different bytes for a stored
 version are refused, so a result that carries a version's digest can always
 be recomputed from that version.
@@ -427,7 +427,7 @@ factor yet, and the synthetic pack is not a verified emissions inventory.
 ### Internal eco units and carbon-credit evidence (separate ledgers)
 
 Preview3 adds two organization-scoped ledgers that share nothing with each
-other or with any accounting table (migration 0043). Neither is a balance
+other or with any accounting table (shipped in the `0001_init` baseline). Neither is a balance
 in the sense of the Units & spend cards above, and neither feeds them.
 
 **Internal eco units.** A unit version is data: a `unit` name, a `version`,
@@ -485,7 +485,8 @@ Limits: this revision provides storage and store operations only. No API
 route, dashboard or startup step registers a unit, derives a balance,
 records a certificate or moves its lifecycle yet. Certificate instants must
 be microsecond-aligned; the store refuses a finer instant rather than let
-the storage carrier truncate it. A downgrade from 0043 drops both ledgers
+the storage carrier truncate it. A schema reset through the baseline down
+migration drops both ledgers
 with their rows.
 
 Only the admin API's observation ingest and the store operations write these

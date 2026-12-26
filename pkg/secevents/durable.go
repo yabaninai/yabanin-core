@@ -16,11 +16,11 @@
 //
 // Wiring note: pkg/secevents is the additive enterprise SPI and has no
 // production caller yet (integrations plug in through the Adapter/Ingester
-// surface). The production home of the table DDL is migration
-// 0021_secevents_documents (migrations/ and pkg/migrate/migrations/);
+// surface). The production home of the table DDL is the squashed
+// 0001_init baseline (migrations/ and pkg/migrate/migrations/);
 // EnsureSchema below is the idempotent bootstrap for SPI and test stands
-// and is a no-op once the migration has run (its DDL mirrors migration
-// 0021 plus IF NOT EXISTS).
+// and is a no-op once the migration has run (its DDL mirrors the baseline
+// plus IF NOT EXISTS).
 
 package secevents
 
@@ -60,7 +60,7 @@ const durableSchemaSQL = `CREATE TABLE IF NOT EXISTS secevents_documents (
 
 // durableNeedsPinSQL reports whether the current session is actually
 // constrained by row-level security: superusers and BYPASSRLS roles bypass
-// RLS (migration 0026 posture), so a pin would be inert for them — and, on
+// RLS (the shipped FORCE RLS posture), so a pin would be inert for them — and, on
 // PostgreSQL 14+, ANY set_config of a custom GUC leaves its session
 // placeholder as ” for the rest of the connection's life (verified on the
 // PG16 stand: autocommit, in-tx and post-commit RESET variants all leave
@@ -68,14 +68,14 @@ const durableSchemaSQL = `CREATE TABLE IF NOT EXISTS secevents_documents (
 // migration/superuser posture keeps pristine GUC-less connections, and the
 // ” residue is fail-closed under the decided NULLIF policy anyway (an
 // empty binding must match nothing). Table owners WITHOUT bypass are still
-// constrained (0026 uses FORCE), and they get the pin.
+// constrained (the shipped posture uses FORCE), and they get the pin.
 const durableNeedsPinSQL = `SELECT EXISTS (
 	SELECT 1 FROM pg_roles
 	WHERE rolname = current_user AND (rolsuper OR rolbypassrls)
 ) AS bypass`
 
 // durablePinSQL is the W04 §5.2 writer GUC-pin law: bind app.current_org
-// transaction-locally so the org_isolation policy (migration 0026) admits
+// transaction-locally so the shipped org_isolation policy admits
 // the write. Inside the explicit transaction of RecordContext the is_local
 // binding is truly transaction-local — cleared at commit/rollback, never
 // carried into another org's transaction on a pooled connection.
@@ -117,7 +117,7 @@ func NewDurableSink(db DurableDB) *DurableSink {
 }
 
 // EnsureSchema creates the store table if it is missing. In production the
-// table comes from migration 0021_secevents_documents; this bootstrap is for
+// table comes from the 0001_init baseline; this bootstrap is for
 // SPI and test stands (see the package wiring note above).
 func (s *DurableSink) EnsureSchema(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, durableSchemaSQL); err != nil {
@@ -138,8 +138,8 @@ func (s *DurableSink) Record(e Event) error {
 // a request/deadline context should prefer it).
 //
 // Transaction shape (W04 §5.2): the pin — when the session needs it — and
-// the insert run in ONE transaction, so the org_isolation policy of
-// migration 0026 sees the binding at insert time and the binding cannot
+// the insert run in ONE transaction, so the shipped org_isolation policy
+// sees the binding at insert time and the binding cannot
 // outlive the write. A same-statement CTE pin was tried and rejected: on
 // PostgreSQL 14+ any set_config of a custom GUC (even transaction-local,
 // even in autocommit) leaves the GUC's session placeholder as ” on the

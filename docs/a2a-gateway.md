@@ -41,7 +41,7 @@ the payload, and `X-Yabanin-Task` tags attribute the send to a task.
 
 ## Registry
 
-`a2a_agents` (migration 0015) — org-scoped, `https://`-only URLs, `UNIQUE
+`a2a_agents` (shipped in the `0001_init` baseline) — org-scoped, `https://`-only URLs, `UNIQUE
 (org_id, name)`, **inert until enabled**. Admin CRUD (root-only,
 org-scoped):
 

@@ -9,7 +9,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// CRUD surface over migration 0027's key_rate_limits table. Enforcement
+// CRUD surface over the key_rate_limits table. Enforcement
 // lives in the gateway (pkg/gateway/ratelimit.go) behind
 // YABANIN_KEY_RATE_LIMITS (default OFF); this file owns storage, validation
 // and the per-scope effective resolution the gateway enforcer consumes.
@@ -25,7 +25,7 @@ const (
 )
 
 // Settable limit bounds. A value below one is refused (a zero limit would be
-// indistinguishable from "disabled" and blocks the 0027 CHECK too); the upper
+// indistinguishable from "disabled" and blocks the CHECK too); the upper
 // bound is a sanity cap so a fat-fingered value cannot disable the limiter
 // effectively forever.
 const (
@@ -33,7 +33,7 @@ const (
 	MaxRateLimitValue = 10_000_000
 )
 
-// KeyRateLimit is one stored rate-limit row (migration 0027). RPM counts
+// KeyRateLimit is one stored rate-limit row. RPM counts
 // requests per minute, TPM counts model tokens per minute; nil = unlimited
 // for that dimension. At least one of RPM/TPM must be set.
 type KeyRateLimit struct {

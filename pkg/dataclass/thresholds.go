@@ -17,7 +17,7 @@
 //
 // Persistence is deliberately out of scope: ThresholdReader is the
 // storage seam, and the write path (admin surface + table) belongs to
-// the wiring card — this packet's migrations stop at 0025.
+// the wiring card — the baseline ships the taxonomy table it persists to.
 package dataclass
 
 import (

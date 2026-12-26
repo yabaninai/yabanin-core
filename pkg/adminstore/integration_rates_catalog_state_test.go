@@ -3,7 +3,7 @@
 package adminstore
 
 // Real-Postgres coverage for the durable rates-catalog promotion
-//  against the squashed baseline + migration 0019:
+//  against the squashed baseline:
 //   - active-of-record anchoring (bundled → durable row → chained chain);
 //   - single-transaction atomicity (failed/refused promotion writes nothing);
 //   - advisory-lock serialization of concurrent promotions;

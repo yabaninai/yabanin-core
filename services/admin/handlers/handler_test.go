@@ -2071,7 +2071,7 @@ func (m *mockStore) ListOrgMembers(_ context.Context, orgID string) ([]*adminsto
 	return out, nil
 }
 
-// ---- N04-P01 SSO group→role mapping methods (mirrors the migration-0012
+// ---- N04-P01 SSO group→role mapping methods (mirrors the shipped
 // storage semantics: one rule per (org, group, effect), per-(org,user)
 // provenance) ----
 

@@ -1,7 +1,7 @@
 package handlers
 
 // SSO group → local-role mapping application. The org-declared
-// rules live in sso_group_role_rules (migration 0012, pkg/adminstore); this
+// rules live in sso_group_role_rules (pkg/adminstore); this
 // file owns the login-time sync: after an OIDC identity verifies, the
 // caller's org memberships are reconciled against the rules of each org they
 // already belong to.

@@ -13,9 +13,9 @@ import (
 // toolFactMatchesRow is the single association rule binding retained tool
 // facts (tc) to a physical request_logs row (rl), applied identically by
 // the list projection, the YQL tool filters and the request-count aggregate
-// (0028/0030): an invocation-bearing fact binds exactly to the row carrying
+// (the baseline row-identity rule): an invocation-bearing fact binds exactly to the row carrying
 // the same invocation identity; a NULL-invocation fact (legacy, or emitted
-// by a pre-0030 writer mode for a minted request) associates only when rl
+// by a legacy writer mode for a minted request) associates only when rl
 // is the org's unique carrier of the correlation — a correlation carried by
 // multiple rows associates its NULL facts to none of them. The carrier
 // count stays org-scoped, so the same correlation string in another org
@@ -60,10 +60,10 @@ type RequestListFilters struct {
 	// filter): when set it collapses the list to that one request.
 	RequestID string
 	// RowKey pins the shared list/count/stats/export predicate to one
-	// immutable request_logs row (payload-grant redemption, 0031). It
+	// immutable request_logs row (payload-grant redemption). It
 	// composes with every other filter, so a grant disclosure both matches
 	// and counts exactly the bound physical row: correlation siblings that
-	// legitimately share request_id (0028) can neither widen the match nor
+	// legitimately share request_id can neither widen the match nor
 	// trip the export row cap. Zero means unbounded.
 	RowKey int64
 	// RuleID narrows to rows whose stored routing_decision names this
@@ -102,7 +102,7 @@ type RequestListRow struct {
 	// as `row_key` — an exact decimal STRING, never a JSON number: the
 	// bigint routinely exceeds 2^53, where JS number rounding would point a
 	// client at the wrong physical row. The client-supplied RequestID is a
-	// correlation field only (0028): two legitimate invocations sharing it
+	// correlation field only: two legitimate invocations sharing it
 	// bill and log as independent rows, so exact-row consumers (the export
 	// walk, the inspector deep link) address rows by RowKey. Omitted only
 	// for synthetic rows with no physical key (omitempty's zero check).
@@ -345,7 +345,7 @@ func listRequestsOn(ctx context.Context, ex exportQueryRunner, f RequestListFilt
 	// against the field whitelist), newest-first otherwise, always with the
 	// request_id tiebreak and the immutable row key as the FINAL tiebreak
 	// so equal keys page stably — two physical rows may legitimately share
-	// both created_at and request_id (0028 correlation semantics).
+	// both created_at and request_id (correlation semantics).
 	orderSQL := "rl.created_at DESC, rl.request_id, rl.id"
 	if f.Query != nil && f.Query.Order != nil {
 		orderSQL = f.Query.Order.sql() + ", rl.id"
@@ -355,7 +355,7 @@ func listRequestsOn(ctx context.Context, ex exportQueryRunner, f RequestListFilt
 	// join: rows of a foreign org that merely shadow the request_id can
 	// never leak names into this org's list (mirror of the detail view's
 	// org scoping, and its regression test). Names bind by invocation
-	// identity (0030): an invocation-bearing row lists only its own
+	// identity: an invocation-bearing row lists only its own
 	// invocation's tools; a legacy row lists only legacy facts.
 	q := "SELECT rl.id, COALESCE(rl.request_id, ''), COALESCE(rl.org_id::text, ''), COALESCE(rl.model_requested, ''), " +
 		"COALESCE(rl.model_used, ''), rl.status_code, COALESCE(rl.cost_in_usd, 0), COALESCE(rl.tokens_in, 0), COALESCE(rl.tokens_out, 0), " +

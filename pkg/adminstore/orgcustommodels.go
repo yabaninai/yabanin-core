@@ -11,7 +11,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/encryption"
 )
 
-// OrgCustomModel is one per-org custom model (W-BYOK-CORE, migration 0003):
+// OrgCustomModel is one per-org custom model (W-BYOK-CORE):
 // the essential models_registry routing columns scoped to an org. Org models
 // are beta — they never enter tier pools or failover chains — and their
 // upstream API keys are stored encrypted with the same enc:-prefixed envelope
@@ -60,7 +60,7 @@ type OrgCustomModelParams struct {
 
 // withOrgTx runs fn inside one transaction whose app.current_org GUC is
 // pinned to orgID — the org-isolation contract of the org_custom_models RLS
-// policy (migration 0003). Every org-scoped read/write must go through this
+// policy. Every org-scoped read/write must go through this
 // helper so the store stays correct under the least-privilege application
 // role (yabanin_app, NOBYPASSRLS).
 func (s *Store) withOrgTx(ctx context.Context, orgID string, fn func(tx auditTx) error) error {

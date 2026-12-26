@@ -2,7 +2,7 @@ package adminstore
 
 // (policystore.go): immutable version rows, one atomic activation
 // transaction, org isolation through the app.current_org GUC (FORCE RLS on
-// canary_rollout*, migration 0003), and version-key cache invalidation after
+// canary_rollout*), and version-key cache invalidation after
 // every successful mutation (the PolicyVersionBumper contract under the
 // canarystore:ver: namespace). The gateway-side resolver
 // (pkg/router/canary.go) consumes LoadCanarySnapshot only.
@@ -37,7 +37,7 @@ const (
 	CanaryArmBase   = "base"
 )
 
-// CanaryRollout is one org-scoped named model rollout (migration 0003).
+// CanaryRollout is one org-scoped named model rollout (shipped in the baseline).
 type CanaryRollout struct {
 	ID string `json:"id"`
 	// OrgID is immutable: rollouts never move between orgs.

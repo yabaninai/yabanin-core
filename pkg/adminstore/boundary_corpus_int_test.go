@@ -105,7 +105,7 @@ func failGrantAuditTrigger(t *testing.T, pool *pgxpool.Pool, action string) func
 }
 
 // corpusRequestRow seeds one physical request_logs carrier row and returns
-// its numeric row key: 0031 binds every one-request grant to exactly one
+// its numeric row key: every one-request grant binds to exactly one
 // physical row, so issuance needs a carrier before any grant can exist.
 func corpusRequestRow(t *testing.T, store *Store, ctx context.Context, orgID, requestID string) int64 {
 	t.Helper()
@@ -126,7 +126,7 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 
 	const requestID = "boundary-request"
 
-	// 0031: issuance binds a grant to exactly one physical request_logs
+	// Issuance binds a grant to exactly one physical request_logs
 	// row — seed that carrier before any grant can be issued.
 	rowKey := corpusRequestRow(t, store, ctx, orgID, requestID)
 	carriers := []string{requestID}
@@ -169,7 +169,7 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	// The failed reuse left the grant live — retire it for the cap section.
 	require.NoError(t, store.RevokeRequestPayloadGrant(active.Token, rootA))
 
-	// --- 0031 row binding: exactly one physical row ----------------------
+	// --- row binding: exactly one physical row ----------------------
 	// Issuance resolved and stored the seeded carrier's row key; a redeem
 	// against any other physical row denies fail-closed and burns nothing.
 	pinned, err := store.CreateRequestPayloadGrantScope(orgID, requestID, rootA, RequestPayloadScopeRead, time.Minute, now)
@@ -232,7 +232,7 @@ func TestIntegration_RootSelfGrantBoundaryCorpus(t *testing.T) {
 	// --- per-root active cap (10 OK, 11th rejected, revoke frees a slot) --
 	// Every earlier grant is by now consumed, revoked or expired, so the
 	// quota starts empty for rootA. Each cap request carries its own seeded
-	// row: 0031 issuance resolves one physical carrier per request id.
+	// row: issuance resolves one physical carrier per request id.
 	for i := 0; i <= MaxActiveRequestGrants; i++ {
 		capID := fmt.Sprintf("cap-request-%d", i)
 		if i == MaxActiveRequestGrants {

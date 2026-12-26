@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -260,22 +258,43 @@ func TestDurableSinkSkewVerbatimAndUnknownCost(t *testing.T) {
 	}
 }
 
-// The production home of the store DDL is migration 0021; EnsureSchema
-// carries the same shape for SPI/test stands. This always-on pin (no DB
-// needed) fails loudly if the two homes drift — including when a later
-// migration ALTERs the table without updating durableSchemaSQL to the full
-// current shape.
-func TestMigration0021MirrorsDurableSchema(t *testing.T) {
-	root := os.DirFS("../../migrations") // canonical root set; same resolution as pkg/migrate's sync test
-	up, err := fs.ReadFile(root, "0021_secevents_documents.up.sql")
-	require.NoError(t, err, "migrations/0021_secevents_documents.up.sql must exist next to the durable DDL home")
-	require.Equal(t, normalizeDDL(durableSchemaSQL), normalizeDDL(string(up)),
-		"migration 0021 and durableSchemaSQL must define the identical table (mirror contract, durable.go wiring note)")
+// The production home of the store DDL is the squashed 0001_init baseline;
+// EnsureSchema carries the same shape for SPI/test stands. This always-on
+// pin (no DB needed) fails loudly if the two homes drift.
+func TestBaselineMirrorsDurableSchema(t *testing.T) {
+	up := baselineTableFragment(t, "secevents_documents")
+	require.Equal(t, normalizeDDL(durableSchemaSQL), normalizeDDL(up),
+		"the 0001_init baseline and durableSchemaSQL must define the identical table (mirror contract, durable.go wiring note)")
+}
+
+// baselineTableFragment extracts one CREATE TABLE statement (up to its
+// closing parenthesis line) from the baseline up migration.
+func baselineTableFragment(t *testing.T, table string) string {
+	t.Helper()
+	lines := strings.Split(baselineMigrationUp(t), "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "CREATE TABLE public."+table+" (") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("baseline 0001_init.up.sql does not create %s", table)
+	}
+	for end := start; end < len(lines); end++ {
+		if strings.TrimRight(lines[end], "\r") == ");" {
+			return strings.Join(lines[start:end+1], "\n")
+		}
+	}
+	t.Fatalf("baseline CREATE TABLE %s has no closing parenthesis line", table)
+	return ""
 }
 
 // normalizeDDL strips comments/blank lines and whitespace so two "same
 // shape" DDL texts compare equal regardless of formatting; IF NOT EXISTS
-// (the intentional EnsureSchema-only difference) is normalized away.
+// and the pg_dump-style public. table prefix (the intentional
+// EnsureSchema-only differences) are normalized away.
 func normalizeDDL(s string) string {
 	var b strings.Builder
 	for _, line := range strings.Split(s, "\n") {
@@ -287,5 +306,6 @@ func normalizeDDL(s string) string {
 		b.WriteByte(' ')
 	}
 	out := strings.ReplaceAll(b.String(), "CREATE TABLE IF NOT EXISTS ", "CREATE TABLE ")
+	out = strings.ReplaceAll(out, "CREATE TABLE public.", "CREATE TABLE ")
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(out), ";"))
 }
