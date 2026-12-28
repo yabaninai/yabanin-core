@@ -33,8 +33,12 @@ package historyops
 // actual rows deleted — a replayed batch deletes nothing and reports zero.
 // The messages cascade is deleted EXPLICITLY (counted under FamilyMessages)
 // instead of relying on the ON DELETE CASCADE, so the terminal counts are
-// honest. request_lineage, policy decisions, log_export_watermark and rollup
-// buckets are never touched (protected families / out-of-scope machinery).
+// honest. request_lineage, policy decisions and log_export_watermark are
+// never touched (protected families / out-of-scope machinery). Rollup
+// buckets are likewise untouched by the batches themselves, but they are
+// NOT left stale: InvalidateDerived refreshes every overlapping rollup
+// window after the last confirmed batch, before the engine reports success
+// (ENT-HIST-05).
 
 import (
 	"context"
@@ -42,14 +46,36 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/services/loggerd/consumer"
 )
 
 const defaultPurgeBatchSize = 500
+
+// DerivedRefresher is the derived-storage seam the purge runner drives after
+// its last confirmed batch: rewrite the rollup buckets for one window,
+// reporting skipped when another refresher holds the advisory lock.
+// services/loggerd/consumer.RollupRefresher is the default implementation.
+type DerivedRefresher interface {
+	RefreshWindow(ctx context.Context, from, to time.Time) (skipped bool, err error)
+}
+
+var _ DerivedRefresher = (*consumer.RollupRefresher)(nil)
+
+// rollupSkip* bound the in-runner wait when a concurrent rollup refresh
+// (loggerd's schedule) holds the advisory lock: a brief absorb avoids
+// turning every purge under a busy schedule into an engine-level retry
+// storm, while a stuck lock still fails the job visibly. Package vars so
+// the integration battery can shrink the delay.
+var (
+	rollupSkipRetries = 5
+	rollupSkipDelay   = 500 * time.Millisecond
+)
 
 // PurgeConfig tunes the purge runner. Zero values fall back to the defaults.
 type PurgeConfig struct {
@@ -57,12 +83,21 @@ type PurgeConfig struct {
 	// planned batch (request batches additionally carry the tool rows
 	// attached to those requests). Default 500.
 	BatchSize int
+	// Rollups overrides the derived-storage refresher the runner calls after
+	// its last confirmed batch (tests inject fakes). Nil builds the loggerd
+	// rollup refresher on the runner's own pool.
+	Rollups DerivedRefresher
+	// RollupRegion pins the app.region GUC for the default refresher when
+	// the pool's connections do not already carry it via the regionrouter
+	// hook. Empty leaves the per-connection GUC in charge.
+	RollupRegion string
 }
 
 // PurgeRunner implements Runner for OpPurge.
 type PurgeRunner struct {
 	pool      *pgxpool.Pool
 	batchSize int
+	rollups   DerivedRefresher
 }
 
 // NewPurgeRunner builds the purge runner. The caller MUST also wire
@@ -73,7 +108,14 @@ func NewPurgeRunner(pool *pgxpool.Pool, cfg PurgeConfig) *PurgeRunner {
 	if size <= 0 {
 		size = defaultPurgeBatchSize
 	}
-	return &PurgeRunner{pool: pool, batchSize: size}
+	rollups := cfg.Rollups
+	if rollups == nil {
+		rollups = &consumer.RollupRefresher{
+			DB:     consumer.NewRollupDB(pool),
+			Region: cfg.RollupRegion,
+		}
+	}
+	return &PurgeRunner{pool: pool, batchSize: size, rollups: rollups}
 }
 
 var _ Runner = (*PurgeRunner)(nil)
@@ -714,4 +756,43 @@ func (g *PurgeGrantGuard) BatchAllowed(ctx context.Context, job *Job, ids []stri
 	}
 	return Refuse(RefusalActiveGrant,
 		"%d live payload grant(s) cover request(s) in this batch", len(grants)).WithGrants(grants...)
+}
+
+// InvalidateDerived implements DerivedInvalidator: after every planned batch
+// is confirmed, refresh the analytics rollups for every hour the purged
+// selection could have contributed to. Without this the rollup-eligible
+// analytics keep reporting the deleted requests until loggerd's next
+// scheduled refresh (ENT-HIST-05). The window is the closed period's hourly
+// buckets [floor(From), floor(To)+1h) — RefreshWindow spans half-open, and
+// its rebuild recomputes from request_logs, so a bucket shared with
+// out-of-scope rows comes out correct.
+//
+// A concurrent refresher holding the advisory lock makes RefreshWindow
+// report skipped; the runner waits bounded (a busy loggerd schedule should
+// not turn every purge into an engine-level retry) and then fails the job
+// visibly — completing here would leave stale rollups behind, exactly the
+// defect this hook closes.
+func (r *PurgeRunner) InvalidateDerived(ctx context.Context, job *Job) error {
+	if r.rollups == nil {
+		return nil
+	}
+	from := job.Selection.Period.From.Truncate(time.Hour)
+	to := job.Selection.Period.To.Truncate(time.Hour).Add(time.Hour)
+	for attempt := 0; ; attempt++ {
+		skipped, err := r.rollups.RefreshWindow(ctx, from, to)
+		if err != nil {
+			return fmt.Errorf("historyops: purge rollup refresh: %w", err)
+		}
+		if !skipped {
+			return nil
+		}
+		if attempt >= rollupSkipRetries {
+			return fmt.Errorf("historyops: purge rollup refresh: advisory lock still held after %d attempts", attempt+1)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(rollupSkipDelay):
+		}
+	}
 }

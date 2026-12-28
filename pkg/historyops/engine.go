@@ -61,6 +61,19 @@ type PlanReporter interface {
 	PlanReport(ctx context.Context, job *Job, cp *Checkpoint) error
 }
 
+// DerivedInvalidator is an optional Runner extension for purge completion:
+// once every planned batch is confirmed the rows are already gone, but
+// derived storage built outside the purge's own families — the analytics
+// rollups above all — still reports them until its own refresh cycle runs
+// (ENT-HIST-05). The runner therefore refreshes every derived window the
+// selection overlaps before the engine finalizes success. A failure is a
+// runner failure (retried, then a visible job failure): a purge must never
+// complete with stale derived rows, and it must not fail-closed silently —
+// the deletion already happened, so the error surfaces on the job.
+type DerivedInvalidator interface {
+	InvalidateDerived(ctx context.Context, job *Job) error
+}
+
 // EngineConfig tunes the engine. Zero values fall back to the defaults of
 // DefaultEngineConfig.
 type EngineConfig struct {
@@ -453,6 +466,18 @@ func (e *Engine) execute(ctx context.Context, job *Job) {
 				"rows_by_family", familyCountsDetail(confirmed),
 			),
 		})
+	}
+	// Derived invalidation: after all batches are confirmed, the runner may
+	// need to refresh derived storage (analytics rollups) so success is not
+	// reported while stale derived rows still count deleted requests. The
+	// empty-plan path finalized above; a completed resume falls through the
+	// loop to the same hook, so a crash between the last batch and the
+	// refresh still refreshes before completion.
+	if invalidator, ok := runner.(DerivedInvalidator); ok && len(cp.Plan) > 0 {
+		if err := invalidator.InvalidateDerived(ctx, job); err != nil {
+			e.handleRunnerError(ctx, job, err, "derived invalidation")
+			return
+		}
 	}
 	e.finalizeCompleted(ctx, job, cp)
 }
