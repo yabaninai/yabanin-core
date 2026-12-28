@@ -540,10 +540,11 @@ func (r *anthropicStreamRelay) relayEvent(w http.ResponseWriter, flusher http.Fl
 }
 
 // writeDone emits the OpenAI stream terminator. Returns the underlying write
-// error so the caller can stop cleanly on client disconnect.
+// error (wrapped, not flattened) so the caller can stop cleanly on client
+// disconnect and errors.Is can match the original cause.
 func writeDone(w http.ResponseWriter, flusher http.Flusher) error {
 	if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
-		return errors.New("write [DONE] failed: " + err.Error())
+		return fmt.Errorf("write [DONE] failed: %w", err)
 	}
 	flusher.Flush()
 	return nil

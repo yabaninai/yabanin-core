@@ -247,6 +247,26 @@ func (w doneFailRecorder) Write(p []byte) (int, error) {
 	return w.recorderFlusher.Write(p)
 }
 
+// failingWriter answers every Write with a fixed error. It satisfies
+// http.ResponseWriter so writeDone and the relay write helpers can be
+// probed directly.
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+func (failingWriter) Flush()                      {}
+func (failingWriter) Header() http.Header         { return http.Header{} }
+func (failingWriter) WriteHeader(int)             {}
+
+// TestWriteDoneKeepsErrorChain pins the [DONE] terminator error contract:
+// the underlying write error is wrapped, not flattened into a fresh string,
+// so callers and operators can match the cause with errors.Is.
+func TestWriteDoneKeepsErrorChain(t *testing.T) {
+	sentinel := errors.New("pipe closed")
+	err := writeDone(failingWriter{err: sentinel}, failingWriter{err: sentinel})
+	require.ErrorIs(t, err, sentinel, "the [DONE] failure must wrap the underlying write error")
+	require.ErrorContains(t, err, "write [DONE] failed")
+}
+
 // failAfterFirstWriteRecorder delivers the first write, then fails every
 // later one with a transport error.
 type failAfterFirstWriteRecorder struct {
