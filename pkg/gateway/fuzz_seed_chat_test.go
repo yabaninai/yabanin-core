@@ -314,6 +314,7 @@ func fuzzSeedChatReply(f *fuzzSeedRegistrar) {
 		seedChatCached(false, "", `{"choices":[{}]}`, 200, "g2 cached answer", 1),
 		seedChatCached(true, "", `{"choices":[{"finish_reason":"stop","message":{"tool_calls":[1]}}]}`, 200, "[DONE]", 1),
 		seedChatCacheWrite, seedChatCacheWriteInvalid, seedChatWriterFailures, seedChatUnknown, seedChatRetryHint, seedChatUsage, seedChatCounterfactual,
+		seedChatUpstreamMetrics,
 	})
 }
 func seedChatCached(seedChatSSE bool, seedChatHook, seedChatDoc string, seedChatStatus int, seedChatReply string, seedChatCalls int32) seedChatPosture {
@@ -414,6 +415,46 @@ func seedChatCounterfactual(t *testing.T, seedChatText string) {
 	require.Positive(t, seedChatGW.effectiveCounterfactual(t.Context(), "premium", "cheap", "medium", provider.Usage{PromptTokens: 100}, 0))
 	require.Zero(t, cachedUsageCounterfactual([]byte(seedChatText), "openai", "gpt-4o"))
 	require.Zero(t, cachedUsageCounterfactual([]byte(`{"choices":[{"finish_reason":"stop"}]}`), "openai", "gpt-4o"))
+	// A stored usage object the two-counter struct cannot decode (a
+	// malformed non-numeric member beside a numeric one) is an unknown
+	// counterfactual: it must read 0, not price the decodable member.
+	require.Zero(t, cachedUsageCounterfactual(
+		[]byte(`{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":true}}`), "openai", "gpt-4o"))
+	// A decodable usage whose counters are both zero measured nothing: 0.
+	require.Zero(t, cachedUsageCounterfactual(
+		[]byte(`{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`), "openai", "gpt-4o"))
+}
+
+// seedChatUpstreamMetrics replays the unmeasured-usage split of the
+// upstream attempt metrics: an explicit none source counts once, as
+// "invalid" for a provider metering defect and "absent" for a capability
+// fact, while measured shapes (an estimated fallback, a zero Usage from a
+// failed attempt that never saw a body) must not move the counter.
+func seedChatUpstreamMetrics(t *testing.T, seedChatText string) {
+	t.Helper()
+	seedChatGW := &gateway{}
+	seedChatInvalid := metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "split-invalid", "invalid")
+	seedChatBefore := testutil.ToFloat64(seedChatInvalid)
+	seedChatGW.emitUpstreamMetrics("openai", "split-invalid", 200, time.Second,
+		provider.Usage{Source: provider.UsageSourceNone, MeteringInvalid: true}, 0)
+	require.InDelta(t, seedChatBefore+1, testutil.ToFloat64(seedChatInvalid), 0)
+	seedChatAbsent := metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "split-absent", "absent")
+	seedChatBefore = testutil.ToFloat64(seedChatAbsent)
+	seedChatGW.emitUpstreamMetrics("openai", "split-absent", 200, time.Second,
+		provider.Usage{Source: provider.UsageSourceNone, MeteringInvalid: false}, 0)
+	require.InDelta(t, seedChatBefore+1, testutil.ToFloat64(seedChatAbsent), 0)
+	// An estimated fallback is measured even when it carries an invalid
+	// marker, and a zero Usage from a failed attempt is no metering
+	// observation: neither the invalid nor the absent child may move.
+	seedChatEstimated := metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("anthropic", "split-estimated", "invalid")
+	seedChatEstimatedAbsent := metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("anthropic", "split-estimated", "absent")
+	seedChatBefore = testutil.ToFloat64(seedChatEstimated)
+	seedChatBeforeAbsent := testutil.ToFloat64(seedChatEstimatedAbsent)
+	seedChatGW.emitUpstreamMetrics("anthropic", "split-estimated", 200, time.Second,
+		provider.Usage{PromptTokens: 100, Source: provider.UsageSourceEstimated, MeteringInvalid: true}, 0)
+	seedChatGW.emitUpstreamMetrics("anthropic", "split-estimated", 0, time.Second, provider.Usage{}, 0)
+	require.InDelta(t, seedChatBefore, testutil.ToFloat64(seedChatEstimated), 0)
+	require.InDelta(t, seedChatBeforeAbsent, testutil.ToFloat64(seedChatEstimatedAbsent), 0)
 }
 
 type seedChatCloseFault struct{ io.Reader }
