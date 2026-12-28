@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,12 +26,34 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/auditlog"
+	"github.com/reireirei/yabanin/pkg/migrate"
 	"github.com/reireirei/yabanin/pkg/testdb"
 )
 
 // purgeSeedAt is inside previewPeriod (2026-03-01..05), closed relative to
 // previewNow.
 var purgeSeedAt = time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+
+// purgeStandPool returns the stand pool for the purge engine suites: the
+// YABANIN_TEST_STAND_PG_DSN override when set, the standard testdb container
+// otherwise. The override migrates the baseline (idempotent) and stays
+// deliberately regionless — the same plain-pool composition testdb.Postgres
+// hands out, so the runner-level RollupRegion pin is exercised identically in
+// both environments. An unusable DSN fails loudly; -short skips the stand.
+func purgeStandPool(t *testing.T) testPGPool {
+	t.Helper()
+	dsn := os.Getenv("YABANIN_TEST_STAND_PG_DSN")
+	if dsn == "" {
+		return testdb.Postgres(t)
+	}
+	if testing.Short() {
+		t.Skip("-short skips the integration stands even with an override")
+	}
+	if _, err := migrate.Run(context.Background(), dsn, standRegion); err != nil {
+		t.Fatalf("apply baseline migrations on the external stand: %v", err)
+	}
+	return externalStandPool(t, dsn, "")
+}
 
 // newPurgeHarness wires a purge engine against the real stand: runner,
 // org-admin rights (purge needs none beyond org-admin) and the grant guard.
@@ -48,7 +71,10 @@ func newPurgeHarness(t *testing.T, pool testPGPool, batchSize int) (*Engine, *Me
 			return SchemaStampFromDB(ctx, pool)
 		},
 	})
-	engine.RegisterRunner(OpPurge, NewPurgeRunner(pool, PurgeConfig{BatchSize: batchSize}))
+	// RollupRegion pins the GUC for the default refresher: the stand pool is
+	// deliberately plain (no regionrouter hook), exactly like the CI
+	// testdb.Postgres container this suite shares its shape with.
+	engine.RegisterRunner(OpPurge, NewPurgeRunner(pool, PurgeConfig{BatchSize: batchSize, RollupRegion: standRegion}))
 	engine.SetBatchGuard(NewPurgeGrantGuard(pool))
 	return engine, journal
 }
@@ -135,7 +161,7 @@ func runPurgeToCompletion(t *testing.T, ctx context.Context, engine *Engine,
 }
 
 func TestPurgeDeletesAcrossFamilies_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	orgID := seedPreviewOrg(t, ctx, pool)
 	foreign := seedPreviewOrg(t, ctx, pool)
@@ -243,7 +269,7 @@ func TestPurgeDeletesAcrossFamilies_Integration(t *testing.T) {
 }
 
 func TestPurgeGrantProtection_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	orgID := seedPreviewOrg(t, ctx, pool)
 	envelope := strptr(`{"v":1,"kind":"model_response","status":"complete","content":"protected?"}`)
@@ -315,7 +341,7 @@ func TestPurgeGrantProtection_Integration(t *testing.T) {
 }
 
 func TestPurgeGrantGuardDirect_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	orgID := seedPreviewOrg(t, ctx, pool)
 	insertRequestLog(t, ctx, pool, orgID, "req-guard-1", purgeSeedAt, nil)
@@ -353,7 +379,7 @@ func TestPurgeGrantGuardDirect_Integration(t *testing.T) {
 }
 
 func TestPurgeBlockedByFKRefusal_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	orgID := seedPreviewOrg(t, ctx, pool)
 	envelope := strptr(`{"v":1,"kind":"model_response","status":"complete","content":"pin"}`)
@@ -398,7 +424,7 @@ func TestPurgeBlockedByFKRefusal_Integration(t *testing.T) {
 }
 
 func TestPurgeNoOpAndSingleUse_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	orgID := seedPreviewOrg(t, ctx, pool)
 	previewer := newIntPreviewer(t, pool)
@@ -447,7 +473,7 @@ func TestPurgeNoOpAndSingleUse_Integration(t *testing.T) {
 }
 
 func TestPurgeAuditChain_Integration(t *testing.T) {
-	pool := testdb.Postgres(t)
+	pool := purgeStandPool(t)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `TRUNCATE admin_audit_outbox; TRUNCATE admin_audit_logs;`)
 	require.NoError(t, err)
@@ -468,7 +494,7 @@ func TestPurgeAuditChain_Integration(t *testing.T) {
 		Now:   clock.Now,
 		Stamp: func(ctx context.Context) (SchemaStamp, error) { return SchemaStampFromDB(ctx, pool) },
 	})
-	engine.RegisterRunner(OpPurge, NewPurgeRunner(pool, PurgeConfig{BatchSize: 1}))
+	engine.RegisterRunner(OpPurge, NewPurgeRunner(pool, PurgeConfig{BatchSize: 1, RollupRegion: standRegion}))
 
 	sel := previewSelection(orgID, FamilyRequestLogs, FamilyToolCalls)
 	previewer := newIntPreviewer(t, pool)

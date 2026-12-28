@@ -45,6 +45,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -70,8 +71,8 @@ var _ DerivedRefresher = (*consumer.RollupRefresher)(nil)
 
 // ErrDerivedDeferred reports that this job's derived-invalidation pass is
 // already running on another worker (its job-scoped advisory lock is held):
-// the caller stands down without any store mutation, and a later recovery
-// re-drives the job.
+// the engine records the stand-down on the job and releases it for a bounded
+// retry — terminal failure once the attempts are exhausted.
 var ErrDerivedDeferred = errors.New("derived invalidation already running for this job")
 
 // jobHookLockKey derives the session advisory-lock key scoping one purge
@@ -127,6 +128,9 @@ type PurgeConfig struct {
 	// the pool's connections do not already carry it via the regionrouter
 	// hook. Empty leaves the per-connection GUC in charge.
 	RollupRegion string
+	// Logger receives non-fatal derived-hook notices (unlock failures on a
+	// still-released connection). Nil = slog.Default.
+	Logger *slog.Logger
 }
 
 // PurgeRunner implements Runner for OpPurge.
@@ -134,6 +138,7 @@ type PurgeRunner struct {
 	pool      *pgxpool.Pool
 	batchSize int
 	rollups   DerivedRefresher
+	logger    *slog.Logger
 }
 
 // NewPurgeRunner builds the purge runner. The caller MUST also wire
@@ -151,7 +156,11 @@ func NewPurgeRunner(pool *pgxpool.Pool, cfg PurgeConfig) *PurgeRunner {
 			Region: cfg.RollupRegion,
 		}
 	}
-	return &PurgeRunner{pool: pool, batchSize: size, rollups: rollups}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &PurgeRunner{pool: pool, batchSize: size, rollups: rollups, logger: logger}
 }
 
 var _ Runner = (*PurgeRunner)(nil)
@@ -822,7 +831,17 @@ func (r *PurgeRunner) BeginDerived(ctx context.Context, job *Job) ([][2]time.Tim
 		return nil, nil, ErrDerivedDeferred
 	}
 	claimed = true
-	return derivedWindows(job.Selection.Period), conn.Release, nil
+	key := jobHookLockKey(job.ID)
+	// The advisory lock is session-scoped: handing the connection back to
+	// the pool keeps the lock granted until that connection is recycled,
+	// which defers (and with MaxAttempts eventually fails) every other
+	// worker's hook for this job. Unlock on the same connection first.
+	return derivedWindows(job.Selection.Period), func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", key); err != nil {
+			r.logger.Error("historyops: purge derived hook unlock failed", "job", job.ID, "err", err)
+		}
+		conn.Release()
+	}, nil
 }
 
 // InvalidateDerived refreshes one hourly window [from, to) of the job's

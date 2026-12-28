@@ -556,12 +556,18 @@ const (
 	invalidationFailed                              // hook error — surface it on the job
 )
 
+// errDerivedPassDeferred is the visible stand-down cause recorded on a job
+// whose derived-invalidation pass could not start because another worker
+// holds the job-scoped pass lock.
+var errDerivedPassDeferred = errors.New("derived invalidation deferred: another worker holds the pass")
+
 // invalidateDerived drives the runner's derived-invalidation hook in hourly
 // windows, renewing the lease between windows: each window is bounded work,
 // so a wide period can no longer outlive LeaseTTL (which made recovery hand
 // the job to another worker mid-refresh and fail it on the rollup lock). A
-// lost lease or a deferred pass stops without any store mutation — the new
-// owner re-drives the job — while a hook failure surfaces to the caller.
+// lost lease stops without any store mutation — the new owner re-drives the
+// job — a deferred pass is recorded and released for a bounded retry by the
+// finalize paths, and a hook failure surfaces to the caller.
 func (e *Engine) invalidateDerived(ctx context.Context, runner Runner, job *Job, cp Checkpoint) (invalidationOutcome, error) {
 	hook, ok := runner.(DerivedInvalidator)
 	if !ok {
@@ -570,6 +576,8 @@ func (e *Engine) invalidateDerived(ctx context.Context, runner Runner, job *Job,
 	windows, release, err := hook.BeginDerived(ctx, job)
 	if err != nil {
 		if errors.Is(err, ErrDerivedDeferred) {
+			e.cfg.Logger.Info("historyops: derived invalidation deferred",
+				"job", job.ID, "worker", job.WorkerID, "stage", "derived invalidation")
 			return invalidationDeferred, nil
 		}
 		return invalidationFailed, err
@@ -586,6 +594,8 @@ func (e *Engine) invalidateDerived(ctx context.Context, runner Runner, job *Job,
 		// owner's claim.
 		if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
 			if errors.Is(err, ErrLeaseLost) {
+				e.cfg.Logger.Info("historyops: lease lost mid-hook, stopping",
+					"job", job.ID, "worker", job.WorkerID, "stage", "derived invalidation")
 				return invalidationStopped, nil
 			}
 			e.cfg.Logger.Error("historyops: store failure", "job", job.ID, "stage", "derived invalidation checkpoint", "err", err)
@@ -605,9 +615,16 @@ func (e *Engine) invalidateDerived(ctx context.Context, runner Runner, job *Job,
 func (e *Engine) finalizeCompleted(ctx context.Context, runner Runner, job *Job, cp Checkpoint) {
 	if len(cp.Plan) > 0 {
 		switch outcome, err := e.invalidateDerived(ctx, runner, job, cp); outcome {
-		case invalidationStopped, invalidationDeferred:
-			// No store mutation from this worker: the new owner (or the
-			// running hook) re-drives the job from recovery.
+		case invalidationStopped:
+			// No store mutation from this worker: the new owner re-drives
+			// the job from recovery.
+			return
+		case invalidationDeferred:
+			// Visible and bounded: record the stand-down and release for
+			// retry — terminal failure once the deferrals exhaust
+			// MaxAttempts (a hook lock stuck on another process can no
+			// longer spin the job forever).
+			e.retryOrFail(ctx, job, errDerivedPassDeferred)
 			return
 		case invalidationFailed:
 			e.handleRunnerError(ctx, job, err, "derived invalidation")
@@ -650,10 +667,24 @@ func (e *Engine) finalizeCanceled(ctx context.Context, runner Runner, job *Job, 
 	if job.Confirmed.Total() > 0 {
 		outcome, err := e.invalidateDerived(ctx, runner, job, cp)
 		switch outcome {
-		case invalidationStopped, invalidationDeferred:
+		case invalidationStopped:
 			// No store mutation from this worker: recovery re-drives the
-			// cancel handling once the job's hook lock is free.
+			// cancel handling once the new owner's pass ends.
 			return
+		case invalidationDeferred:
+			// Bounded stand-down: each deferral is recorded and released
+			// for retry; once the deferrals exhaust MaxAttempts the cancel
+			// is finalized with the deferral as its visible cause (the
+			// operator's cancel wins, like a hook failure does).
+			if job.Attempts < e.cfg.MaxAttempts {
+				next := e.cfg.Now().Add(e.cfg.Interval)
+				rerr := e.store.ReleaseForRetry(ctx, job.ID, job.WorkerID, next, errDerivedPassDeferred.Error())
+				if rerr == nil {
+					return
+				}
+				e.cfg.Logger.Error("historyops: release for retry failed", "job", job.ID, "err", rerr)
+			}
+			lastErr = "canceled by org-admin; " + errDerivedPassDeferred.Error()
 		case invalidationFailed:
 			lastErr = fmt.Sprintf("canceled by org-admin; derived invalidation: %v", err)
 		}

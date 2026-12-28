@@ -250,7 +250,12 @@ func TestDerivedInvalidationOncePerCompletedJob(t *testing.T) {
 // this job's hook is already running elsewhere (the job-scoped advisory lock
 // is held), the worker returns WITHOUT any store mutation — no finalize, no
 // retry state change — and a later recovery re-drives the job.
-func TestDerivedInvalidationDeferralStandsDown(t *testing.T) {
+// TestDerivedInvalidationDeferralIsRecorded pins the stand-down visibility:
+// a deferral is not a silent no-op — the engine records the cause on the job
+// (LastError) and releases it for a bounded retry instead of finalizing, on
+// both the completed and the canceled finalize path. The deletion itself is
+// never re-run and no terminal entry is written while attempts remain.
+func TestDerivedInvalidationDeferralIsRecorded(t *testing.T) {
 	t.Run("completed path", func(t *testing.T) {
 		base := newTestHarness(t, [][]string{{"r1"}}, "r1")
 		runner := newInvalidatingRunner(base.runner)
@@ -267,8 +272,10 @@ func TestDerivedInvalidationDeferralStandsDown(t *testing.T) {
 
 		stored, err := base.store.JobByID(ctx, testOrg, job.ID)
 		require.NoError(t, err)
-		assert.Equal(t, JobProcessing, stored.Status, "no finalize happened under the deferral")
-		assert.Empty(t, stored.LastError, "a deferral is not a failure")
+		assert.Equal(t, JobPending, stored.Status,
+			"the deferral releases the job for a bounded retry")
+		assert.Contains(t, stored.LastError,
+			"derived invalidation deferred: another worker holds the pass")
 		assert.Zero(t, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCompleted)))
 		assert.Equal(t, 1, runner.beginCount())
 		assert.Zero(t, runner.windowCount(), "the deferred worker never refreshes")
@@ -297,12 +304,113 @@ func TestDerivedInvalidationDeferralStandsDown(t *testing.T) {
 
 		stored, err := base.store.JobByID(ctx, testOrg, job.ID)
 		require.NoError(t, err)
-		assert.Equal(t, JobProcessing, stored.Status, "the cancel finalize also stands down")
+		assert.Equal(t, JobPending, stored.Status,
+			"the cancel finalize also releases on a deferral")
+		assert.Contains(t, stored.LastError,
+			"derived invalidation deferred: another worker holds the pass")
 		assert.False(t, stored.CancelRequested.IsZero())
 		assert.Zero(t, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCanceled)),
-			"no canceled entry while this job's hook runs elsewhere")
+			"no canceled entry while the deferrals have attempts left")
 		assert.Zero(t, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCompleted)))
 	})
+}
+
+// TestDerivedInvalidationDeferralExhaustsAttempts pins the bound: a pass
+// lock held across every claim drives the job to a terminal failure naming
+// the deferral cause after MaxAttempts deferrals — a hook stuck on another
+// process can no longer spin claim→defer forever with nothing observable.
+func TestDerivedInvalidationDeferralExhaustsAttempts(t *testing.T) {
+	base := newTestHarness(t, [][]string{{"r1"}}, "r1")
+	runner := newInvalidatingRunner(base.runner)
+	base.engine.RegisterRunner(OpArchiveRemoveHot, runner)
+	runner.mu.Lock()
+	runner.hookHeld = true // the pass stays held for every attempt
+	runner.mu.Unlock()
+	ctx := context.Background()
+
+	job := base.enqueue(t, OpArchiveRemoveHot, "cleanup-inval-defer-bound")
+	// MaxAttempts is 3: the first two deferrals stay retries, each visibly
+	// recorded on the job.
+	for attempt := 1; attempt <= 2; attempt++ {
+		claimed, err := base.engine.ExecuteNext(ctx, "worker-a")
+		require.NoError(t, err)
+		require.True(t, claimed, "attempt %d", attempt)
+		stored, err := base.store.JobByID(ctx, testOrg, job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, JobPending, stored.Status,
+			"deferral %d is a retry, not a finalize", attempt)
+		assert.Contains(t, stored.LastError,
+			"derived invalidation deferred: another worker holds the pass")
+		base.clock.Advance(base.engine.cfg.Interval) // make the retry claimable
+	}
+
+	// Third claim: the attempts are exhausted — terminal failure naming the
+	// cause, with the deletion still applied exactly once.
+	claimed, err := base.engine.ExecuteNext(ctx, "worker-a")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	stored, err := base.store.JobByID(ctx, testOrg, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobFailed, stored.Status)
+	assert.Contains(t, stored.LastError,
+		"derived invalidation deferred: another worker holds the pass")
+	assert.Zero(t, runner.windowCount(), "a deferred pass never refreshes")
+	_, applied, _ := runner.snapshot()
+	assert.Equal(t, 1, applied["r1"], "the deletion is never re-run")
+	assert.Zero(t, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCompleted)))
+}
+
+// TestDerivedInvalidationDeferralCancelStillFinalizes pins the cancel law on
+// a stuck pass lock: the deferrals count against MaxAttempts and the
+// exhausted job finalizes CANCELED with the deferral as its visible cause —
+// the operator's cancel wins, exactly like a hook failure does.
+func TestDerivedInvalidationDeferralCancelStillFinalizes(t *testing.T) {
+	base := newTestHarness(t, [][]string{{"r1", "r2"}, {"r3"}, {"r4"}}, "r1", "r2", "r3", "r4")
+	runner := newInvalidatingRunner(base.runner)
+	base.engine.RegisterRunner(OpArchiveRemoveHot, runner)
+	runner.mu.Lock()
+	runner.hookHeld = true // the pass stays held for every attempt
+	runner.mu.Unlock()
+	runner.beforeBatch = func(job *Job, idx int) {
+		if idx == 1 {
+			_ = base.store.RequestCancel(context.Background(), testOrg, job.ID, base.clock.Now())
+		}
+	}
+	ctx := context.Background()
+
+	job := base.enqueue(t, OpArchiveRemoveHot, "cleanup-inval-cancel-bound")
+	// Claim 1: batches 0 and 1 confirm, the reload before batch 2 finalizes
+	// the cancel — the hook defers and the job returns to pending.
+	claimed, err := base.engine.ExecuteNext(ctx, "worker-a")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	stored, err := base.store.JobByID(ctx, testOrg, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobPending, stored.Status,
+		"the first cancel deferral is a retry, not a finalize")
+	assert.Contains(t, stored.LastError,
+		"derived invalidation deferred: another worker holds the pass")
+	base.clock.Advance(base.engine.cfg.Interval)
+
+	// Claim 2 re-drives the cancel handling and defers again; claim 3
+	// exhausts MaxAttempts and finalizes the cancel.
+	for attempt := 2; attempt <= 3; attempt++ {
+		claimed, err := base.engine.ExecuteNext(ctx, "worker-a")
+		require.NoError(t, err)
+		require.True(t, claimed, "attempt %d", attempt)
+		if attempt < 3 {
+			base.clock.Advance(base.engine.cfg.Interval)
+		}
+	}
+	stored, err = base.store.JobByID(ctx, testOrg, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobCanceled, stored.Status,
+		"the operator's cancel wins once the deferrals exhaust")
+	assert.Contains(t, stored.LastError,
+		"canceled by org-admin; derived invalidation deferred: another worker holds the pass")
+	assert.EqualValues(t, 3, stored.Confirmed[FamilyRequestLogs])
+	assert.Zero(t, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCompleted)))
+	assert.Equal(t, 1, base.journal.Count(JournalAction(OpArchiveRemoveHot, ActionCanceled)))
 }
 
 // TestDerivedInvalidationOnCanceledJob pins the cancel law: a cancel only
@@ -502,9 +610,15 @@ func TestDerivedInvalidationTakeoverDefersThenCompletes(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return runner.beginCount() == 2 // A claimed the pass, B deferred
 	}, 5*time.Second, 5*time.Millisecond, "worker-b must defer on A's pass lock")
+	require.Eventually(t, func() bool {
+		stored, err := base.store.JobByID(ctx, testOrg, job.ID)
+		return err == nil && stored.Status == JobPending
+	}, 5*time.Second, 5*time.Millisecond,
+		"B's deferral must be recorded and the job released for retry")
 	stored, err := base.store.JobByID(ctx, testOrg, job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, JobProcessing, stored.Status, "B stood down without mutating the job")
+	assert.Contains(t, stored.LastError,
+		"derived invalidation deferred: another worker holds the pass")
 
 	// A's window finishes; A's lease renewal now fails (B owns the job) and
 	// A stops. A's release frees the job-scoped pass lock.
