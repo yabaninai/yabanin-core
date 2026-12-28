@@ -119,7 +119,9 @@ WHERE rl.home_region = current_setting('app.region', true)
 GROUP BY 1, 2, 3, 4, 5`
 
 // RefreshWindow rewrites [from, to) for the current region. skipped is true
-// when another replica holds the advisory lock.
+// when another replica holds the advisory lock. A missing app.region GUC is
+// an error (fail closed): a regionless refresh can never match a region's
+// rollup rows.
 func (r *RollupRefresher) RefreshWindow(ctx context.Context, from, to time.Time) (skipped bool, err error) {
 	started := time.Now()
 	defer func() {
@@ -149,7 +151,31 @@ func (r *RollupRefresher) RefreshWindow(ctx context.Context, from, to time.Time)
 	if !got {
 		return true, nil
 	}
+	// Fail closed on a missing region: the rollup statements key every row
+	// on home_region = current_setting('app.region', true), so a regionless
+	// refresh matches nothing yet reports success — it would silently leave
+	// stale (or NULL-region) rollups behind.
+	if _, err := refreshRegion(ctx, tx); err != nil {
+		return false, err
+	}
 	return false, r.rebuildWindow(ctx, tx, from, to)
+}
+
+// refreshRegion reads the app.region GUC the rollup statements key on. NULL
+// or empty means no region is configured (pool regionrouter hook or
+// RollupRefresher.Region): the caller must fail closed, because a
+// regionless refresh can never match a region's rollup rows.
+func refreshRegion(ctx context.Context, tx rollupTx) (string, error) {
+	var region string
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(current_setting('app.region', true), '')").Scan(&region); err != nil {
+		return "", fmt.Errorf("rollup region: %w", err)
+	}
+	if region == "" {
+		return "", fmt.Errorf("rollup refresh needs the app.region GUC " +
+			"(pool regionrouter hook or RollupRefresher.Region); a regionless " +
+			"refresh can never match a region's rollup rows")
+	}
+	return region, nil
 }
 
 // rebuildWindow rewrites the rollup rows for [from, to) on a transaction
