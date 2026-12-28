@@ -38,6 +38,7 @@ func TestParseRollupBackfill(t *testing.T) {
 
 type rollupFakeRow struct {
 	val bool
+	str string
 	err error
 }
 
@@ -46,15 +47,22 @@ func (r rollupFakeRow) Scan(dest ...any) error {
 		return r.err
 	}
 	if len(dest) == 1 {
-		if p, ok := dest[0].(*bool); ok {
+		switch p := dest[0].(type) {
+		case *bool:
 			*p = r.val
+		case *string:
+			*p = r.str
 		}
 	}
 	return nil
 }
 
+// rollupFakeTx models the transaction statements the refresher issues: the
+// advisory lock probe answers with lock, the region GUC read answers with
+// what set_config recorded (empty = the GUC was never set).
 type rollupFakeTx struct {
 	lock      bool
+	region    string
 	execErr   error
 	committed bool
 	queryErr  error
@@ -65,13 +73,21 @@ func (f *rollupFakeTx) Exec(_ context.Context, query string, args ...any) (pgcon
 	if f.execErr != nil {
 		return pgconn.CommandTag{}, f.execErr
 	}
+	if strings.Contains(query, "set_config") && len(args) == 1 {
+		if region, ok := args[0].(string); ok {
+			f.region = region
+		}
+	}
 	f.execs = append(f.execs, execRecord{query: query, args: args})
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }
 
-func (f *rollupFakeTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+func (f *rollupFakeTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 	if f.queryErr != nil {
 		return rollupFakeRow{err: f.queryErr}
+	}
+	if strings.Contains(query, "current_setting") {
+		return rollupFakeRow{str: f.region}
 	}
 	return rollupFakeRow{val: f.lock}
 }
@@ -125,12 +141,22 @@ func TestRefreshWindow_Paths(t *testing.T) {
 	t.Run("begin and exec errors", func(t *testing.T) {
 		_, err := (&RollupRefresher{DB: rollupFakeDB{err: errors.New("down")}}).RefreshWindow(ctx, from, to)
 		require.Error(t, err)
-		tx := &rollupFakeTx{lock: true, execErr: errors.New("write")}
-		_, err = (&RollupRefresher{DB: rollupFakeDB{tx: tx}}).RefreshWindow(ctx, from, to)
+		tx := &rollupFakeTx{lock: true, region: "sg", execErr: errors.New("write")}
+		_, err = (&RollupRefresher{DB: rollupFakeDB{tx: tx}, Region: "sg"}).RefreshWindow(ctx, from, to)
 		require.Error(t, err)
 		tx = &rollupFakeTx{queryErr: errors.New("lock")}
 		_, err = (&RollupRefresher{DB: rollupFakeDB{tx: tx}}).RefreshWindow(ctx, from, to)
 		require.Error(t, err)
+	})
+	t.Run("regionless refresh fails closed", func(t *testing.T) {
+		// Neither the pool hook nor Region resolves app.region: the refresh
+		// must error instead of silently matching no rows.
+		tx := &rollupFakeTx{lock: true}
+		_, err := (&RollupRefresher{DB: rollupFakeDB{tx: tx}}).RefreshWindow(ctx, from, to)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "app.region")
+		require.False(t, tx.committed, "nothing is written without a region")
+		require.Empty(t, tx.execs, "no rollup statement runs without a region")
 	})
 	t.Run("no database", func(t *testing.T) {
 		_, err := (&RollupRefresher{}).RefreshWindow(ctx, from, to)
