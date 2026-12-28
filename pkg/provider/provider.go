@@ -68,4 +68,11 @@ type Usage struct {
 	CacheCreationTokens int64 // Anthropic: cache_creation_input_tokens
 	// Source is provider, estimated, or none. Empty means the caller has not classified it yet.
 	Source string
+	// MeteringInvalid explains an unmeasured Source: the upstream SENT a usage
+	// member that could not be trusted (malformed, empty, a negative total,
+	// hostile or request-log-overflowing counts), as opposed to sending no
+	// usage member at all. Only meaningful when Source is none — the gateway
+	// reports the split on gateway_upstream_usage_unmeasured_total. Never
+	// serialized.
+	MeteringInvalid bool `json:"-"`
 }

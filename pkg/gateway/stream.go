@@ -1655,11 +1655,10 @@ type cachedCompletion struct {
 	Created int64          `json:"created"`
 	Model   string         `json:"model"`
 	Choices []cachedChoice `json:"choices"`
-	Usage   *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	} `json:"usage"`
+	// Usage stays raw: carryStreamUsage stores the last usage object the
+	// provider actually sent, and a typed decode here would silently strip
+	// detail members (prompt_tokens_details, …) from the replayed stream.
+	Usage json.RawMessage `json:"usage,omitempty"`
 }
 
 type cachedChunkDelta struct {
@@ -1737,10 +1736,10 @@ func sseReplayFrames(data []byte) ([]byte, error) {
 			ID: cc.ID, Object: "chat.completion.chunk", Created: cc.Created, Model: cc.Model,
 			Choices: []cachedChunkChoice{{Index: ch.Index, Delta: cachedChunkDelta{}, FinishReason: ch.FinishReason}},
 		}
-		// Attach usage on the terminal frame of the replay.
-		if i == len(cc.Choices)-1 && cc.Usage != nil {
-			usage, _ := json.Marshal(cc.Usage)
-			finish.Usage = usage
+		// Attach the provider usage verbatim on the terminal frame of the
+		// replay — exactly the object the live stream carried.
+		if i == len(cc.Choices)-1 && len(cc.Usage) > 0 {
+			finish.Usage = cc.Usage
 		}
 		writeChunk(finish)
 	}

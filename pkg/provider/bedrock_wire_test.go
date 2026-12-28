@@ -264,6 +264,43 @@ func TestBedrockWire_StreamEventstreamToSSE(t *testing.T) {
 	assert.Equal(t, int64(4), usage.CacheReadTokens)
 }
 
+// TestBedrockWire_StreamShortWriteStops pins the short-write half of the
+// bedrock wire contract: a chunk write the writer acknowledges one byte
+// short (nil error) must end the stream with io.ErrShortWrite instead of
+// relaying the rest over a truncated client connection.
+func TestBedrockWire_StreamShortWriteStops(t *testing.T) {
+	bedrockStubEnv(t)
+
+	frames := encodeEvents(t, []bedrockEvent{
+		{eventType: "messageStart", payload: `{"role":"assistant"}`},
+		{eventType: "contentBlockDelta", payload: `{"contentBlockIndex":0,"delta":{"text":"He"}}`},
+		{eventType: "metadata", payload: `{"usage":{"inputTokens":2,"outputTokens":1,"totalTokens":3}}`},
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		_, _ = w.Write(frames)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := newBedrockPool(t, srv.URL).Get(srv.URL, "bedrock")
+	require.NoError(t, err)
+
+	chat := upstream.OverrideModel([]byte(`{"model":"any-alias","messages":[{"role":"user","content":"hi"}],"stream":true}`), bedrockModelID)
+	resp, err := client.Stream(context.Background(), chat, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	w, buf := newWireRecorder()
+	h := provider.NewStreamHandler("bedrock", bedrockModelID)
+	usage, derr := h.HandleStream(context.Background(), shortWireRecorder{w}, w, resp)
+	require.ErrorIs(t, derr, io.ErrShortWrite)
+	assert.Contains(t, derr.Error(), "stream write failed")
+	assert.NotContains(t, buf.String(), "data: [DONE]", "a short chunk write must not reach the terminator")
+	// Usage parsed with the failed event's frame: messageStart yields no
+	// usage, so nothing is metered for the aborted run.
+	assert.Zero(t, usage.PromptTokens)
+}
+
 func TestBedrockWire_StreamSuppressUsageOnlyChunk(t *testing.T) {
 	bedrockStubEnv(t)
 
@@ -357,4 +394,17 @@ func newWireRecorder() (*wireRecorder, *bytes.Buffer) {
 	r := httptest.NewRecorder()
 	r.Body = &buf
 	return &wireRecorder{ResponseRecorder: r}, &buf
+}
+
+// shortWireRecorder captures written bytes but acknowledges one byte short
+// with a nil error — the silent truncation case the stream write helper must
+// surface as io.ErrShortWrite.
+type shortWireRecorder struct{ *wireRecorder }
+
+func (w shortWireRecorder) Write(p []byte) (int, error) {
+	n, err := w.wireRecorder.Write(p)
+	if err == nil && n > 0 {
+		return n - 1, nil
+	}
+	return n, err
 }

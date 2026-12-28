@@ -78,7 +78,7 @@ func decodeBedrockUsage(raw json.RawMessage) (tokenSample, error) {
 		Creation tokenCount `json:"cacheWriteInputTokens"`
 	}
 	err := json.Unmarshal(raw, &u)
-	return tokenSample{input: u.Input, output: u.Output, total: u.Total, read: u.Read, creation: u.Creation}, err
+	return tokenSample{input: u.Input, output: u.Output, total: u.Total, read: u.Read, creation: u.Creation, memberSeen: len(raw) > 0}, err
 }
 
 // errBedrockUnsupportedTools is returned for any tool-bearing feature. Per
@@ -330,11 +330,12 @@ func mapBedrockStop(reason string) string {
 func bedrockParseUsage(body []byte) Usage {
 	var resp usageEnvelope
 	if json.Unmarshal(body, &resp) != nil {
-		return Usage{Source: UsageSourceNone}
+		// An undecodable body is an unmeasurable observation, not absence.
+		return Usage{Source: UsageSourceNone, MeteringInvalid: true}
 	}
 	s, err := decodeBedrockUsage(resp.Usage)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(resp.Usage) > 0}
 	}
 	if s.empty() {
 		return withDefaultChatTotal(resp.Usage)

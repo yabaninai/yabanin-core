@@ -150,8 +150,8 @@ func TestVertexStreamHandlerNilResponse(t *testing.T) {
 	if !strings.Contains(err.Error(), "nil upstream response") {
 		t.Fatalf("stream error = %q, want the nil-response boundary", err)
 	}
-	if usage != (Usage{}) {
-		t.Fatalf("stream error must yield zero usage, got %+v", usage)
+	if usage != (Usage{Source: UsageSourceNone}) {
+		t.Fatalf("stream error must yield explicit unmeasured usage, got %+v", usage)
 	}
 	if rec.Body.Len() != 0 {
 		t.Fatalf("stream handler wrote %d bytes before failing: %q", rec.Body.Len(), rec.Body.String())

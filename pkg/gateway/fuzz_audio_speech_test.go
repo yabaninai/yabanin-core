@@ -719,7 +719,8 @@ func fuzzAudioSpeechProviderDefault(t *testing.T, _ string) {
 
 // fuzzAudioUsageArms pins the audioUsage parse contract directly: no usage
 // object or a malformed body maps to the empty source, a present object
-// reports the provider source with prompt_tokens winning over input_tokens.
+// reports the provider source with prompt_tokens winning over input_tokens,
+// and hostile counts (negative values, a wrapping sum) are unmeasured.
 func fuzzAudioUsageArms(t *testing.T, _ string) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -733,6 +734,9 @@ func fuzzAudioUsageArms(t *testing.T, _ string) {
 		{`{"usage":{"prompt_tokens":3,"output_tokens":5}}`, 3, 5, provider.UsageSourceProvider},
 		{`{"usage":{"input_tokens":7}}`, 7, 0, provider.UsageSourceProvider},
 		{`{"usage":{"prompt_tokens":1,"input_tokens":9,"output_tokens":4}}`, 1, 4, provider.UsageSourceProvider},
+		{`{"usage":{"prompt_tokens":-3,"output_tokens":5}}`, 0, 0, ""},
+		{`{"usage":{"input_tokens":3,"output_tokens":-5}}`, 0, 0, ""},
+		{`{"usage":{"input_tokens":9223372036854775807,"output_tokens":1}}`, 0, 0, ""},
 	} {
 		in, out, source := audioUsage([]byte(tc.body))
 		if in != tc.in || out != tc.out || source != tc.source {

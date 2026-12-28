@@ -36,7 +36,7 @@ type vertexStreamTerminator struct{}
 // is available at the handler without wiring state).
 func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, resp *http.Response) (Usage, error) {
 	if resp == nil || resp.Body == nil {
-		return Usage{}, errors.New("vertex stream: nil upstream response")
+		return Usage{Source: UsageSourceNone}, errors.New("vertex stream: nil upstream response")
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLineBytes)
@@ -92,7 +92,7 @@ func vertexDataPayload(line []byte) ([]byte, bool) {
 // writeChunks forwards translated chunks as SSE data frames.
 func writeChunks(w http.ResponseWriter, flusher http.Flusher, chunks []string) error {
 	for _, chunk := range chunks {
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+		if err := writeSSEData(w, chunk); err != nil {
 			return fmt.Errorf("stream write failed: %w", err)
 		}
 		flusher.Flush()

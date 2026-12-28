@@ -25,12 +25,24 @@ func TestProviderUsageValidationJSON(t *testing.T) {
 				translated, err := wire.adapter.TranslateResponse(body)
 				require.NoError(t, err)
 				require.Contains(t, string(translated), `"content":"usage canary"`)
-				for _, payload := range [][]byte{body, translated} {
-					got := wire.adapter.ParseUsage(payload)
-					require.Equal(t, want, got, "%s", payload)
-				}
+				// The native upstream wire is the metering observation: the
+				// full classification, MeteringInvalid included, is read off
+				// it.
+				native := wire.adapter.ParseUsage(body)
+				require.Equal(t, want, native, "%s", body)
+				// The translated wire must measure identically; a
+				// translation that drops an unusable member may only differ
+				// on MeteringInvalid.
+				translatedUsage := wire.adapter.ParseUsage(translated)
+				native.MeteringInvalid = false
+				translatedUsage.MeteringInvalid = false
+				require.Equal(t, native, translatedUsage, "%s", translated)
 			}
 			none := Usage{Source: UsageSourceNone}
+			// A present-but-unusable member is a metering defect, not
+			// absence: the unmeasured usage carries MeteringInvalid so the
+			// gateway can separate the two on its metric.
+			invalid := Usage{Source: UsageSourceNone, MeteringInvalid: true}
 			t.Run("absent", func(t *testing.T) { check(t, "", none) })
 			for _, row := range []struct{ name, value string }{
 				{"null object", `null`},
@@ -46,7 +58,7 @@ func TestProviderUsageValidationJSON(t *testing.T) {
 				{"wrong count type", fmt.Sprintf(`{%q:"1",%q:2}`, wire.input, wire.output)},
 				{"oversize optional", fmt.Sprintf(`{%q:3,%q:2,%q:9223372036854775808}`, wire.input, wire.output, wire.optional)},
 			} {
-				t.Run(row.name, func(t *testing.T) { check(t, fmt.Sprintf(`,%q:%s`, wire.member, row.value), none) })
+				t.Run(row.name, func(t *testing.T) { check(t, fmt.Sprintf(`,%q:%s`, wire.member, row.value), invalid) })
 			}
 			// A negative count is a hostile numeric value, not a malformed
 			// shape: non-streaming responses mirror it verbatim with the
@@ -115,7 +127,8 @@ func TestProviderUsageValidationStream(t *testing.T) {
 					require.NoError(t, err)
 					require.Contains(t, out.String(), `"content":"canary"`)
 					require.Contains(t, out.String(), "data: [DONE]\n\n")
-					checkStreamTokenSource(t, wire.name, got, row.measured, row.wantIn, row.wantOut)
+					memberSent := row.first != "" || row.last != ""
+					checkStreamTokenSource(t, wire.name, got, row.measured, memberSent, row.wantIn, row.wantOut)
 					if !row.measured && wire.name != "openai" {
 						require.NotContains(t, out.String(), `"prompt_tokens"`)
 					}
@@ -191,7 +204,7 @@ func TestAnthropicStreamUsageCacheSurvivesZeroDelta(t *testing.T) {
 	}, native.Usage())
 }
 
-func checkStreamTokenSource(t *testing.T, name string, got Usage, measured bool, input, output int64) {
+func checkStreamTokenSource(t *testing.T, name string, got Usage, measured bool, memberSent bool, input, output int64) {
 	t.Helper()
 	if measured {
 		require.Equal(t, UsageSourceProvider, got.Source)
@@ -200,7 +213,9 @@ func checkStreamTokenSource(t *testing.T, name string, got Usage, measured bool,
 	} else if name == "openai" {
 		require.Equal(t, Usage{PromptTokens: 4, CompletionTokens: 2, TotalTokens: 6, Source: UsageSourceEstimated}, got)
 	} else {
-		require.Equal(t, Usage{Source: UsageSourceNone}, got)
+		// A sent member that leaves the sample unmeasured is a metering
+		// defect (MeteringInvalid); silence on the wire is absence.
+		require.Equal(t, Usage{Source: UsageSourceNone, MeteringInvalid: memberSent}, got)
 	}
 }
 
@@ -247,7 +262,9 @@ func TestOpenAIUsageValidationCompactMalformedFinal(t *testing.T) {
 	usage, out, err := h3HandleStream(t, h, []byte(frames))
 	require.NoError(t, err)
 	require.Equal(t, frames, out.String())
-	checkStreamTokenSource(t, "openai", usage, false, 0, 0)
+	// The openai wire: unmeasured falls back to the byte estimate, which
+	// discards the invalid/absent distinction upstream of the Usage.
+	checkStreamTokenSource(t, "openai", usage, false, false, 0, 0)
 }
 
 // TestProviderUsageValidationHostileFold pins the non-streaming overflow
@@ -285,7 +302,50 @@ func TestProviderUsageValidationHostileFold(t *testing.T) {
 	t.Run("no fold keeps stored-range leniency", func(t *testing.T) {
 		u := openAIParseUsage([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":50,` +
 			`"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":9223372036854775807}}}`))
-		require.Equal(t, Usage{Source: UsageSourceNone}, u,
-			"without a cache fold there is no wrap: a positive count beyond the stored columns is unmeasured, not hostile")
+		require.Equal(t, Usage{Source: UsageSourceNone, MeteringInvalid: true}, u,
+			"without a cache fold there is no wrap: a positive count beyond the stored columns is unmeasured (and metered-but-invalid), not hostile")
+	})
+}
+
+// TestUnmeasuredUsageSplitSeparatesInvalidFromAbsent pins the classification
+// gateway_upstream_usage_unmeasured_total consumes: a usage member the
+// upstream sent but that cannot price the request is MeteringInvalid, while
+// silence on the wire is plain absence. The flag is sticky across the stream
+// clearing rules and rides the error-exit usage too.
+func TestUnmeasuredUsageSplitSeparatesInvalidFromAbsent(t *testing.T) {
+	none := Usage{Source: UsageSourceNone}
+	invalid := Usage{Source: UsageSourceNone, MeteringInvalid: true}
+	t.Run("non-stream member states", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, body string
+			want       Usage
+		}{
+			{"absent member", `{"choices":[{"message":{"content":"x"}}]}`, none},
+			{"null member", `{"choices":[],"usage":null}`, invalid},
+			{"empty object", `{"choices":[],"usage":{}}`, invalid},
+			{"malformed member", `{"choices":[],"usage":{"prompt_tokens":"x"}}`, invalid},
+			{"measured", `{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}`,
+				Usage{Source: UsageSourceProvider, PromptTokens: 3, CompletionTokens: 2}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.Equal(t, tc.want, openAIParseUsage([]byte(tc.body)))
+			})
+		}
+	})
+	t.Run("stream flag survives a hostile clear", func(t *testing.T) {
+		var s tokenSample
+		s.merge(decodeOpenAIUsage([]byte(`{"prompt_tokens":5,"completion_tokens":2}`)))
+		s.merge(decodeOpenAIUsage([]byte(`{"prompt_tokens":-1,"completion_tokens":2}`)))
+		got := s.usage()
+		require.Equal(t, UsageSourceNone, got.Source)
+		require.True(t, got.MeteringInvalid, "usage was seen; the cleared sample is a metering defect, not absence")
+		s.merge(decodeOpenAIUsage([]byte(`{"prompt_tokens":7,"completion_tokens":3}`)))
+		require.Equal(t, UsageSourceProvider, s.usage().Source, "fresh valid counts re-establish the measurement")
+	})
+	t.Run("error exit carries the split", func(t *testing.T) {
+		var s tokenSample
+		require.Equal(t, none, s.usageOnError(), "no member ever seen is absence")
+		s.merge(decodeOpenAIUsage([]byte(`{}`)))
+		require.Equal(t, invalid, s.usageOnError(), "an empty member is invalid history")
 	})
 }

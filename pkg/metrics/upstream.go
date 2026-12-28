@@ -55,6 +55,27 @@ var (
 		},
 		[]string{"provider", "model"},
 	)
+
+	// UpstreamUsageUnmeasuredTotal counts completed upstream responses whose
+	// provider usage carried no trustworthy counts, split by reason:
+	//   - absent:  the upstream sent no usage member at all — a capability
+	//     fact (the endpoint does not meter this surface);
+	//   - invalid: the upstream sent a usage member that could not be
+	//     trusted (malformed, empty, a negative total, hostile or
+	//     request-log-overflowing counts) — a metering defect worth
+	//     alerting on.
+	// Estimated fallback usage is measured and never counted here, and
+	// failed attempts that never saw a response body made no metering
+	// observation. OpenAI-compatible streams are likewise excluded: their
+	// unmeasured provider usage is replaced by the byte estimate (§8.2).
+	UpstreamUsageUnmeasuredTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Subsystem: subsystem,
+			Name:      "upstream_usage_unmeasured_total",
+			Help:      "Completed upstream responses without usable provider usage, by reason (absent = no usage member sent; invalid = usage member present but untrustworthy).",
+		},
+		[]string{"provider", "model", "reason"},
+	)
 )
 
 // Fallback/retry metrics. Labels:
@@ -121,6 +142,7 @@ var upstreamCollectors = []prometheus.Collector{
 	UpstreamDurationSeconds,
 	UpstreamTokensTotal,
 	UpstreamCostUSD,
+	UpstreamUsageUnmeasuredTotal,
 	FallbackTotal,
 	RetryTotal,
 	UpstreamHealthState,

@@ -7,6 +7,8 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -208,6 +210,34 @@ func TestVertexStreamHandler_CtxCancel(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// TestVertexStreamHandler_ErrorExitsReportUnmeasuredUsage pins the error-exit
+// usage contract: every abnormal exit without observed usage (nil upstream
+// response, cancellation, client write failure) returns usage with an
+// explicit "none" source — never a zero-valued Usage with an empty
+// provenance string.
+func TestVertexStreamHandler_ErrorExitsReportUnmeasuredUsage(t *testing.T) {
+	t.Parallel()
+
+	w, _ := newRecorder()
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, nil)
+	require.Error(t, err)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a nil upstream response must report unmeasured usage")
+
+	resp := newSSEResponse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
+	defer resp.Body.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	usage, err = NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(ctx, w, w, resp)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a cancelled stream without usage must report unmeasured usage")
+
+	resp2 := newSSEResponse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
+	defer resp2.Body.Close()
+	usage, err = NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), failingWriter{err: errors.New("pipe closed")}, failingWriter{err: errors.New("pipe closed")}, resp2)
+	require.Error(t, err)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a failed chunk write before any usage event must report unmeasured usage")
+}
+
 // TestVertexStreamHandler_EOFWithoutFinish pins the graceful-degradation
 // contract: an upstream that closes without a finishReason event still gets
 // a clean [DONE] termination (no extra usage frame is fabricated), and the
@@ -263,6 +293,27 @@ func TestVertexStreamHandler_ClientWriteFailureStops(t *testing.T) {
 	assert.Contains(t, out, `"role":"assistant"`, "the chunk written before the failure stays delivered")
 	assert.NotContains(t, out, "canary")
 	assert.NotContains(t, out, "data: [DONE]", "a failed chunk write must not reach the terminator")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+// TestVertexStreamHandler_ShortWriteStops pins the short-write half of the
+// vertex wire contract: a chunk write the writer acknowledges one byte short
+// (nil error) must end the stream with io.ErrShortWrite — the usage parsed
+// with the failed event stays returned and no terminator is sent.
+func TestVertexStreamHandler_ShortWriteStops(t *testing.T) {
+	const sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"canary\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close()
+	rec, buf := newRecorder()
+	w := shortAckRecorder{rec}
+
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	assert.Contains(t, err.Error(), "stream write failed")
+	assert.NotContains(t, buf.String(), "data: [DONE]", "a short chunk write must not reach the terminator")
 	assert.Equal(t, Usage{
 		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
 	}, usage)
