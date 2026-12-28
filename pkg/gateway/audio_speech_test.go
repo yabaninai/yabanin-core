@@ -367,8 +367,10 @@ func TestAudioSpeech_ClientCancelMidResponse(t *testing.T) {
 }
 
 // TestAudioUsageParsing pins the audioUsage helper: provider source only
-// when the upstream reports a usage block, input_tokens accepted as the
-// prompt_tokens fallback, output_tokens mapped to completion tokens.
+// when the upstream reports a trustworthy usage block (hostile counts —
+// negatives or a wrapping prompt+output sum — are unmeasured), input_tokens
+// accepted as the prompt_tokens fallback, output_tokens mapped to completion
+// tokens.
 func TestAudioUsageParsing(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -378,6 +380,9 @@ func TestAudioUsageParsing(t *testing.T) {
 	}{
 		{name: "prompt+output", body: `{"text":"x","usage":{"prompt_tokens":5,"output_tokens":2}}`, wantIn: 5, wantOut: 2, wantSource: "provider"},
 		{name: "input tokens fallback", body: `{"usage":{"input_tokens":7,"output_tokens":1}}`, wantIn: 7, wantOut: 1, wantSource: "provider"},
+		{name: "negative input", body: `{"usage":{"prompt_tokens":-5,"output_tokens":2}}`, wantSource: ""},
+		{name: "negative output", body: `{"usage":{"input_tokens":5,"output_tokens":-2}}`, wantSource: ""},
+		{name: "wrapping sum", body: `{"usage":{"input_tokens":9223372036854775807,"output_tokens":1}}`, wantSource: ""},
 		{name: "no usage", body: `{"text":"x"}`, wantSource: ""},
 		{name: "not json", body: `\x00\x01`, wantSource: ""},
 	}
