@@ -312,3 +312,67 @@ failed). The check script and output belong to the task handoff, not to
 this repository. Citations to companion docs point at their own snapshot
 bases where those docs state one (`docs/clients/ownership-map.md:3`,
 `docs/clients/modes-audit.md:3`, `docs/clients/mode-contracts.md:3`).
+
+## 8. AG-C01-01 audit addendum (2026-12-28)
+
+Docs-only audit at Core base `03121921` (branch `task/dec26-core-agc01-01`);
+no CLI or SDK was executed while producing it. This section binds the
+§2–§4 rows to the current tree and the CI workflows, classifies every
+client/SDK row as **exercised end-to-end**, **shape-only** or
+**unverified**, and records the doc/source drift found. It changes no
+enforcement claim above; §1–§7 stand as the 2026-11-11 snapshot. Citations
+below are current-tree `path:line` at `03121921`.
+
+### 8.1 Verdicts per client/SDK
+
+| Client / SDK | Version pin (current tree) | CI exercise | Verdict | Gap |
+| --- | --- | --- | --- | --- |
+| Claude Code | 2.1.331 — `pkg/gateway/messages_claude_real_test.go:43-44`, digest+version gate `:203-233` | CI installs `@anthropic-ai/claude-code-linux-x64@2.1.331` and digest-checks it (`.github/workflows/ci.yml:350-357`, `.github/workflows/quality.yml:67-74`); the real cases run only outside `-short` (scheduled full profile `quality.yml:86`, PR changed-gates; root `-short` job `ci.yml:50-51` skips) | exercised end-to-end | Native Messages only, mock upstream, in-memory accounting; translated path stays fixture-level (§4.6); no durable-ledger read-back, no paid upstream. Recorded run: 2026-12-01 in `docs/compatibility.md`. |
+| Codex CLI | card 0.167.0 — `pkg/gateway/responses_codex_real_test.go:145`; capture 0.166.0 — `pkg/gateway/testdata/compat/real/manifest.json:48-53` | no workflow installs codex; real tests skip loudly (`:78-83`, `:151-176`); CI replays the 0.166.0 E2 capture (`pkg/gateway/compat_real_fixtures_test.go:152`) plus E3 fixtures | shape-only | 0.166.0 E1 evidence was recorded off-CI (2026-11-03); this tree holds no 0.167.0 binary evidence and no codex binary exists on the dev host. |
+| OpenCode CLI | capture 1.19.5 — `manifest.json:20`, `:35`; the e2e itself accepts any binary | no CI install; real e2e skips (`pkg/gateway/chat_opencode_real_test.go:54-61`); CI replays the captures | shape-only | Dev host has OpenCode CLI 2.6.7 (coordinating-session report; not run in this audit) which rejects a flag the e2e passes (`--print-logs --log-level DEBUG`, `:148`); no 2.6.7 capture, so the e2e cannot pass locally and 1.19.5 rows remain the only wire evidence. |
+| Cline | no pin | none; E3 fixtures `pkg/gateway/compat_test.go:26-27`, `:150`, `:174` | shape-only | Live session unverified; harness refuses auto-edit (`pkg/harness/adapters/registry.go:47-48`). |
+| Continue | no pin | none; E3 fixture `pkg/gateway/compat_test.go:25`, `:127-142` + FIM boundary tests | shape-only | Live process unverified. |
+| Aider | no pin | none; render/adapter only (E4) | unverified | No aider fixture or run exists (§4.10). |
+| Cursor CLI (bridge runner) | unpinned | none; fake runners only | unverified | Real execution unrecorded (§4.4). |
+| `@openai/codex-sdk` (bridge) | 0.153.0 — `services/subscription-bridge/package.json:15-17` | `npm ci` bootstrap + fake-runner `node --test` (`Makefile:84-85`, quality `bridge` leaf) | shape-only | No test executes the pinned SDK against a real subscription (§4.3). |
+| Go SDK (`sdks/go`) | `go 1.25`, toolchain `go1.27.5`, go-openai v1.41.2 (`sdks/go/go.mod:1-7`) | no `ci.yml` job compiles the nested module; quality `go-sdk` leaf only (`scripts/quality/quality.py:184-186`, `Makefile:369-370`) on PR changed-gates + scheduled full profile | shape-only | Mock `httptest` upstream only; package surface still chat-only; go.sum/toolchain/suite-size drifted from the 2026-10-28 record in `sdk-versions.md`. |
+| Node SDK (`sdks/node`) | 0.1.0; peer `openai ^4.50.0` (`sdks/node/package.json:12-15`) | `node-sdk` job (`ci.yml:270-293`, Node 22 floating, lockfile `npm ci`) + quality leaf; skipped on dependabot PRs without `full-ci` | shape-only | `fetch` stubbed in tests; no real socket; dev toolchain moved to vitest 4.1.12 + vite 6.4.6 after the recorded run. |
+| Python SDK (`sdks/python`) | 0.1.0; `openai>=1.40`, `httpx>=0.27` (`sdks/python/pyproject.toml:13-14`) | `python-sdk` job (`ci.yml:248-268`, Python 3.12 floating) + quality leaf; skipped on dependabot PRs without `full-ci` | shape-only | `respx` mock transport; no live-gateway run; no lockfile. |
+
+### 8.2 Corrections to §2–§6 found at this base
+
+1. **§2 Codex row citations drifted.** The card pin lives at
+   `responses_codex_real_test.go:145` (not `:201`), and the "re-verified
+   2026-11-09" comment cited at `:191` is not present in the current file —
+   that record exists only in the `docs/clients/codex.md` snapshot (revision
+   `af1e8e6f`). §4.1 scenario line numbers drifted the same way; the test
+   names remain the binding reference.
+2. **§4.7's open doc-row note is still true**: the OpenCode CLI live row in
+   `docs/compatibility.md` remains `not verified`, and
+   `docs/clients/opencode.md` still opens with "a live OpenCode binary has
+   not been run", despite the recorded 1.19.5 loop (§4.7) — row refresh
+   still belongs to the compatibility owner, plus the 2.6.7 recapture gap
+   above.
+3. **Claude Code evidence moved forward without contradicting §4.5.**
+   `docs/compatibility.md` now records a dated real-binary run (2026-12-01,
+   native routing, mock upstream) that post-dates this matrix's snapshot;
+   §4.5's partial-evidence framing and its qualification gaps remain
+   accurate.
+4. **SDK record drift** (toolchain, dev toolchain, suite sizes, go.sum,
+   go-openai now a test oracle) is corrected in `docs/clients/sdk-versions.md`
+   (audit banner + audit section, 2026-12-28); no §4 row contradicts it.
+
+### 8.3 Open dependabot PRs (pending, none merged, checked 2026-12-28)
+
+- **#176** `@openai/codex-sdk` 0.153.0 → 0.180.0 in `/services/subscription-bridge`
+- **#124** `github.com/sashabaranov/go-openai` 1.41.2 → 1.44.0 in `/sdks/go`
+- **#173** python `openai` floor `>=1.40` → `>=3.76.1` in `/sdks/python`
+- **#119** `httpx` floor `>=0.27` → `>=0.29.0` in `/sdks/python`
+- **#37** `flit-core` 4.1.0 → 4.2.0 in `/sdks/python` (build system)
+- **#118** vitest 4.1.12 → 5.1.2, **#174** msw 2.15.0 → 3.0.13, **#175**
+  vite 6.4.6 → 8.4.6, **#157** typescript 5.9.3 → 7.1.2 — all `/sdks/node`
+
+Each merge invalidates the matching row above and in `sdk-versions.md` until
+re-verified. Other open dependabot PRs (web/dashboard, web/site, root go
+modules, docker base image, GitHub Actions) are outside this matrix's client
+scope and also remain pending.
