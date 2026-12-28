@@ -1,20 +1,23 @@
 package historyops
 
-// ENT-HIST-05: a purge deletes request rows but nothing invalidates the
-// analytics rollups, so rollup-eligible admin analytics keep reporting the
-// purged requests until loggerd's next scheduled refresh. These cases run
-// against an externally provided PostgreSQL stand (YABANIN_TEST_STAND_PG_DSN)
-// because pkg/testdb's container harness needs Docker, which this
-// environment forbids — the stand DSN env-var pattern is the substitute
-// harness. The DSN must point at an EMPTY disposable database: the first
-// use applies the full baseline migration set through pkg/migrate (the repo
-// migration runner), and later uses ride the recorded head. -short skips the
-// file like the Dockerless fast loop skips the testdb stands.
+// A purge deletes request rows, so the analytics rollups must stop reporting
+// the purged requests before the job reports success (or cancel) — every
+// bucket the closed selection period overlaps is refreshed by the
+// derived-invalidation hook. These cases pin that law against real
+// PostgreSQL through the standard testdb stand (one disposable container per
+// test binary; the CI tests gate runs them, -short skips them like every
+// testdb suite). YABANIN_TEST_STAND_PG_DSN overrides the stand for
+// Dockerless environments: a locally provided, EMPTY disposable database
+// migrated in place through pkg/migrate (the repo migration runner); the
+// override never silently skips — an unusable DSN fails loudly.
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 	"github.com/reireirei/yabanin/pkg/adminstore"
 	"github.com/reireirei/yabanin/pkg/migrate"
 	"github.com/reireirei/yabanin/pkg/regionrouter"
+	"github.com/reireirei/yabanin/pkg/testdb"
 	"github.com/reireirei/yabanin/services/loggerd/consumer"
 )
 
@@ -33,23 +37,52 @@ import (
 // every pooled connection, mirroring a real regional pool).
 const standRegion = "sg"
 
+// standPool returns the region-bearing stand pool: the YABANIN_TEST_STAND_PG_DSN
+// override when set, the standard testdb container otherwise.
 func standPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("stand integration tests are skipped in -short mode (fast loop stays Dockerless)")
+	if dsn := os.Getenv("YABANIN_TEST_STAND_PG_DSN"); dsn != "" {
+		if testing.Short() {
+			t.Skip("-short skips the integration stands even with an override")
+		}
+		return externalStandPool(t, dsn, standRegion)
 	}
-	dsn := os.Getenv("YABANIN_TEST_STAND_PG_DSN")
-	if dsn == "" {
-		t.Skip("YABANIN_TEST_STAND_PG_DSN not set: needs a disposable empty PostgreSQL stand " +
-			"(pkg/testdb's Docker harness is unavailable in this environment)")
+	return testdb.PostgresRegion(t, standRegion)
+}
+
+// regionlessPool returns a pool to the SAME stand database without the
+// app.region GUC hook — the composition a wiring layer that never calls
+// regionrouter hands over (the fail-closed scenario). Same override rules
+// as standPool; both pools must share one database so the regionless purge
+// sees the region-pool's seeds.
+func regionlessPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	if dsn := os.Getenv("YABANIN_TEST_STAND_PG_DSN"); dsn != "" {
+		if testing.Short() {
+			t.Skip("-short skips the integration stands even with an override")
+		}
+		return externalStandPool(t, dsn, "")
 	}
+	return testdb.Postgres(t)
+}
+
+// externalStandPool builds a stand pool on a locally provided DSN. A
+// non-empty region migrates the baseline (idempotent) and binds the
+// regionrouter hook to every pooled connection; an empty region builds the
+// deliberately regionless pool over the already-migrated database.
+func externalStandPool(t *testing.T, dsn, region string) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
-	if _, err := migrate.Run(ctx, dsn, standRegion); err != nil {
-		t.Fatalf("apply baseline migrations on the stand: %v", err)
+	if region != "" {
+		if _, err := migrate.Run(ctx, dsn, region); err != nil {
+			t.Fatalf("apply baseline migrations on the external stand: %v", err)
+		}
 	}
 	pc, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
-	pc.AfterConnect = regionrouter.AfterConnectRegion(standRegion)
+	if region != "" {
+		pc.AfterConnect = regionrouter.AfterConnectRegion(region)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
@@ -108,7 +141,7 @@ func wantHourBuckets(t *testing.T, got map[time.Time]float64, want map[time.Time
 	for h, n := range want {
 		v, ok := got[h.UTC().Truncate(time.Hour)]
 		require.True(t, ok, "missing bucket %s in %v", h.UTC(), got)
-		require.Equal(t, n, v, "bucket %s", h.UTC())
+		require.InDelta(t, n, v, 1e-9, "bucket %s", h.UTC())
 	}
 }
 
@@ -136,7 +169,44 @@ func wantRollupBuckets(t *testing.T, ctx context.Context, pool *pgxpool.Pool, or
 	}
 }
 
-// TestPurgeInvalidatesAnalyticsRollups_Integration pins the ENT-HIST-05 law:
+// rollupHarness builds the purge engine over the given pool with the clock
+// exposed for retry/takeover pacing. A nil rollups refresher keeps the
+// runner's default (refresher built on the runner's pool with no explicit
+// region — the composition a zero-config wiring produces).
+func rollupHarness(t *testing.T, pool *pgxpool.Pool, rollups DerivedRefresher) (*Engine, *fakeClock, *MemoryJournaler) {
+	t.Helper()
+	seedSchemaMigrations(t, context.Background(), pool, 1)
+	clock := newFakeClock()
+	clock.Advance(8 * 24 * time.Hour) // 2026-03-10T11:30Z: previewPeriod closed
+	journal := &MemoryJournaler{}
+	engine := NewEngine(NewMemoryJobStore(clock.Now), journal, EngineConfig{
+		LeaseTTL:    time.Minute,
+		MaxAttempts: 3,
+		Now:         clock.Now,
+		Stamp: func(ctx context.Context) (SchemaStamp, error) {
+			return SchemaStampFromDB(ctx, pool)
+		},
+	})
+	engine.RegisterRunner(OpPurge, NewPurgeRunner(pool, PurgeConfig{BatchSize: 500, Rollups: rollups}))
+	engine.SetBatchGuard(NewPurgeGrantGuard(pool))
+	return engine, clock, journal
+}
+
+// enqueuePurgeJob enqueues one confirmed purge job (the confirmation binds
+// the presented digest, mirroring the org-admin confirm step).
+func enqueuePurgeJob(t *testing.T, ctx context.Context, engine *Engine,
+	orgID string, sel Selection, digest, tag string) *Job {
+	t.Helper()
+	job, err := engine.Enqueue(ctx, EnqueueRequest{
+		OrgID: orgID, Op: OpPurge, Selection: sel,
+		PresentedDigest: digest, Confirmation: digest, IdempotencyKey: purgeJobKey(tag),
+		Actor: JobActor{Author: "u-admin-1"}, Caller: adminCaller(),
+	})
+	require.NoError(t, err, tag)
+	return job
+}
+
+// TestPurgeInvalidatesAnalyticsRollups_Integration pins the invalidation law:
 // after a purge confirms its deletions, the analytics rollups must stop
 // reporting the purged requests — before the job reports success — while
 // every bucket outside the purge window stays untouched.
@@ -187,12 +257,12 @@ func TestPurgeInvalidatesAnalyticsRollups_Integration(t *testing.T) {
 	wantHourBuckets(t, bucketCounts(t, pre), map[time.Time]float64{
 		at(2, 0, 0): 1, at(2, 10, 0): 3, at(2, 23, 0): 1, at(3, 9, 0): 2,
 	})
-	require.Equal(t, float64(7), pre.Totals["requests"], "pre-purge totals")
+	require.InDelta(t, float64(7), pre.Totals["requests"], 1e-9, "pre-purge totals")
 	wantRollupBuckets(t, ctx, pool, orgA, map[time.Time]int64{
 		at(2, 0, 0): 1, at(2, 10, 0): 3, at(2, 23, 0): 1, at(3, 9, 0): 2,
 	})
 	preB := rollupAnalytics(t, ctx, store, orgB)
-	require.Equal(t, float64(1), preB.Totals["requests"], "pre-purge org B totals")
+	require.InDelta(t, float64(1), preB.Totals["requests"], 1e-9, "pre-purge org B totals")
 
 	// Purge org A's closed [00:30, 23:59] window on 2026-03-02.
 	sel, err := NewSelection(orgA, "", Period{From: at(2, 0, 30), To: at(2, 23, 59)},
@@ -201,8 +271,14 @@ func TestPurgeInvalidatesAnalyticsRollups_Integration(t *testing.T) {
 	previewer := newIntPreviewer(t, pool)
 	report, err := previewer.Report(ctx, PreviewRequest{Op: OpPurge, Selection: sel, Caller: adminCaller()})
 	require.NoError(t, err)
-	engine, _ := newPurgeHarness(t, pool, 500)
-	stored := runPurgeToCompletion(t, ctx, engine, orgA, sel, report.SelectionDigest, "rollup")
+	engine, _, _ := rollupHarness(t, pool, nil)
+	job := enqueuePurgeJob(t, ctx, engine, orgA, sel, report.SelectionDigest, "rollup")
+	claimed, err := engine.ExecuteNext(ctx, "worker-purge-rollup")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	stored, err := engine.Status(ctx, orgA, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, JobCompleted, stored.Status, stored.LastError)
 	assert.EqualValues(t, 5, stored.Confirmed[FamilyRequestLogs], "in-scope requests deleted")
 	assert.EqualValues(t, 2, countScope(t, ctx, pool,
 		`SELECT COUNT(*) FROM request_logs WHERE org_id = $1::uuid`, orgA),
@@ -211,7 +287,7 @@ func TestPurgeInvalidatesAnalyticsRollups_Integration(t *testing.T) {
 	// THE LAW: the rollup must no longer report the purged requests.
 	post := rollupAnalytics(t, ctx, store, orgA)
 	wantHourBuckets(t, bucketCounts(t, post), map[time.Time]float64{at(3, 9, 0): 2})
-	assert.Equal(t, float64(2), post.Totals["requests"],
+	assert.InDelta(t, float64(2), post.Totals["requests"], 1e-9,
 		"rollup-eligible analytics must not report purged requests after the purge completes")
 	wantRollupBuckets(t, ctx, pool, orgA, map[time.Time]int64{at(3, 9, 0): 2})
 
@@ -219,6 +295,205 @@ func TestPurgeInvalidatesAnalyticsRollups_Integration(t *testing.T) {
 	// the purge window — the other org's in-window bucket and org A's
 	// out-of-window hour both stay exactly as they were.
 	postB := rollupAnalytics(t, ctx, store, orgB)
-	assert.Equal(t, float64(1), postB.Totals["requests"], "other org's in-window bucket survives the refresh")
+	assert.InDelta(t, float64(1), postB.Totals["requests"], 1e-9, "other org's in-window bucket survives the refresh")
 	wantRollupBuckets(t, ctx, pool, orgB, map[time.Time]int64{at(2, 10, 0): 1})
+}
+
+// TestPurgeRollupRegionlessFailsClosed_Integration pins the fail-closed law:
+// a wiring layer that never binds app.region (zero-config runner over a
+// regionless pool) makes the default refresher unable to match any region's
+// rollup rows — the refresh must ERROR (failing the job visibly), never
+// silently no-op, and the existing rollup rows must be left exactly as they
+// were. The deletions themselves are final (they happened before the hook),
+// which is precisely why the failure must be visible.
+func TestPurgeRollupRegionlessFailsClosed_Integration(t *testing.T) {
+	seedPool := standPool(t)   // region hook (app.region=sg): seeds + the rollup oracle
+	plain := regionlessPool(t) // NO app.region GUC — the defect composition
+	ctx := context.Background()
+
+	// Precondition: the plain pool really carries no region.
+	var region *string
+	require.NoError(t, plain.QueryRow(ctx, "SELECT current_setting('app.region', true)").Scan(&region))
+	require.Nil(t, region, "precondition: the plain pool must carry no app.region GUC")
+
+	orgA := seedPreviewOrg(t, ctx, seedPool)
+	at := func(day, hour, min int) time.Time {
+		return time.Date(2026, time.March, day, hour, min, 0, 0, time.UTC)
+	}
+	for _, seedAt := range []time.Time{at(2, 10, 15), at(2, 10, 30)} {
+		insertRequestLog(t, ctx, seedPool, orgA, "req-regionless-"+seedAt.Format("1504"), seedAt, nil)
+	}
+	// Rollups as the region-aware loggerd would have built them.
+	refresher := &consumer.RollupRefresher{DB: consumer.NewRollupDB(seedPool)}
+	skipped, err := refresher.RefreshWindow(ctx, at(2, 0, 0), at(3, 0, 0))
+	require.NoError(t, err)
+	require.False(t, skipped)
+	wantRollupBuckets(t, ctx, seedPool, orgA, map[time.Time]int64{at(2, 10, 0): 2})
+
+	// The purge runs entirely on the regionless pool (preview, plan,
+	// batches, default zero-config refresher): planning is org-scoped, not
+	// region-scoped, so the deletion succeeds — and the hook must then fail
+	// visibly instead of reporting a completed purge over stale rollups.
+	sel, err := NewSelection(orgA, "", Period{From: at(2, 0, 30), To: at(2, 23, 59)},
+		[]Family{FamilyRequestLogs}, SelectionFilters{}, previewNow())
+	require.NoError(t, err)
+	previewer := newIntPreviewer(t, plain)
+	report, err := previewer.Report(ctx, PreviewRequest{Op: OpPurge, Selection: sel, Caller: adminCaller()})
+	require.NoError(t, err)
+	engine, clock, _ := rollupHarness(t, plain, nil)
+	job := enqueuePurgeJob(t, ctx, engine, orgA, sel, report.SelectionDigest, "regionless")
+
+	var stored *Job
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			clock.Advance(time.Minute)
+		}
+		claimed, err := engine.ExecuteNext(ctx, fmt.Sprintf("worker-regionless-%d", attempt))
+		require.NoError(t, err)
+		require.True(t, claimed)
+		stored, err = engine.Status(ctx, orgA, job.ID)
+		require.NoError(t, err)
+		if stored.Status == JobFailed {
+			break
+		}
+	}
+	require.NotNil(t, stored)
+	require.Equal(t, JobFailed, stored.Status,
+		"the regionless refresh must fail the job, never complete over stale rollups")
+	assert.EqualValues(t, 2, stored.Confirmed[FamilyRequestLogs], "the deletions themselves succeeded")
+	assert.EqualValues(t, 0, countScope(t, ctx, seedPool,
+		`SELECT COUNT(*) FROM request_logs WHERE org_id = $1::uuid`, orgA), "rows are gone")
+	assert.Contains(t, stored.LastError, "app.region",
+		"the failure must name the missing GUC: %q", stored.LastError)
+	assert.Contains(t, stored.LastError, "derived invalidation",
+		"the failure must name the stage: %q", stored.LastError)
+
+	// The pre-existing rollup rows are untouched — the refresh errored
+	// before writing anything.
+	wantRollupBuckets(t, ctx, seedPool, orgA, map[time.Time]int64{at(2, 10, 0): 2})
+}
+
+// parkingRefresher wraps the real rollup refresher: the first window parks
+// until released, holding the real refresh (and the real job-scoped advisory
+// lock BeginDerived claimed) long enough for a takeover.
+type parkingRefresher struct {
+	inner   *consumer.RollupRefresher
+	park    chan struct{}
+	entered chan struct{}
+	once    sync.Once
+	calls   atomic.Int32
+}
+
+func (p *parkingRefresher) RefreshWindow(ctx context.Context, from, to time.Time) (bool, error) {
+	if p.calls.Add(1) == 1 {
+		p.once.Do(func() { close(p.entered) })
+		<-p.park
+	}
+	return p.inner.RefreshWindow(ctx, from, to)
+}
+
+// TestPurgeRollupHookSurvivesTakeover_Integration pins the takeover law with
+// the real advisory-lock wiring: worker A parks inside its hook past
+// LeaseTTL, worker B takes over, finds A's job-scoped pass lock held and
+// DEFERS (stands down without any store mutation) instead of failing on the
+// lock, then worker C re-drives the job to completion. The deletions are
+// applied exactly once and the final rollup state is correct.
+func TestPurgeRollupHookSurvivesTakeover_Integration(t *testing.T) {
+	pool := standPool(t)
+	ctx := context.Background()
+	orgA := seedPreviewOrg(t, ctx, pool)
+
+	at := func(day, hour, min int) time.Time {
+		return time.Date(2026, time.March, day, hour, min, 0, 0, time.UTC)
+	}
+	// Two in-window rows the purge deletes; one out-of-window row whose
+	// bucket must survive untouched (negative control).
+	for _, seedAt := range []time.Time{at(2, 10, 15), at(2, 10, 30)} {
+		insertRequestLog(t, ctx, pool, orgA, "req-takeover-"+seedAt.Format("1504"), seedAt, nil)
+	}
+	insertRequestLog(t, ctx, pool, orgA, "req-takeout-0910", at(3, 9, 10), nil)
+
+	parked := &parkingRefresher{
+		inner:   &consumer.RollupRefresher{DB: consumer.NewRollupDB(pool)},
+		park:    make(chan struct{}),
+		entered: make(chan struct{}),
+	}
+	engine, clock, journal := rollupHarness(t, pool, parked)
+
+	// Pre-purge rollups (what loggerd already built).
+	skipped, err := parked.inner.RefreshWindow(ctx, at(2, 0, 0), at(4, 0, 0))
+	require.NoError(t, err)
+	require.False(t, skipped)
+	wantRollupBuckets(t, ctx, pool, orgA, map[time.Time]int64{at(2, 10, 0): 2, at(3, 9, 0): 1})
+
+	sel, err := NewSelection(orgA, "", Period{From: at(2, 0, 30), To: at(2, 23, 59)},
+		[]Family{FamilyRequestLogs}, SelectionFilters{}, previewNow())
+	require.NoError(t, err)
+	previewer := newIntPreviewer(t, pool)
+	report, err := previewer.Report(ctx, PreviewRequest{Op: OpPurge, Selection: sel, Caller: adminCaller()})
+	require.NoError(t, err)
+	job := enqueuePurgeJob(t, ctx, engine, orgA, sel, report.SelectionDigest, "takeover")
+
+	// Worker A runs everything and parks inside its first hook window.
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := engine.ExecuteNext(ctx, "worker-a")
+		doneA <- err
+	}()
+	<-parked.entered
+	require.EqualValues(t, 1, parked.calls.Load(), "worker A is inside the first window")
+
+	// A's lease (1 minute TTL) expires; recovery requeues; B claims, hits
+	// A's job-scoped pass lock and defers.
+	clock.Advance(2 * time.Minute)
+	recovered, err := engine.store.RecoverExpiredLeases(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, recovered)
+	doneB := make(chan error, 1)
+	go func() {
+		_, err := engine.ExecuteNext(ctx, "worker-b")
+		doneB <- err
+	}()
+	require.Eventually(t, func() bool {
+		stored, err := engine.Status(ctx, orgA, job.ID)
+		if err != nil {
+			return false
+		}
+		return stored.Status == JobProcessing && stored.Attempts == 2
+	}, 10*time.Second, 10*time.Millisecond, "worker B must claim and defer on A's pass lock")
+	assert.EqualValues(t, 1, parked.calls.Load(), "the deferred worker never refreshes")
+
+	// A's window finishes; A's checkpoint renewal now fails (B owns the
+	// job) and A stops silently, releasing the pass.
+	close(parked.park)
+	require.NoError(t, <-doneA)
+	require.NoError(t, <-doneB)
+	stored, err := engine.Status(ctx, orgA, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, JobProcessing, stored.Status, "A stopped without finalizing; B deferred")
+
+	// B's lease expires (it never renewed it); C re-drives and completes.
+	clock.Advance(2 * time.Minute)
+	recovered, err = engine.store.RecoverExpiredLeases(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, recovered)
+	claimed, err := engine.ExecuteNext(ctx, "worker-c")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	stored, err = engine.Status(ctx, orgA, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, JobCompleted, stored.Status, stored.LastError)
+	assert.Empty(t, stored.LastError)
+	assert.EqualValues(t, 2, stored.Confirmed[FamilyRequestLogs])
+	assert.Equal(t, 3, stored.Attempts, "A, B and C each consumed one claim")
+	assert.Equal(t, 1, journal.Count(JournalAction(OpPurge, ActionCompleted)),
+		"exactly one completed entry, from the worker that finished the pass")
+
+	// THE LAW, after the takeover: the rollups no longer report the purged
+	// rows, and the out-of-window bucket is untouched.
+	wantRollupBuckets(t, ctx, pool, orgA, map[time.Time]int64{at(3, 9, 0): 1})
+	store := adminstore.New(pool, slog.Default(), nil)
+	post := rollupAnalytics(t, ctx, store, orgA)
+	assert.InDelta(t, float64(1), post.Totals["requests"], 1e-9,
+		"rollups must not report purged requests across the takeover")
 }
