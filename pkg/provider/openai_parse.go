@@ -19,13 +19,15 @@ const (
 func openAIParseUsage(body []byte) Usage {
 	var envelope usageEnvelope
 	if json.Unmarshal(body, &envelope) != nil {
-		return Usage{Source: UsageSourceNone}
+		// A body that does not decode at all is an unmeasurable metering
+		// observation, not evidence the endpoint omits usage.
+		return Usage{Source: UsageSourceNone, MeteringInvalid: true}
 	}
 	// OpenAI-compatible JSON bodies have historically priced valid primary
 	// counts without granting cache credit for malformed cache details.
 	s, err := decodeChatUsage(envelope.Usage, legacyChatCache)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(envelope.Usage) > 0}
 	}
 	return s.usage()
 }
@@ -33,7 +35,7 @@ func openAIParseUsage(body []byte) Usage {
 func withDefaultChatTotal(raw json.RawMessage) Usage {
 	s, err := decodeOpenAIUsage(raw)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(raw) > 0}
 	}
 	u := s.usage()
 	if !s.total.seen {
@@ -45,7 +47,7 @@ func withDefaultChatTotal(raw json.RawMessage) Usage {
 func parseChatTokenUsage(raw json.RawMessage) Usage {
 	s, err := decodeOpenAIUsage(raw)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(raw) > 0}
 	}
 	return s.usage()
 }
@@ -65,7 +67,7 @@ func decodeChatUsage(raw json.RawMessage, cachePolicy chatCachePolicy) (tokenSam
 	if err := json.Unmarshal(raw, &u); err != nil {
 		return tokenSample{}, err
 	}
-	s := tokenSample{input: u.Input, output: u.Output, total: u.Total}
+	s := tokenSample{input: u.Input, output: u.Output, total: u.Total, memberSeen: len(raw) > 0}
 	var err error
 	s.read, s.creation, err = decodeChatCache(u.Details, u.LegacyRead)
 	// A wrong-typed optional cache detail must not void valid primary counts:

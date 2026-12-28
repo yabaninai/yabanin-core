@@ -81,11 +81,12 @@ func (Anthropic) TranslateResponse(body []byte) ([]byte, error) {
 func (Anthropic) ParseUsage(body []byte) Usage {
 	var resp usageEnvelope
 	if json.Unmarshal(body, &resp) != nil {
-		return Usage{Source: UsageSourceNone}
+		// An undecodable body is an unmeasurable observation, not absence.
+		return Usage{Source: UsageSourceNone, MeteringInvalid: true}
 	}
 	s, err := decodeAnthropicUsage(resp.Usage)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(resp.Usage) > 0}
 	}
 	if s.empty() {
 		u := parseChatTokenUsage(resp.Usage)
@@ -103,7 +104,7 @@ func decodeAnthropicUsage(raw json.RawMessage) (tokenSample, error) {
 		Creation tokenCount `json:"cache_creation_input_tokens"`
 	}
 	err := json.Unmarshal(raw, &u)
-	return tokenSample{input: u.Input, output: u.Output, read: u.Read, creation: u.Creation}, err
+	return tokenSample{input: u.Input, output: u.Output, read: u.Read, creation: u.Creation, memberSeen: len(raw) > 0}, err
 }
 
 // mapAnthropicStop converts Anthropic stop_reason values to OpenAI

@@ -200,7 +200,7 @@ func decodeVertexUsage(raw json.RawMessage) (tokenSample, error) {
 		Read   tokenCount `json:"cachedContentTokenCount"`
 	}
 	err := json.Unmarshal(raw, &u)
-	return tokenSample{input: u.Input, output: u.Output, total: u.Total, read: u.Read}, err
+	return tokenSample{input: u.Input, output: u.Output, total: u.Total, read: u.Read, memberSeen: len(raw) > 0}, err
 }
 
 // TranslateRequest converts an OpenAI ChatCompletionRequest into the

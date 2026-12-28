@@ -28,8 +28,13 @@ func (c *tokenCount) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// tokenSample is the running metering state of one request. memberSeen is
+// sticky history: a usage member arrived at least once, even if a later bad
+// update cleared the counts. It survives every clearing rule and is ignored
+// by empty(), so an empty object still clears the sample.
 type tokenSample struct {
 	input, output, total, read, creation tokenCount
+	memberSeen                           bool
 }
 
 func (s tokenSample) fitsStorage() bool {
@@ -66,7 +71,7 @@ func (s tokenSample) usage() Usage {
 		return s.claimedUsage()
 	}
 	if !s.input.seen || !s.output.seen || s.negativeTotal() || !s.fitsStorage() {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: s.memberSeen}
 	}
 	return s.claimedUsage()
 }
@@ -94,16 +99,21 @@ func (s tokenSample) foldedUsage() Usage {
 // provenance string.
 func (s tokenSample) usageOnError() Usage {
 	if s.empty() {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: s.memberSeen}
 	}
 	return withComputedTotal(s.usage())
 }
 
-func (s tokenSample) empty() bool { return s == (tokenSample{}) }
+func (s tokenSample) empty() bool {
+	// memberSeen is history, not a count: an empty usage object must still
+	// count as bad metering, so it must not make the sample non-empty.
+	s.memberSeen = false
+	return s == (tokenSample{})
+}
 
 func (s *tokenSample) mergeSnapshot(next tokenSample, err error) {
 	if next.input.seen && next.output.seen {
-		*s = tokenSample{}
+		*s = tokenSample{memberSeen: s.memberSeen}
 	}
 	s.merge(next, err)
 }
@@ -115,8 +125,11 @@ func (s *tokenSample) mergeSnapshot(next tokenSample, err error) {
 // are cumulative within one request: a snapshot reporting zero must not
 // erase a cache count already observed.
 func (s *tokenSample) merge(next tokenSample, err error) {
+	if next.memberSeen {
+		s.memberSeen = true
+	}
 	if badMetering(next, err) {
-		*s = tokenSample{}
+		*s = tokenSample{memberSeen: s.memberSeen}
 		return
 	}
 	for _, pair := range []struct {

@@ -337,7 +337,10 @@ func TestVertexRegression_NonStreamUsageBoundaries(t *testing.T) {
 		// count, so prompt+total alone must not price the request.
 		raw := []byte(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}],` +
 			`"usageMetadata":{"promptTokenCount":7,"totalTokenCount":7}}`)
-		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(raw))
+		// The native wire is the metering observation: a sent usageMetadata
+		// that cannot price the request is metered-but-invalid. The
+		// translated wire drops the unusable member, so it reads as absence.
+		assert.Equal(t, Usage{Source: UsageSourceNone, MeteringInvalid: true}, (*Vertex)(nil).ParseUsage(raw))
 		out, err := (&Vertex{}).TranslateResponse(raw)
 		require.NoError(t, err)
 		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(out))
