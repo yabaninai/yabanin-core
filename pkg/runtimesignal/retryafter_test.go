@@ -31,6 +31,8 @@ func TestRetryAfterSeconds(t *testing.T) {
 		{"whole seconds pass through", 30 * time.Second, 30},
 		{"sub-second remainder rounds up", 30*time.Second + 500*time.Millisecond, 31},
 		{"exact maximum", 60 * time.Second, 60},
+		{"just above the maximum clamps", 60*time.Second + time.Nanosecond, 60},
+		{"above the maximum with a remainder clamps", 60*time.Second + 500*time.Millisecond, 60},
 		{"above the maximum clamps", 90 * time.Second, 60},
 		{"largest duration clamps", time.Duration(math.MaxInt64), 60},
 	} {

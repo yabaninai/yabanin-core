@@ -130,10 +130,11 @@ a new window, supply only dispatches from the new window; there is no automatic 
     when it is explicitly enforced, the client sees `429` with `Retry-After` and the pause is TTL-bounded so
     it expires on its own (response-shape precedent: `pkg/gateway/tokenbudget.go:218-223`). The enforced
     `Retry-After` is part of this frozen contract (`pkg/runtimesignal.RetryAfterSeconds`): it is computed
-    from the configured pause, never a constant; sub-second pauses and sub-second remainders round up so
-    the client never retries before the pause ends; a pause above `MaxRetryAfterSeconds` (60) clamps to 60;
-    `MinRetryAfterSeconds` is 1; and a non-positive pause is malformed configuration that fails closed at
-    60, never weakening the throttle to an immediate retry.
+    computed from the configured pause; sub-second pauses and sub-second remainders round up so the client
+    never retries before the pause ends; a pause above `MaxRetryAfterSeconds` (60) reports 60, so the client
+    is re-throttled until the pause expires; the floor `MinRetryAfterSeconds` is 1; and a non-positive
+    pause is malformed configuration that reports 60, never weakening the throttle to an immediate retry.
+    The enforcement path that consumes this value must still reject or log a malformed pause.
 3. **Shadow by default.** New signal sources start in shadow mode: findings are recorded for observability
    and never change the request outcome. Here *shadow* is the `shadow` setting of the policy kill-switch
    (`pkg/gateway/gateway_policy.go:110`, resolved at `:156-157`), the same posture as budget reservations
