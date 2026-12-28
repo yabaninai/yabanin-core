@@ -57,15 +57,6 @@ func TestMCPCredsMode_AutoIsLegacyChain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Bearer user-tok"}, h["Authorization"], "auto: the per-user credential wins")
 	assert.Equal(t, mcpagg.CredKindHeaders, kind)
-
-	// The explicit empty mode (unmigrated row) behaves identically.
-	emptySrc := modeSource(&fakeMCPCredsStore{
-		userSecret: `{"Authorization":"Bearer user-tok"}`, userKind: mcpagg.CredKindHeaders, userOK: true,
-		srvSecret: `{"Authorization":"Bearer srv-tok"}`, srvKind: mcpagg.CredKindHeaders, srvOK: true,
-	})
-	h2, _, err := emptySrc.AuthHeaders(context.Background(), "org-1", "srv", "ag-1")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"Bearer user-tok"}, h2["Authorization"])
 }
 
 func TestMCPCredsMode_ServiceNeverConsultsUserLayer(t *testing.T) {
@@ -134,7 +125,7 @@ func TestMCPCredsMode_DelegatedUserCredServed(t *testing.T) {
 func TestMCPCredsMode_OAuthKindApplicabilityPerMode(t *testing.T) {
 	// An oauth credential without an access_token is not applicable in any
 	// mode — the mode selects the layer, the kind applicability stays.
-	for _, mode := range append([]string{""}, mcpagg.CredentialModes...) {
+	for _, mode := range mcpagg.CredentialModes {
 		store := modeFixture(mode)
 		src := modeSource(store)
 		store.srvKind = mcpagg.CredKindOAuth

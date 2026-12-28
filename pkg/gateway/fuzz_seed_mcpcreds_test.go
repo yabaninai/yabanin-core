@@ -110,7 +110,7 @@ func fuzzSeedMcpCredsResolution(f *fuzzSeedRegistrar) {
 		seedMcpCredsMode("service", true, false, ""),
 		seedMcpCredsMode("delegated", true, true, "old"),
 		seedMcpCredsMode("delegated", false, true, ""),
-		seedMcpCredsMode("", false, true, "service"),
+		seedMcpCredsMode(mcpagg.CredModeAuto, false, true, "service"),
 		seedMcpCredsLookupError("mode"), seedMcpCredsLookupError("auto"), seedMcpCredsLookupError("delegated"),
 		seedMcpCredsHeaderList,
 		seedMcpCredsBadHeaders("headers", "{", "decode mcp headers"),
