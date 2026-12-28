@@ -25,9 +25,9 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 // setupFixtureDB returns a fixture-owned, isolated-schema pool on the shared
 // stand — the ownership boundary for every raw-DDL fixture in this package
 // (testdb.PostgresOwnedSchema, the A05 primitive). setupTestTables builds
-// the illustrative interim posture (the invocation-column shape including
-// the global usage
-// index the production baseline no longer carries) and teardownTestTables
+// the shipped baseline ledger posture (the invocation-column shape with its
+// two domain-split usage arbiters, byte-mirrored from the baseline DDL) and
+// teardownTestTables
 // DROPs the tables;
 // inside the fixture schema that DDL can never reshape the public migrated
 // schema that overshoot, sqlcontract, the crash/starter corpora and the
@@ -73,27 +73,17 @@ func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("create credit_transactions: %v", err)
 	}
-	// Global usage-identity backstop, restored next to the domain-split
-	// arbiters:
-	// sibling tests drop and recreate credit_transactions in older shapes
-	// and -shuffle decides who runs first, so every setup guarantees the
-	// full interim posture (original global index live next to the
-	// domain-split arbiters) instead of inheriting whatever shape the
-	// previous test left behind.
-	_, err = pool.Exec(ctx, `
-		CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_request_id
-		ON credit_transactions (request_id)
-		WHERE request_id IS NOT NULL AND type = 'usage'::text;
-	`)
-	if err != nil {
-		t.Fatalf("restore the production usage-identity unique index: %v", err)
-	}
-	// Invocation identity, byte-mirrored: the invocation
-	// column plus the domain-split usage arbiters. The original global
-	// index above intentionally stays live alongside them — the interim
-	// posture this fixture pins: same-correlation usage rows still
-	// collide loudly under it (the production baseline no longer carries
-	// that global index).
+	// Identity-domain usage arbiters, byte-mirrored from the shipped
+	// baseline DDL (migrations/0001_init.up.sql). Sibling tests drop and
+	// recreate credit_transactions in older shapes and -shuffle decides
+	// who runs first, so every setup re-guarantees the baseline posture
+	// instead of inheriting whatever shape the previous test left behind.
+	// The interim global usage index
+	// (uniq_credit_transactions_usage_request_id) is deliberately NOT
+	// restored: the shipped ledger lets one request id span both identity
+	// domains — the two partial arbiters below are the only
+	// usage-identity constraints production carries, so the fixture must
+	// exercise exactly those.
 	_, err = pool.Exec(ctx, `
 		ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS invocation_id uuid;
 		CREATE UNIQUE INDEX IF NOT EXISTS uniq_credit_transactions_usage_legacy
@@ -104,7 +94,7 @@ func setupTestTables(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 			WHERE ((invocation_id IS NOT NULL) AND (type = 'usage'::text));
 	`)
 	if err != nil {
-		t.Fatalf("apply 0028 invocation scaffolding: %v", err)
+		t.Fatalf("apply the invocation identity to the credit_transactions fixture: %v", err)
 	}
 }
 
