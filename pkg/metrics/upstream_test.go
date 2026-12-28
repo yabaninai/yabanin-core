@@ -212,14 +212,7 @@ func TestMetricsLabelsPresent(t *testing.T) {
 		"gateway_upstream_health_state",
 	}
 	for _, exp := range expected {
-		found := false
-		for _, n := range familyNames {
-			if n == exp {
-				found = true
-				break
-			}
-		}
-		assert.True(t, found, "expected metric family %q not found; got: %v", exp, familyNames)
+		assert.Contains(t, familyNames, exp, "expected metric family not registered")
 	}
 
 	// Verify labels exist on the requests_total metric.

@@ -65,7 +65,8 @@ func decodeChatUsage(raw json.RawMessage, cachePolicy chatCachePolicy) (tokenSam
 		LegacyRead json.RawMessage `json:"prompt_cache_hit_tokens"`
 	}
 	if err := json.Unmarshal(raw, &u); err != nil {
-		return tokenSample{}, err
+		// A malformed member was still present: invalid, not absent.
+		return tokenSample{memberSeen: len(raw) > 0}, err
 	}
 	s := tokenSample{input: u.Input, output: u.Output, total: u.Total, memberSeen: len(raw) > 0}
 	var err error
