@@ -237,6 +237,28 @@ func TestAnthropicStreamHandler_InBandDoneTerminates(t *testing.T) {
 	}, usage)
 }
 
+// TestAnthropicStreamHandler_ShortWriteStops pins the relay half of the
+// short-write contract: a chunk write the writer acknowledges one byte short
+// (nil error) must end the stream with io.ErrShortWrite instead of relaying
+// the rest over a truncated client connection.
+func TestAnthropicStreamHandler_ShortWriteStops(t *testing.T) {
+	const sse = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"canary\"}}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close() // NopCloser: Close is a no-op
+	rec, buf := newRecorder()
+	w := shortAckRecorder{rec}
+
+	usage, err := NewStreamHandler("anthropic", "claude-3").HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	require.ErrorContains(t, err, "stream write failed")
+	assert.NotContains(t, buf.String(), "data: [DONE]", "a short chunk write must not reach the terminator")
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage)
+}
+
 // doneFailRecorder fails the client write only for the [DONE] terminator.
 type doneFailRecorder struct{ *recorderFlusher }
 
@@ -264,6 +286,44 @@ func TestWriteDoneKeepsErrorChain(t *testing.T) {
 	sentinel := errors.New("pipe closed")
 	err := writeDone(failingWriter{err: sentinel}, failingWriter{err: sentinel})
 	require.ErrorIs(t, err, sentinel, "the [DONE] failure must wrap the underlying write error")
+	require.ErrorContains(t, err, "write [DONE] failed")
+}
+
+// shortAckWriter acknowledges every write one byte short with a nil error —
+// the silent truncation case the SSE write helpers must detect as
+// io.ErrShortWrite. It satisfies http.ResponseWriter for direct probes.
+type shortAckWriter struct{}
+
+func (shortAckWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) - 1, nil
+}
+func (shortAckWriter) Flush()              {}
+func (shortAckWriter) Header() http.Header { return http.Header{} }
+func (shortAckWriter) WriteHeader(int)     {}
+
+// shortAckRecorder wraps the recorder so every acknowledged write is one
+// byte short with a nil error. The frame bytes still land in the buffer —
+// the handler must nevertheless treat the frame as a short write and stop.
+type shortAckRecorder struct{ *recorderFlusher }
+
+func (w shortAckRecorder) Write(p []byte) (int, error) {
+	n, err := w.recorderFlusher.Write(p)
+	if err == nil && n > 0 {
+		return n - 1, nil
+	}
+	return n, err
+}
+
+// TestWriteDoneShortWrite pins the terminator half of the short-write
+// contract: a writer that accepts the bytes but acknowledges fewer than the
+// [DONE] frame without an error must fail the terminator, not report
+// success over a truncated client stream.
+func TestWriteDoneShortWrite(t *testing.T) {
+	err := writeDone(shortAckWriter{}, shortAckWriter{})
+	require.ErrorIs(t, err, io.ErrShortWrite)
 	require.ErrorContains(t, err, "write [DONE] failed")
 }
 

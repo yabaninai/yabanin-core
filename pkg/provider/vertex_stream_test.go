@@ -7,6 +7,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -263,6 +264,27 @@ func TestVertexStreamHandler_ClientWriteFailureStops(t *testing.T) {
 	assert.Contains(t, out, `"role":"assistant"`, "the chunk written before the failure stays delivered")
 	assert.NotContains(t, out, "canary")
 	assert.NotContains(t, out, "data: [DONE]", "a failed chunk write must not reach the terminator")
+	assert.Equal(t, Usage{
+		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
+	}, usage)
+}
+
+// TestVertexStreamHandler_ShortWriteStops pins the short-write half of the
+// vertex wire contract: a chunk write the writer acknowledges one byte short
+// (nil error) must end the stream with io.ErrShortWrite — the usage parsed
+// with the failed event stays returned and no terminator is sent.
+func TestVertexStreamHandler_ShortWriteStops(t *testing.T) {
+	const sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"canary\"}]}}],\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}\n\n"
+
+	resp := newSSEResponse(sse)
+	defer resp.Body.Close()
+	rec, buf := newRecorder()
+	w := shortAckRecorder{rec}
+
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, resp)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	assert.Contains(t, err.Error(), "stream write failed")
+	assert.NotContains(t, buf.String(), "data: [DONE]", "a short chunk write must not reach the terminator")
 	assert.Equal(t, Usage{
 		PromptTokens: 7, CompletionTokens: 2, TotalTokens: 9, Source: UsageSourceProvider,
 	}, usage)

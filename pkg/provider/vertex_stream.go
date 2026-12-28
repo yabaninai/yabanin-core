@@ -92,7 +92,7 @@ func vertexDataPayload(line []byte) ([]byte, bool) {
 // writeChunks forwards translated chunks as SSE data frames.
 func writeChunks(w http.ResponseWriter, flusher http.Flusher, chunks []string) error {
 	for _, chunk := range chunks {
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+		if err := writeSSEData(w, chunk); err != nil {
 			return fmt.Errorf("stream write failed: %w", err)
 		}
 		flusher.Flush()

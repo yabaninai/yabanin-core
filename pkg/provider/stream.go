@@ -528,7 +528,7 @@ func (r *anthropicStreamRelay) relayEvent(w http.ResponseWriter, flusher http.Fl
 		return false, fmt.Errorf("translate anthropic event %q: %w", r.pendingEventType, terr)
 	}
 	if chunk != "" {
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", chunk); err != nil {
+		if err := writeSSEData(w, chunk); err != nil {
 			return false, fmt.Errorf("stream write failed: %w", err)
 		}
 		flusher.Flush()
@@ -539,11 +539,25 @@ func (r *anthropicStreamRelay) relayEvent(w http.ResponseWriter, flusher http.Fl
 	return true, writeDone(w, flusher)
 }
 
+// writeSSEData writes one "data: <chunk>\n\n" SSE frame and turns a short
+// write (fewer bytes acknowledged than the frame, nil error) into
+// io.ErrShortWrite: a truncating writer would otherwise silently cut the
+// client stream mid-frame while the handler reports success. Every
+// translating relay writes its frames through this helper.
+func writeSSEData(w io.Writer, chunk string) error {
+	frame := []byte("data: " + chunk + "\n\n")
+	n, err := w.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 // writeDone emits the OpenAI stream terminator. Returns the underlying write
 // error (wrapped, not flattened) so the caller can stop cleanly on client
 // disconnect and errors.Is can match the original cause.
 func writeDone(w http.ResponseWriter, flusher http.Flusher) error {
-	if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
+	if err := writeSSEData(w, "[DONE]"); err != nil {
 		return fmt.Errorf("write [DONE] failed: %w", err)
 	}
 	flusher.Flush()
