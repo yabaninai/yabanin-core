@@ -62,16 +62,14 @@ type PlanReporter interface {
 }
 
 // DerivedInvalidator is an optional Runner extension for purge completion:
-// once every planned batch is confirmed the rows are already gone, but
-// derived storage built outside the purge's own families — the analytics
-// rollups above all — still reports them until its own refresh cycle runs
-// (ENT-HIST-05). The runner therefore refreshes every derived window the
-// selection overlaps before the engine finalizes success. A failure is a
-// runner failure (retried, then a visible job failure): a purge must never
-// complete with stale derived rows, and it must not fail-closed silently —
-// the deletion already happened, so the error surfaces on the job.
+// BeginDerived claims the invalidation pass (windows plus a release func;
+// ErrDerivedDeferred when another worker holds the pass) and
+// InvalidateDerived refreshes one window. A failure is a runner failure —
+// the deletions already happened, so the error surfaces on the job instead
+// of reporting success with stale derived rows.
 type DerivedInvalidator interface {
-	InvalidateDerived(ctx context.Context, job *Job) error
+	BeginDerived(ctx context.Context, job *Job) (windows [][2]time.Time, release func(), err error)
+	InvalidateDerived(ctx context.Context, job *Job, from, to time.Time) error
 }
 
 // EngineConfig tunes the engine. Zero values fall back to the defaults of
@@ -356,6 +354,131 @@ func (e *Engine) Run(ctx context.Context, workerID string) error {
 	}
 }
 
+// planJob runs the pre-batch planning phase for an unplanned job: snapshot
+// verification (fail-closed drift refusal), id-precise planning, protected
+// row reporting and the empty-selection no-op — which persists the captured
+// plan and finalizes the job completed right here (rows zero; nothing
+// derived to invalidate). Returns the captured checkpoint and stop=true
+// when the job is already finalized or the failure was routed to its retry
+// path; plan failures are runner errors, persistence failures store errors.
+func (e *Engine) planJob(ctx context.Context, runner Runner, job *Job) (Checkpoint, bool) {
+	if job.Checkpoint.Planned {
+		return job.Checkpoint, false
+	}
+	// Snapshot verification BEFORE planning: drift between preview and
+	// replay refuses fail-closed (digest gate, 04-ACCEPTANCE §2).
+	if err := runner.VerifySnapshot(ctx, job); err != nil {
+		e.handleRunnerError(ctx, job, err, "verify snapshot")
+		return Checkpoint{}, true
+	}
+	plan, err := runner.Plan(ctx, job)
+	if err != nil {
+		e.handleRunnerError(ctx, job, err, "plan")
+		return Checkpoint{}, true
+	}
+	cp := Checkpoint{Planned: true, Plan: plan}
+	// Protected-row reporting rides the captured checkpoint (see
+	// PlanReporter): it lands in the same SaveCheckpoint that persists
+	// the plan, including on the empty-plan no-op path below.
+	if reporter, ok := runner.(PlanReporter); ok {
+		if err := reporter.PlanReport(ctx, job, &cp); err != nil {
+			e.handleRunnerError(ctx, job, err, "plan report")
+			return Checkpoint{}, true
+		}
+	}
+	if len(plan) == 0 {
+		// Empty selection: a valid no-op completion — rows zero. Persist
+		// the (empty) captured plan first so the planned flag survives.
+		if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
+			e.handleStoreError(ctx, job, err, "save checkpoint")
+			return Checkpoint{}, true
+		}
+		e.finalizeCompleted(ctx, runner, job, cp)
+		return Checkpoint{}, true
+	}
+	if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
+		e.handleStoreError(ctx, job, err, "save checkpoint")
+		return Checkpoint{}, true
+	}
+	return cp, false
+}
+
+// batchStep runs one planned batch through the effect boundary: reload for
+// cancel + lease identity, the lease fence, the grant guard, the batch
+// itself and its checkpoint + journal. The cancel check must happen before
+// every batch so a cancel request always stops the NEXT batch, never
+// mid-batch.
+//
+// The lease fence matters because a worker whose lease expired and was
+// taken over (another worker's claim after recovery) would otherwise
+// re-execute the batch the new owner is executing, and its failure paths
+// below would finalize or release using the NEW owner's worker id — store
+// transitions guarded by hold() would then succeed against the new owner's
+// lease. A stale worker stops without any store mutation; the new owner
+// drives the job from its own claim.
+//
+// After the fence passes, the adopted (reloaded) job carries the verified
+// claimant identity: if the lease is lost between here and a transition,
+// the store's hold() guard refuses it with ErrLeaseLost — never the new
+// owner. Returns the adopted job, the advanced checkpoint and stop=true
+// when the job left this worker's hands (reload failure, lost lease,
+// cancel) or the batch failed into its retry path.
+func (e *Engine) batchStep(ctx context.Context, runner Runner, job *Job, cp Checkpoint, i int) (*Job, Checkpoint, bool) {
+	// Reload for cancel + lease identity (see the fence notes above).
+	fresh, err := e.store.JobByID(ctx, job.OrgID, job.ID)
+	if err != nil {
+		e.handleStoreError(ctx, job, err, "reload job")
+		return job, cp, true
+	}
+	if !leaseHeld(job, fresh, e.cfg.Now()) {
+		e.cfg.Logger.Info("historyops: lease lost before batch, stopping",
+			"job", job.ID, "worker", job.WorkerID, "batch", i)
+		return job, cp, true
+	}
+	job = fresh
+	if !job.CancelRequested.IsZero() {
+		e.finalizeCanceled(ctx, runner, job, cp)
+		return job, cp, true
+	}
+	if e.guard != nil {
+		if err := e.guard.BatchAllowed(ctx, job, cp.Plan[i]); err != nil {
+			e.handleRunnerError(ctx, job, err, "batch guard")
+			return job, cp, true
+		}
+	}
+	counts, err := runner.ExecuteBatch(ctx, job, i, cp.Plan[i])
+	if err != nil {
+		e.handleRunnerError(ctx, job, err, fmt.Sprintf("batch %d", i))
+		return job, cp, true
+	}
+	cp.NextBatch = i + 1
+	confirmed := job.Confirmed.Clone()
+	confirmed.Add(counts)
+	if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, confirmed); err != nil {
+		e.handleStoreError(ctx, job, err, "save checkpoint")
+		return job, cp, true
+	}
+	// Mirror the persisted counts on the local job: later checkpoint writes
+	// (the derived-invalidation lease renewals) re-persist job.Confirmed, and
+	// a stale local copy would silently roll the terminal counts back to the
+	// last reload's value.
+	job.Confirmed = confirmed
+	e.journalEntry(ctx, Entry{
+		Action: JournalAction(job.Op, ActionBatch),
+		OrgID:  job.OrgID,
+		JobID:  job.ID,
+		Op:     job.Op,
+		Actor:  job.Actor,
+		Details: detailf(
+			"batch", int64(i),
+			"digest", job.SelectionDigest,
+			"rows", confirmed.Total(),
+			"rows_by_family", familyCountsDetail(confirmed),
+		),
+	})
+	return job, cp, false
+}
+
 // execute drives one claimed job through its lifecycle. Every terminal exit
 // path journals exactly one terminal entry per verb.
 func (e *Engine) execute(ctx context.Context, job *Job) {
@@ -365,121 +488,18 @@ func (e *Engine) execute(ctx context.Context, job *Job) {
 		e.finalizeFailed(ctx, job, nil, "no runner registered for operation "+string(job.Op))
 		return
 	}
-	cp := job.Checkpoint
-	if !cp.Planned {
-		// Snapshot verification BEFORE planning: drift between preview and
-		// replay refuses fail-closed (digest gate, 04-ACCEPTANCE §2).
-		if err := runner.VerifySnapshot(ctx, job); err != nil {
-			e.handleRunnerError(ctx, job, err, "verify snapshot")
-			return
-		}
-		plan, err := runner.Plan(ctx, job)
-		if err != nil {
-			e.handleRunnerError(ctx, job, err, "plan")
-			return
-		}
-		cp = Checkpoint{Planned: true, Plan: plan}
-		// Protected-row reporting rides the captured checkpoint (see
-		// PlanReporter): it lands in the same SaveCheckpoint that persists
-		// the plan, including on the empty-plan no-op path below.
-		if reporter, ok := runner.(PlanReporter); ok {
-			if err := reporter.PlanReport(ctx, job, &cp); err != nil {
-				e.handleRunnerError(ctx, job, err, "plan report")
-				return
-			}
-		}
-		if len(plan) == 0 {
-			// Empty selection: a valid no-op completion — rows zero. Persist
-			// the (empty) captured plan first so the planned flag survives.
-			if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
-				e.handleStoreError(ctx, job, err, "save checkpoint")
-				return
-			}
-			e.finalizeCompleted(ctx, job, cp)
-			return
-		}
-		if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
-			e.handleStoreError(ctx, job, err, "save checkpoint")
-			return
-		}
+	cp, stop := e.planJob(ctx, runner, job)
+	if stop {
+		return
 	}
 	for i := cp.NextBatch; i < len(cp.Plan); i++ {
-		// Reload for cancel + lease identity: the cancel check must happen
-		// before every batch so a cancel request always stops the NEXT batch,
-		// never mid-batch.
-		fresh, err := e.store.JobByID(ctx, job.OrgID, job.ID)
-		if err != nil {
-			e.handleStoreError(ctx, job, err, "reload job")
-			return
-		}
-		// Lease fence at the effect boundary: the reload must confirm this
-		// worker still owns the job with a live lease before any batch runs.
-		// Without it, a worker whose lease expired and was taken over (another
-		// worker's claim after recovery) would re-execute the batch the new
-		// owner is executing, and its failure paths below would finalize or
-		// release using the NEW owner's worker id — store transitions guarded
-		// by hold() would then succeed against the new owner's lease. A stale
-		// worker stops without any store mutation; the new owner drives the
-		// job from its own claim.
-		if !leaseHeld(job, fresh, e.cfg.Now()) {
-			e.cfg.Logger.Info("historyops: lease lost before batch, stopping",
-				"job", job.ID, "worker", job.WorkerID, "batch", i)
-			return
-		}
-		// Fence passed: adopt the reloaded job so every subsequent store
-		// transition and error path carries the verified claimant identity.
-		// If the lease is lost between here and a transition, the store's
-		// hold() guard refuses it with ErrLeaseLost — never the new owner.
-		job = fresh
-		if !job.CancelRequested.IsZero() {
-			e.finalizeCanceled(ctx, job, cp)
-			return
-		}
-		if e.guard != nil {
-			if err := e.guard.BatchAllowed(ctx, job, cp.Plan[i]); err != nil {
-				e.handleRunnerError(ctx, job, err, "batch guard")
-				return
-			}
-		}
-		counts, err := runner.ExecuteBatch(ctx, job, i, cp.Plan[i])
-		if err != nil {
-			e.handleRunnerError(ctx, job, err, fmt.Sprintf("batch %d", i))
-			return
-		}
-		cp.NextBatch = i + 1
-		confirmed := job.Confirmed.Clone()
-		confirmed.Add(counts)
-		if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, confirmed); err != nil {
-			e.handleStoreError(ctx, job, err, "save checkpoint")
-			return
-		}
-		e.journalEntry(ctx, Entry{
-			Action: JournalAction(job.Op, ActionBatch),
-			OrgID:  job.OrgID,
-			JobID:  job.ID,
-			Op:     job.Op,
-			Actor:  job.Actor,
-			Details: detailf(
-				"batch", int64(i),
-				"digest", job.SelectionDigest,
-				"rows", confirmed.Total(),
-				"rows_by_family", familyCountsDetail(confirmed),
-			),
-		})
-	}
-	// Derived invalidation: after all batches are confirmed, the runner may
-	// need to refresh derived storage (analytics rollups) so success is not
-	// reported while stale derived rows still count deleted requests. The
-	// empty-plan path finalized above; a completed resume falls through the
-	// loop to the same hook, so a crash between the last batch and the
-	// refresh still refreshes before completion.
-	if invalidator, ok := runner.(DerivedInvalidator); ok && len(cp.Plan) > 0 {
-		if err := invalidator.InvalidateDerived(ctx, job); err != nil {
-			e.handleRunnerError(ctx, job, err, "derived invalidation")
+		var stop bool
+		job, cp, stop = e.batchStep(ctx, runner, job, cp, i)
+		if stop {
 			return
 		}
 	}
-	e.finalizeCompleted(ctx, job, cp)
+	e.finalizeCompleted(ctx, runner, job, cp)
 }
 
 // leaseHeld reports whether the reloaded job still belongs to the claiming
@@ -525,10 +545,75 @@ func (e *Engine) retryOrFail(ctx context.Context, job *Job, err error) {
 	}
 }
 
+// invalidationOutcome classifies one derived-invalidation pass for the
+// finalize paths.
+type invalidationOutcome int
+
+const (
+	invalidationDone     invalidationOutcome = iota // pass completed
+	invalidationStopped                             // lease lost — another worker owns the job
+	invalidationDeferred                            // same job's hook already running elsewhere
+	invalidationFailed                              // hook error — surface it on the job
+)
+
+// invalidateDerived drives the runner's derived-invalidation hook in hourly
+// windows, renewing the lease between windows: each window is bounded work,
+// so a wide period can no longer outlive LeaseTTL (which made recovery hand
+// the job to another worker mid-refresh and fail it on the rollup lock). A
+// lost lease or a deferred pass stops without any store mutation — the new
+// owner re-drives the job — while a hook failure surfaces to the caller.
+func (e *Engine) invalidateDerived(ctx context.Context, runner Runner, job *Job, cp Checkpoint) (invalidationOutcome, error) {
+	hook, ok := runner.(DerivedInvalidator)
+	if !ok {
+		return invalidationDone, nil
+	}
+	windows, release, err := hook.BeginDerived(ctx, job)
+	if err != nil {
+		if errors.Is(err, ErrDerivedDeferred) {
+			return invalidationDeferred, nil
+		}
+		return invalidationFailed, err
+	}
+	if release != nil {
+		defer release()
+	}
+	for _, w := range windows {
+		if err := hook.InvalidateDerived(ctx, job, w[0], w[1]); err != nil {
+			return invalidationFailed, err
+		}
+		// SaveCheckpoint is the lease renewal; its hold() guard turns a
+		// lost lease into ErrLeaseLost instead of a write against the new
+		// owner's claim.
+		if err := e.store.SaveCheckpoint(ctx, job.ID, job.WorkerID, e.cfg.LeaseTTL, cp, job.Confirmed); err != nil {
+			if errors.Is(err, ErrLeaseLost) {
+				return invalidationStopped, nil
+			}
+			e.cfg.Logger.Error("historyops: store failure", "job", job.ID, "stage", "derived invalidation checkpoint", "err", err)
+			return invalidationFailed, fmt.Errorf("save checkpoint: %w", err)
+		}
+	}
+	return invalidationDone, nil
+}
+
 // finalizeCompleted marks the job completed and journals the terminal entry
 // with the final confirmed counts (re-read so the checkpoint state, not a
-// stale local copy, is what the terminal state reports).
-func (e *Engine) finalizeCompleted(ctx context.Context, job *Job, cp Checkpoint) {
+// stale local copy, is what the terminal state reports). The derived
+// invalidation hook runs first — success must not be reported while stale
+// derived rows still count the deleted requests; a completed resume falls
+// through the batch loop to the same hook, so a crash between the last
+// batch and the refresh still refreshes before completion.
+func (e *Engine) finalizeCompleted(ctx context.Context, runner Runner, job *Job, cp Checkpoint) {
+	if len(cp.Plan) > 0 {
+		switch outcome, err := e.invalidateDerived(ctx, runner, job, cp); outcome {
+		case invalidationStopped, invalidationDeferred:
+			// No store mutation from this worker: the new owner (or the
+			// running hook) re-drives the job from recovery.
+			return
+		case invalidationFailed:
+			e.handleRunnerError(ctx, job, err, "derived invalidation")
+			return
+		}
+	}
 	fresh, err := e.store.JobByID(ctx, job.OrgID, job.ID)
 	if err != nil {
 		e.cfg.Logger.Error("historyops: reload before completion failed", "job", job.ID, "err", err)
@@ -554,9 +639,26 @@ func (e *Engine) finalizeCompleted(ctx context.Context, job *Job, cp Checkpoint)
 	})
 }
 
-func (e *Engine) finalizeCanceled(ctx context.Context, job *Job, cp Checkpoint) {
-	confirmed := job.Confirmed.Clone()
-	if err := e.store.Finalize(ctx, job.ID, job.WorkerID, JobCanceled, confirmed, nil, "canceled by org-admin"); err != nil {
+// finalizeCanceled finalizes a cancel request. The cancel only stops
+// REMAINING batches — deletions already confirmed are final — so the
+// derived-invalidation hook still runs for the confirmed rows before the
+// terminal write: a canceled purge must not leave stale rollups either. A
+// hook failure is recorded on the canceled job (the operator's cancel wins;
+// the invalidation cause stays visible) instead of retrying a canceled job.
+func (e *Engine) finalizeCanceled(ctx context.Context, runner Runner, job *Job, cp Checkpoint) {
+	lastErr := "canceled by org-admin"
+	if job.Confirmed.Total() > 0 {
+		outcome, err := e.invalidateDerived(ctx, runner, job, cp)
+		switch outcome {
+		case invalidationStopped, invalidationDeferred:
+			// No store mutation from this worker: recovery re-drives the
+			// cancel handling once the job's hook lock is free.
+			return
+		case invalidationFailed:
+			lastErr = fmt.Sprintf("canceled by org-admin; derived invalidation: %v", err)
+		}
+	}
+	if err := e.store.Finalize(ctx, job.ID, job.WorkerID, JobCanceled, job.Confirmed.Clone(), nil, lastErr); err != nil {
 		e.cfg.Logger.Error("historyops: finalize canceled failed", "job", job.ID, "err", err)
 		return
 	}
@@ -568,7 +670,7 @@ func (e *Engine) finalizeCanceled(ctx context.Context, job *Job, cp Checkpoint) 
 		Actor:  job.Actor,
 		Details: detailf(
 			"digest", job.SelectionDigest,
-			"rows", confirmed.Total(),
+			"rows", job.Confirmed.Total(),
 			"batches", int64(cp.NextBatch),
 		),
 	})

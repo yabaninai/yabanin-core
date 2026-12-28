@@ -34,16 +34,17 @@ package historyops
 // The messages cascade is deleted EXPLICITLY (counted under FamilyMessages)
 // instead of relying on the ON DELETE CASCADE, so the terminal counts are
 // honest. request_lineage, policy decisions and log_export_watermark are
-// never touched (protected families / out-of-scope machinery). Rollup
-// buckets are likewise untouched by the batches themselves, but they are
-// NOT left stale: InvalidateDerived refreshes every overlapping rollup
-// window after the last confirmed batch, before the engine reports success
-// (ENT-HIST-05).
+// Never left stale: the derived-invalidation hook refreshes every
+// overlapping rollup window after the last confirmed batch, before the
+// engine reports success — and after confirmed batches of a canceled job
+// too, so neither completion path leaves the analytics reporting rows the
+// purge already deleted.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,40 @@ type DerivedRefresher interface {
 
 var _ DerivedRefresher = (*consumer.RollupRefresher)(nil)
 
+// ErrDerivedDeferred reports that this job's derived-invalidation pass is
+// already running on another worker (its job-scoped advisory lock is held):
+// the caller stands down without any store mutation, and a later recovery
+// re-drives the job.
+var ErrDerivedDeferred = errors.New("derived invalidation already running for this job")
+
+// jobHookLockKey derives the session advisory-lock key scoping one purge
+// job's derived-invalidation pass: two workers can never run the hook for
+// the same job concurrently, while different jobs never contend. Session
+// scope dies with the connection, so a crashed worker releases it. The
+// FNV-1a digest is masked to 63 bits so the uint64→int64 narrowing cannot
+// overflow (PG advisory keys accept any int64; 63 bits is plenty).
+func jobHookLockKey(jobID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("historyops:derived-hook:" + jobID))
+	return int64(h.Sum64() & (1<<63 - 1))
+}
+
+// derivedWindows slices the closed period's covered hourly buckets
+// [floor(From), floor(To)+1h) into one-hour windows: one short
+// RefreshWindow transaction per slice so the engine can renew the lease
+// between slices (a period-wide refresh can outlive LeaseTTL). A slice's
+// rebuild recomputes from request_logs, so a takeover re-running every
+// slice stays idempotent.
+func derivedWindows(p Period) [][2]time.Time {
+	from := p.From.Truncate(time.Hour)
+	to := p.To.Truncate(time.Hour).Add(time.Hour)
+	var out [][2]time.Time
+	for cur := from; cur.Before(to); cur = cur.Add(time.Hour) {
+		out = append(out, [2]time.Time{cur, cur.Add(time.Hour)})
+	}
+	return out
+}
+
 // rollupSkip* bound the in-runner wait when a concurrent rollup refresh
 // (loggerd's schedule) holds the advisory lock: a brief absorb avoids
 // turning every purge under a busy schedule into an engine-level retry
@@ -85,7 +120,8 @@ type PurgeConfig struct {
 	BatchSize int
 	// Rollups overrides the derived-storage refresher the runner calls after
 	// its last confirmed batch (tests inject fakes). Nil builds the loggerd
-	// rollup refresher on the runner's own pool.
+	// rollup refresher on the runner's pool — the refresh is region-wide,
+	// not scoped to the purging organization.
 	Rollups DerivedRefresher
 	// RollupRegion pins the app.region GUC for the default refresher when
 	// the pool's connections do not already carry it via the regionrouter
@@ -758,26 +794,47 @@ func (g *PurgeGrantGuard) BatchAllowed(ctx context.Context, job *Job, ids []stri
 		"%d live payload grant(s) cover request(s) in this batch", len(grants)).WithGrants(grants...)
 }
 
-// InvalidateDerived implements DerivedInvalidator: after every planned batch
-// is confirmed, refresh the analytics rollups for every hour the purged
-// selection could have contributed to. Without this the rollup-eligible
-// analytics keep reporting the deleted requests until loggerd's next
-// scheduled refresh (ENT-HIST-05). The window is the closed period's hourly
-// buckets [floor(From), floor(To)+1h) — RefreshWindow spans half-open, and
-// its rebuild recomputes from request_logs, so a bucket shared with
-// out-of-scope rows comes out correct.
-//
-// A concurrent refresher holding the advisory lock makes RefreshWindow
-// report skipped; the runner waits bounded (a busy loggerd schedule should
-// not turn every purge into an engine-level retry) and then fails the job
-// visibly — completing here would leave stale rollups behind, exactly the
-// defect this hook closes.
-func (r *PurgeRunner) InvalidateDerived(ctx context.Context, job *Job) error {
+// BeginDerived claims the derived-invalidation pass for this job: it takes
+// a job-scoped session advisory lock on a dedicated connection (held for the
+// whole pass — released only via the returned func) and returns every
+// hourly window the closed selection period overlaps. ErrDerivedDeferred
+// when another worker's hook for the same job already holds the pass: the
+// caller stands down and a later recovery re-drives the job.
+func (r *PurgeRunner) BeginDerived(ctx context.Context, job *Job) ([][2]time.Time, func(), error) {
+	if r.rollups == nil {
+		return nil, func() {}, nil
+	}
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("historyops: purge derived hook: %w", err)
+	}
+	claimed := false
+	defer func() {
+		if !claimed {
+			conn.Release()
+		}
+	}()
+	var got bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", jobHookLockKey(job.ID)).Scan(&got); err != nil {
+		return nil, nil, fmt.Errorf("historyops: purge derived hook lock: %w", err)
+	}
+	if !got {
+		return nil, nil, ErrDerivedDeferred
+	}
+	claimed = true
+	return derivedWindows(job.Selection.Period), conn.Release, nil
+}
+
+// InvalidateDerived refreshes one hourly window [from, to) of the job's
+// derived rollups. A concurrent refresher holding the rollup advisory lock
+// makes RefreshWindow report skipped; the runner waits bounded (a busy
+// loggerd schedule should not turn every purge into an engine-level retry)
+// and then fails the slice visibly — completing here would leave stale
+// rollups behind, exactly the defect this hook closes.
+func (r *PurgeRunner) InvalidateDerived(ctx context.Context, job *Job, from, to time.Time) error {
 	if r.rollups == nil {
 		return nil
 	}
-	from := job.Selection.Period.From.Truncate(time.Hour)
-	to := job.Selection.Period.To.Truncate(time.Hour).Add(time.Hour)
 	for attempt := 0; ; attempt++ {
 		skipped, err := r.rollups.RefreshWindow(ctx, from, to)
 		if err != nil {
