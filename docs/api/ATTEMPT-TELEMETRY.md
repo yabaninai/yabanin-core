@@ -583,7 +583,7 @@ contract change, not tuning:
 
 | frozen value | identifier | where the source already carries it |
 | --- | --- | --- |
-| schema version | `attemptmeta.SchemaVersion = 1`; `SupportedSchemaVersion` rejects every other version | `pkg/adminstore/attempt_page.go:34`, `:69`; `pkg/adminstore/attempt_store.go:47`; `pkg/migrate/migrations/0001_init.up.sql:2810`; the OpenAPI `schema_version` enum `[1]` |
+| schema version | `attemptmeta.SchemaVersion = 1`; `SupportedSchemaVersion` rejects every other version | `pkg/adminstore/attempt_page.go:34`, `:69`; `pkg/adminstore/attempt_store.go:47`, `:59`; the OpenAPI `schema_version` enum `[1]`. The column (`0001_init.up.sql:2810`) only requires a positive integer: the database does not pin version 1, the Go reader and the OpenAPI enum do |
 | retention bound | `attemptmeta.MaxRequestAttempts = 256` | `pkg/migrate/migrations/0001_init.up.sql:2824` checks `ordinal BETWEEN 1 AND 256` |
 | page size | `attemptmeta.PageSizeMin = 1`, `PageSizeDefault = 25`, `PageSizeMax = 100`; `ValidPageSize` accepts exactly this range | `pkg/adminstore/attempt_page.go:15`, `:18`, `:31`; the default and the refusal in `services/admin/handlers/request_attempts.go:37`-`:45` |
 | redaction classes | `attemptmeta.RedactionRules()` — one `RedactionClass` marker per prohibited class | enforced by the typed member allowlist of `AttemptRecord`, the canonical wire form (`attemptmeta.Decode`) and the configured-target charset `attemptmeta.ValidTarget` (128 bytes, `[A-Za-z0-9][A-Za-z0-9._/-]{0,127}`) |

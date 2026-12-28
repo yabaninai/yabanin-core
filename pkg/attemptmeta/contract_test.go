@@ -133,11 +133,14 @@ func TestRedactionIdentifierCharset(t *testing.T) {
 func TestRetentionBound(t *testing.T) {
 	// At most the first 256 dispatch ordinals per invocation.
 	require.Equal(t, 256, MaxRequestAttempts)
-	rows := make([]AttemptRecord, MaxRequestAttempts+1)
+	rows := make([]AttemptRecord, 257)
 	for i := range rows {
 		rows[i] = answeredCall(i + 1)
 	}
-	_, _, err := (AttemptCapture{Dispatched: MaxRequestAttempts + 1, LifecycleComplete: true, Records: rows}).Shape()
+	// The bound is inclusive: the last permitted ordinal is retained.
+	_, _, err := (AttemptCapture{Dispatched: 256, LifecycleComplete: true, Records: rows[:256]}).Shape()
+	require.NoError(t, err, "exactly 256 retained records are valid telemetry")
+	_, _, err = (AttemptCapture{Dispatched: 257, LifecycleComplete: true, Records: rows}).Shape()
 	require.Error(t, err, "a 257th retained record must be invalid telemetry")
 }
 
@@ -151,6 +154,9 @@ func TestReadScopeFields(t *testing.T) {
 
 func TestWireBound(t *testing.T) {
 	require.Equal(t, 256*1024, MaxWireBytes)
+	// The size guard and a parse failure return the same error, so Decode
+	// cannot show which one refused an input: this pins the bound's value only.
+	// No canonical capture reaches it (the largest recorded one is 166,604 bytes).
 	_, err := Decode(strings.Repeat("x", MaxWireBytes+1))
 	require.Error(t, err, "an oversize capture scalar must be refused")
 }
