@@ -228,7 +228,7 @@ func TestVertexRegression_StreamInBandErrorWins(t *testing.T) {
 		HandleStream(context.Background(), w, w, resp)
 	require.ErrorContains(t, err, "vertex stream error (status RESOURCE_EXHAUSTED): quota exceeded")
 	assert.NotContains(t, err.Error(), "no candidates", "must not degrade into the no-candidates refusal")
-	assert.Equal(t, Usage{}, usage, "a failed stream reports no provider usage")
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a failed stream reports explicit unmeasured usage, never an empty provenance")
 	assert.Empty(t, buf.String(), "error-wins event writes nothing — no role/content/finish/[DONE]")
 
 	// Mid-stream refusal: prior content stays flushed (already on the

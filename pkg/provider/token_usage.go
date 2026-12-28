@@ -87,9 +87,14 @@ func (s tokenSample) foldedUsage() Usage {
 	return s.usage()
 }
 
+// usageOnError reports the usage observed when an error ends the stream.
+// An empty sample is not collapsed to a zero-valued Usage: an explicit
+// "none" source keeps error exits on the same unmeasured-usage contract as
+// streams that end cleanly without usage, so consumers never see an empty
+// provenance string.
 func (s tokenSample) usageOnError() Usage {
 	if s.empty() {
-		return Usage{}
+		return Usage{Source: UsageSourceNone}
 	}
 	return withComputedTotal(s.usage())
 }

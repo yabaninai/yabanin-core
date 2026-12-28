@@ -36,7 +36,7 @@ type vertexStreamTerminator struct{}
 // is available at the handler without wiring state).
 func (vertexStreamTerminator) HandleStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, resp *http.Response) (Usage, error) {
 	if resp == nil || resp.Body == nil {
-		return Usage{}, errors.New("vertex stream: nil upstream response")
+		return Usage{Source: UsageSourceNone}, errors.New("vertex stream: nil upstream response")
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLineBytes)

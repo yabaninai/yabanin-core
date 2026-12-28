@@ -7,6 +7,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -207,6 +208,34 @@ func TestVertexStreamHandler_CtxCancel(t *testing.T) {
 	cancel()
 	_, err := NewStreamHandler("vertex", "m").HandleStream(ctx, w, w, resp)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// TestVertexStreamHandler_ErrorExitsReportUnmeasuredUsage pins the error-exit
+// usage contract: every abnormal exit without observed usage (nil upstream
+// response, cancellation, client write failure) returns usage with an
+// explicit "none" source — never a zero-valued Usage with an empty
+// provenance string.
+func TestVertexStreamHandler_ErrorExitsReportUnmeasuredUsage(t *testing.T) {
+	t.Parallel()
+
+	w, _ := newRecorder()
+	usage, err := NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), w, w, nil)
+	require.Error(t, err)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a nil upstream response must report unmeasured usage")
+
+	resp := newSSEResponse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
+	defer resp.Body.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	usage, err = NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(ctx, w, w, resp)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a cancelled stream without usage must report unmeasured usage")
+
+	resp2 := newSSEResponse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
+	defer resp2.Body.Close()
+	usage, err = NewStreamHandler("vertex", "gemini-2.0-flash").HandleStream(context.Background(), failingWriter{err: errors.New("pipe closed")}, failingWriter{err: errors.New("pipe closed")}, resp2)
+	require.Error(t, err)
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a failed chunk write before any usage event must report unmeasured usage")
 }
 
 // TestVertexStreamHandler_EOFWithoutFinish pins the graceful-degradation
