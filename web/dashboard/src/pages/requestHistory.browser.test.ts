@@ -3,17 +3,19 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { build } from 'vite'
+import { DEFAULT_READ_TIMEOUT_MS } from '../api/transport.ts'
 
 // Real Chromium over the real explorer page; every /api call is a Playwright
 // route shaped like the admin API contract. Covers AC-VIEW-HISTORY's product
 // behavior: Back/Forward must close the drawer on a selection-free URL, keep
 // each history entry's exact selection and filters (an off-list deep link
 // never degrades to a carried selection), cancel in-flight detail reads on a
-// scope transition, and match a direct URL load.
+// scope transition, and open a direct URL load with the entry's filters
+// intact. It is the light twin of the Back/Forward cases in
+// e2e-journey/request-view.spec.ts (AC-VIEW-HISTORY), which need the Go stand.
 // Registered in package.json "test:browser".
-// This file launches Chromium without the Chrome sandbox so the suite can run
-// in root-owned sandboxes; the product gate (dashboard-browser) still runs it
-// sandboxed and is the authority for CI.
+// This file launches Chromium without the Chrome sandbox; the gate's sandboxed
+// authority for this page is requestInspector.browser.test.ts.
 
 const origin = 'http://dashboard.test'
 const LIST_URL = `${origin}/#requests-explorer?org=A&view=table`
@@ -223,22 +225,26 @@ describe('request view history in real Chromium over a mocked admin API', () => 
     await expect(drawer(page)).toBeVisible()
     // Traverse back while the detail read is held: it must abort, the drawer
     // must close, and releasing the read must not repopulate anything.
-    // Prompt, not eventual: the flight must abort the read at the traversal,
-    // well before the API client's own 30s read timeout could fire.
+    // Prompt, not eventual: the transport's own read timeout aborts the fetch
+    // too and emits the same event, so the wait is kept to a third of that
+    // timeout and the abort is required well inside it.
     const aborted = page.waitForEvent('requestfailed', {
-      timeout: 10_000,
+      timeout: DEFAULT_READ_TIMEOUT_MS / 3,
       predicate: req => req.url().includes('/requests/r2'),
     })
+    const traversedAt = Date.now()
     await page.goBack()
     await expect(drawer(page)).toHaveCount(0)
     await aborted
+    assert.ok(Date.now() - traversedAt < 2_000, 'the flight is aborted at the traversal')
     held.release()
-    await page.waitForTimeout(150)
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await expect(drawer(page)).toHaveCount(0)
     await expectUrl(page, { org: 'A', view: 'table' })
   })
 
-  test('a direct load of a filtered-list selection renders exactly what its history arrival does', async t => {
+  test('a direct load of a filtered-list selection opens the inspector with the entry filters intact', async t => {
     const page = await browser.newPage({ reducedMotion: 'reduce' })
     t.after(() => page.close())
     await preparePage(page)

@@ -229,6 +229,8 @@ test('AC-REJECTED-FILTER blocks list and stats reads until the link filter is co
   for (const url of reads) expect(url.searchParams.get('query')).toBe(applied.query)
 })
 
+// The Back/Forward contract also has a light twin without the Go stand:
+// src/pages/requestHistory.browser.test.ts.
 test('AC-VIEW-HISTORY restores the selection-free list on Back and the same inspector on Forward', async ({ page, baseURL }) => {
   const { served } = fixture.rows
   const applied = scope(fixture.orgs.a.id, served, seedTime, 10)
