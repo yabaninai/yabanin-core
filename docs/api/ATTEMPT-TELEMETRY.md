@@ -574,6 +574,28 @@ Retain at most the first **256 dispatch ordinals** per invocation; overflow mark
 
 **Retention.** V1 is hot metadata, not an archive or an additional accounting ledger. Once attached, the manifest and children expire no later than deletion of the exact parent log row, whether by team retention (`services/loggerd/consumer/retention.go`) or the global purge (`services/run/loggerd.go`). Delete dependent data in the parent deletion transaction. If observations must wait for the log projection, keep them inaccessible to readers and discard unlinked staging no later than 24 hours after admission, in bounded batches. Replay must not renew that deadline or resurrect a purged set. No backfill from legacy counters, export of attempts or promise of historical coverage after purge.
 
+### Frozen contract values
+
+This subsection is read at commit `03121921` and binds the numbers and names of
+section 5 as identifiers in `pkg/attemptmeta`; CV-03a-03 and the CV-03b-04 stand
+verification compile against these identifiers, and changing any value is a
+contract change, not tuning:
+
+| frozen value | identifier | where the source already carries it |
+| --- | --- | --- |
+| schema version | `attemptmeta.SchemaVersion = 1`; `SupportedSchemaVersion` rejects every other version | `pkg/adminstore/attempt_page.go:34`, `:69`; `pkg/adminstore/attempt_store.go:47`, `:59`; the OpenAPI `schema_version` enum `[1]`. The column (`0001_init.up.sql:2810`) only requires a positive integer: the database does not pin version 1, the Go reader and the OpenAPI enum do |
+| retention bound | `attemptmeta.MaxRequestAttempts = 256` | `pkg/migrate/migrations/0001_init.up.sql:2824` checks `ordinal BETWEEN 1 AND 256` |
+| page size | `attemptmeta.PageSizeMin = 1`, `PageSizeDefault = 25`, `PageSizeMax = 100`; `ValidPageSize` accepts exactly this range | `pkg/adminstore/attempt_page.go:15`, `:18`, `:31`; the default and the refusal in `services/admin/handlers/request_attempts.go:37`-`:45` |
+| redaction classes | `attemptmeta.RedactionRules()` — one `RedactionClass` marker per prohibited class | enforced by the typed member allowlist of `AttemptRecord`, the canonical wire form (`attemptmeta.Decode`) and the configured-target charset `attemptmeta.ValidTarget` (128 bytes, `[A-Za-z0-9][A-Za-z0-9._/-]{0,127}`) |
+| read scope | `attemptmeta.ReadScope` — `org_id`, `invocation_id`, `row_key` | the `request_attempt_sets` identity columns (`0001_init.up.sql:2806`-`:2808`); the coverage and continuation predicates resolve inside exactly these fields (`pkg/adminstore/attempt_page.go:69`, `:106`) |
+| capture scalar bound | `attemptmeta.MaxWireBytes = 256 KiB` | source-bound, not fixed by the retained requirement: `pkg/attemptmeta/wire.go` refuses a larger terminal scalar before parsing |
+
+The identifier charset cannot distinguish a configured name from a key- or
+token-shaped one: the key and idempotency rules bind producers, and the
+**Redaction** check below covers them by canary absence. The 24-hour staging
+deadline stays prose: the source stages nothing today, so a named constant is
+added only if a staging path lands.
+
 ### Checks before implementation is accepted
 
 - **Page boundary.** Seed two visible rows with one correlation and different admissions. Script three
