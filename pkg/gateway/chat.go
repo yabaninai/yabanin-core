@@ -1987,29 +1987,40 @@ func boundedSample(b []byte, limit int) string {
 // emitUpstreamMetrics records Prometheus counters/histograms for one upstream
 // attempt (P3.19). Callers invoke this after a successful or failed attempt
 // so that per-provider/model/status metrics are always consistent.
-func (gw *gateway) emitUpstreamMetrics(provider, model string, statusCode int, duration time.Duration, usage provider.Usage, costUSD float64) {
+func (gw *gateway) emitUpstreamMetrics(prov, model string, statusCode int, duration time.Duration, usage provider.Usage, costUSD float64) {
 	statusLabel := strconv.Itoa(statusCode)
 	if statusCode == 0 {
 		statusLabel = "0" // transport error — no HTTP status
 	}
 
-	metrics.UpstreamRequestsTotal.WithLabelValues(provider, model, statusLabel).Inc()
-	metrics.UpstreamDurationSeconds.WithLabelValues(provider, model).Observe(duration.Seconds())
+	metrics.UpstreamRequestsTotal.WithLabelValues(prov, model, statusLabel).Inc()
+	metrics.UpstreamDurationSeconds.WithLabelValues(prov, model).Observe(duration.Seconds())
 
 	if usage.PromptTokens > 0 {
-		metrics.UpstreamTokensTotal.WithLabelValues(provider, model, "prompt").Add(float64(usage.PromptTokens))
+		metrics.UpstreamTokensTotal.WithLabelValues(prov, model, "prompt").Add(float64(usage.PromptTokens))
 	}
 	if usage.CompletionTokens > 0 {
-		metrics.UpstreamTokensTotal.WithLabelValues(provider, model, "completion").Add(float64(usage.CompletionTokens))
+		metrics.UpstreamTokensTotal.WithLabelValues(prov, model, "completion").Add(float64(usage.CompletionTokens))
 	}
 	if usage.CacheReadTokens > 0 {
-		metrics.UpstreamTokensTotal.WithLabelValues(provider, model, "cache_read").Add(float64(usage.CacheReadTokens))
+		metrics.UpstreamTokensTotal.WithLabelValues(prov, model, "cache_read").Add(float64(usage.CacheReadTokens))
 	}
 	if usage.CacheCreationTokens > 0 {
-		metrics.UpstreamTokensTotal.WithLabelValues(provider, model, "cache_creation").Add(float64(usage.CacheCreationTokens))
+		metrics.UpstreamTokensTotal.WithLabelValues(prov, model, "cache_creation").Add(float64(usage.CacheCreationTokens))
 	}
 	if costUSD > 0 {
-		metrics.UpstreamCostUSD.WithLabelValues(provider, model).Add(costUSD)
+		metrics.UpstreamCostUSD.WithLabelValues(prov, model).Add(costUSD)
+	}
+	// The unmeasured split (reason is a closed two-value set): "invalid" is
+	// a provider metering defect, "absent" a capability fact. Only explicit
+	// none sources count — a zero Usage from a failed attempt made no
+	// metering observation, and estimated fallbacks are measured.
+	if usage.Source == provider.UsageSourceNone {
+		reason := "absent"
+		if usage.MeteringInvalid {
+			reason = "invalid"
+		}
+		metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues(prov, model, reason).Inc()
 	}
 }
 

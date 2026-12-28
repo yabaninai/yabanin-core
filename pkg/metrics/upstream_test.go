@@ -48,6 +48,7 @@ func resetAll() {
 	UpstreamDurationSeconds.Reset()
 	UpstreamTokensTotal.Reset()
 	UpstreamCostUSD.Reset()
+	UpstreamUsageUnmeasuredTotal.Reset()
 	FallbackTotal.Reset()
 	RetryTotal.Reset()
 	UpstreamHealthState.Reset()
@@ -108,6 +109,39 @@ func TestUpstreamCostUSD_Additive(t *testing.T) {
 	assert.InDelta(t, 0.035, fetchValueByName("gateway_upstream_cost_usd_total"), 0.0001)
 }
 
+// TestUpstreamUsageUnmeasuredTotal_ReasonSplit pins the two-reason split:
+// absent (no usage member sent) and invalid (member present but
+// untrustworthy) are separate series of the same family.
+func TestUpstreamUsageUnmeasuredTotal_ReasonSplit(t *testing.T) {
+	resetAll()
+	UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "gpt-4o", "absent").Inc()
+	UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "gpt-4o", "invalid").Inc()
+	UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "gpt-4o", "invalid").Inc()
+
+	mfs, err := testGatherer.Gather()
+	require.NoError(t, err)
+	var absent, invalid float64
+	var reasons []string
+	for _, m := range mfs {
+		if m.GetName() != "gateway_upstream_usage_unmeasured_total" {
+			continue
+		}
+		for _, mp := range m.Metric {
+			reasons = append(reasons, mp.GetLabel()[2].GetValue())
+			switch mp.GetLabel()[2].GetValue() {
+			case "absent":
+				absent = mp.GetCounter().GetValue()
+			case "invalid":
+				invalid = mp.GetCounter().GetValue()
+			}
+		}
+	}
+	assert.InDelta(t, 1.0, absent, 1e-9)
+	assert.InDelta(t, 2.0, invalid, 1e-9)
+	assert.ElementsMatch(t, []string{"absent", "invalid"}, reasons,
+		"the reason set is closed: only absent and invalid exist")
+}
+
 func TestUpstreamHealthState_SetsGauge(t *testing.T) {
 	resetAll()
 	UpstreamHealthState.WithLabelValues("https://api.openai.com").Set(1.0)
@@ -154,6 +188,7 @@ func TestMetricsLabelsPresent(t *testing.T) {
 	UpstreamDurationSeconds.WithLabelValues("p", "m").Observe(0.1)
 	UpstreamTokensTotal.WithLabelValues("p", "m", "prompt").Add(1)
 	UpstreamCostUSD.WithLabelValues("p", "m").Add(0.01)
+	UpstreamUsageUnmeasuredTotal.WithLabelValues("p", "m", "absent").Inc()
 	FallbackTotal.WithLabelValues("a", "b", "503").Inc()
 	RetryTotal.WithLabelValues("1", "429").Inc()
 	UpstreamHealthState.WithLabelValues("u").Set(1.0)
@@ -171,6 +206,7 @@ func TestMetricsLabelsPresent(t *testing.T) {
 		"gateway_upstream_duration_seconds",
 		"gateway_upstream_tokens_total",
 		"gateway_upstream_cost_usd_total",
+		"gateway_upstream_usage_unmeasured_total",
 		"gateway_fallback_total",
 		"gateway_retry_total",
 		"gateway_upstream_health_state",
