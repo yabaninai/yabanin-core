@@ -45,6 +45,7 @@ type ReadScope struct {
 // verification checks each class by canary absence.
 type RedactionClass string
 
+// RedactionClass values are the frozen class markers of the contract.
 const (
 	RedactErrorText      RedactionClass = "raw_error_text"
 	RedactURL            RedactionClass = "url"
