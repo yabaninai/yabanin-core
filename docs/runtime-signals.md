@@ -115,18 +115,26 @@ a new window, supply only dispatches from the new window; there is no automatic 
 2. **Fixed action rank.** Every signal carries one raw action value; `deny`, `throttle`, `mask`, `flag`
    and `allow` are the recognized actions, composed most-restrictive-wins on the scale
    `deny > throttle > mask > flag > allow`. Every level except `throttle` exists today (§2); `throttle`
-   does not (§3). Proposed rank numbers, most severe first: `deny` 4, `throttle` 3, `mask` 2, `flag` 1,
-   `allow` 0; an unknown value is 4.
+   does not (§3). The rank numbers are frozen, most severe first: `deny` 4, `throttle` 3, `mask` 2, `flag` 1,
+   `allow` 0; an unknown value is 4. `pkg/runtimesignal.Action.Rank` pins the scale, and the store's
+   composition is most-restrictive-wins with the first retained spelling on a tie, so `throttle`
+   suppresses `mask`, `flag` and `allow`, is suppressed only by `deny`, and never suppresses `deny`.
    **Excluded spellings.** An action value matches byte for byte: lowercase, no surrounding whitespace, no
    synonyms. That is how the existing rank behaves (`pkg/pipeline/pipeline.go:152-165`): `Allow`, `FLAG`,
    `" deny"`, `block`, `redact`, `warn`, `pause` and an empty or missing action are unknown and rank as
     **deny**. A producer can never loosen a composed verdict and a misspelled lighter action is not honored.
-    For the signal store this contract proposes that an unknown value is kept and ranked, never rejected;
+    For the signal store the unknown value is kept and ranked, never rejected;
     the existing pipeline instead replaces it with `deny` in the composed verdict
     (`pkg/pipeline/pipeline.go:177-185`). `throttle` must follow the same rule: `Throttle`, `THROTTLE`,
     `throttled`, `rate_limit` and `delay` rank as deny. `throttle` is a delay-and-retry outcome, not a block:
     when it is explicitly enforced, the client sees `429` with `Retry-After` and the pause is TTL-bounded so
-    it expires on its own (response-shape precedent: `pkg/gateway/tokenbudget.go:218-223`).
+    it expires on its own (response-shape precedent: `pkg/gateway/tokenbudget.go:218-223`). The enforced
+    `Retry-After` is part of this frozen contract (`pkg/runtimesignal.RetryAfterSeconds`): it is computed
+    computed from the configured pause; sub-second pauses and sub-second remainders round up so the client
+    never retries before the pause ends; a pause above `MaxRetryAfterSeconds` (60) reports 60, so the client
+    is re-throttled until the pause expires; the floor `MinRetryAfterSeconds` is 1; and a non-positive
+    pause is malformed configuration that reports 60, never weakening the throttle to an immediate retry.
+    The enforcement path that consumes this value must still reject or log a malformed pause.
 3. **Shadow by default.** New signal sources start in shadow mode: findings are recorded for observability
    and never change the request outcome. Here *shadow* is the `shadow` setting of the policy kill-switch
    (`pkg/gateway/gateway_policy.go:110`, resolved at `:156-157`), the same posture as budget reservations
@@ -179,7 +187,8 @@ Residual: no source at the reading base provides it.
   inflation or provider concentration (`pkg/pipeline/builtins/registry.go:35-59`); `pkg/agentloop` only
   defines the loop extension seam (`pkg/agentloop/spi.go:1-10`).
 - **Surfaces and oracle.** No API route and no dashboard page under `web/dashboard/src/pages/` exposes
-  signals; no test asserts a five-level rank.
+  signals; no test in the pipeline domain asserts a five-level rank (the signal package's own tests pin
+  its frozen scale).
 
 Undetermined, and what would settle it:
 - **Submission encoding.** No wire format exists. JSON, if chosen, must reject a document with a duplicate
@@ -192,11 +201,10 @@ Undetermined, and what would settle it:
 - **Request key.** `RequestMeta` is a routing identity (`pkg/pipeline/pipeline.go:80-90`, `:102`), not a
   per-request key. The key for a request and for its retries is not decided yet; §4 under *The request
   key is an open decision* lists what it must satisfy.
-- **Rank scale, enforced `throttle` magnitudes, first surface, mirrored copies.** On these four items
-  this page proposes the rank numbers and the shadow default only, and decides none of them. Whether
-  `throttle` takes rank 3 on a 4-to-0 scale, which renumbers the integers pinned in §2, or another
-  placement is chosen, and with it the `Retry-After` and TTL values, the first consumer (API, dashboard
-  or both) and whether any copy leaves the replica, each need a product decision.
+- **Enforced `throttle` magnitudes, first surface, mirrored copies.** The rank scale and the
+  `Retry-After` bounds are frozen (§1.2). Still undetermined, each needing a product decision: which
+  pause magnitudes a policy may configure within the frozen bounds, the first consumer (API, dashboard
+  or both) and whether any copy leaves the replica.
 
 ## 4. Requirements for an implementation (proposals)
 
@@ -276,12 +284,12 @@ Undetermined, and what would settle it:
 - **Faults**: each case below has a named test that reads an observable the implementation computes and
   compares it with the expected value taken from this page, never from the implementation (§1.5), and
   runs a control known to produce the other reading. A test that cannot tell the two apart proves
-  nothing. Rank values in the table are the proposed numbers of §1.2 and follow the product decision on
-  the scale (§3).
+  nothing. Rank values in the table are the frozen numbers of §1.2.
 
 | Case | Observable (expected value) | Control that reaches it |
 | --- | --- | --- |
-| Unknown action ranks as deny | the raw action the view reports as retained and then its rank, for action `pause` (retained `pause`, 4), then for `Throttle`, `THROTTLE`, `throttled`, `rate_limit` and `delay` (each retained as submitted, 4 each) | an observation with the exact spelling `allow` reads 0 and one with the exact spelling `throttle` reads 3; a store that rewrites every unknown spelling to `deny` fails, because the view reports `deny` as retained instead of the submitted spelling; in a build without the store the `allow` control fails, because the view reads nothing. With the proposed scale, submit each canonical action alone in a fresh store and assert the literal pairs (`deny`, 4), (`throttle`, 3), (`mask`, 2), (`flag`, 1), (`allow`, 0). In separate empty stores at capacity at least 2, submit each pair of distinct canonical actions for the same source and request in both arrival orders. The view must retain two observations and report the stricter action from the literal order `deny > throttle > mask > flag > allow`, not from the implementation's rank or comparison helper. Also check the other excluded spellings in §1.2 as raw inputs below capacity. If the scale is changed, update the literal expectations before implementation. |
+| Unknown action ranks as deny | the raw action the view reports as retained and then its rank, for action `pause` (retained `pause`, 4), then for `Throttle`, `THROTTLE`, `throttled`, `rate_limit` and `delay` (each retained as submitted, 4 each) | an observation with the exact spelling `allow` reads 0 and one with the exact spelling `throttle` reads 3; a store that rewrites every unknown spelling to `deny` fails, because the view reports `deny` as retained instead of the submitted spelling; in a build without the store the `allow` control fails, because the view reads nothing. With the frozen scale, submit each canonical action alone in a fresh store and assert the literal pairs (`deny`, 4), (`throttle`, 3), (`mask`, 2), (`flag`, 1), (`allow`, 0). In separate empty stores at capacity at least 2, submit each pair of distinct canonical actions for the same source and request in both arrival orders. The view must retain two observations and report the stricter action from the literal order `deny > throttle > mask > flag > allow`, not from the implementation's rank or comparison helper. Also check the other excluded spellings in §1.2 as raw inputs below capacity. If the scale is changed, update the literal expectations before implementation. |
+| Enforced throttle `Retry-After` | the `Retry-After` header value in seconds of the enforced `429`, for configured pauses of 250 ms (`1`), 30 s (`30`), 30 s 500 ms (`31`), 60 s (`60`) and 90 s (`60`), and for a malformed non-positive pause (`60`) | a constant header that ignores the configured pause fails (a 250 ms pause would read `60`); a value below the pause's whole-second ceiling fails, because 30 s 500 ms reading `30` lets the client retry before the pause ends; a value above 60 for a 90 s pause fails the frozen clamp; and a malformed pause reading `1` fails, because it weakens the throttle to an immediate retry |
 | Shadow cannot mask a durable refusal | Send an uncached, authenticated chat request with deployment and organization reservations in enforce mode and one fully priced route. Seed a real wallet with balance above its credit floor but positive free capacity below the independently calculated request bound. Use a fresh fixture so no prior capacity probe or refusal is cached. The request's pre-upstream shadow detector must record `allow`. Require the wallet capacity refusal in `Plan`, before any cache lookup or `Reserve` call, using an independent boundary witness. Require HTTP `402`, `error.type` equal to `insufficient_credits` and no `error.code`. The recipient sees 0 calls; read 0 paid starts and 0 usage debits for this attempt from the durable stores. | Repeat the same request on a fresh equivalent fixture with wallet free capacity above the bound. Require HTTP `200`, 1 recipient call, 1 paid start and, within the fixture's settlement deadline, 1 usage debit with the amount independently derived from the fixture's known usage and resale rates (for example, 7 input tokens at 2 USD/M and 3 output tokens at 6 USD/M yield a debit of 32 micro-USD). Use distinct run IDs and read the same durable paths for both attempts. A middleware refusal, a reserve-time refusal, an always-refused request and a ledger reader that always returns zero must each fail their respective assertions. |
 | Shadow finding does not alter an allowed request | Run an uncached, funded, buffered chat request against a controlled upstream that returns a fixed successful completion. Match a pre-upstream shadow policy with a mutator that replaces a synthetic canary and a following test detector that records `deny` only when it sees the replacement. Read that detector's `deny` observation for this request to prove the rewrite ran on the shadow copy. Require HTTP `200` and the fixture's expected client completion, and exactly 1 call to the fixture destination with the original canary in the recipient payload. | With the whole test policy disabled, the otherwise identical uncached fixture returns the same HTTP `200` and expected client completion and sends 1 identical payload to the same destination. With the matching policy and detector in enforce-mode pre-upstream evaluation, it instead returns HTTP `400` with `error.code=content_policy_violation` and 0 recipient calls (`pkg/gateway/gateway_policy.go:217`, `:1518-1532`). A shadow run that changes the client completion or forwards the rewritten canary fails even if its recipient-call count is 1. |
 | Capacity overflow | Set capacity to 4, freeze the store clock and start empty. Submit distinct observations #1–#5 from A, B, A, A, A. Require that #1–#4 are admitted and #5 is refused, with `(retained, drops, insertion attempts)` equal to `(4, 0, 4)` after #4 and `(4, 1, 4)` after #5. Submit ten more distinct observations alternating B and A; all are refused, the tuple is `(4, 11, 4)`, and the view contains exactly #1–#4. Count insertion attempts at the actual storage boundary, not from the view. | From separate fresh stores, A alone and B alone each reach `(4, 0, 4)` on four submissions. Repeat at capacity 1 with A then B, expecting `(1, 1, 1)` and only A's observation. At capacity 4 a truncating live-share store refuses #4, a first-seen-share store admits #5, and independent per-source ceilings admit #5. Neither missing drop accounting nor insert-then-rollback gives the expected tuples. |
