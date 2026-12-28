@@ -1956,12 +1956,24 @@ func cachedUsageCounterfactual(data []byte, providerName, modelName string) floa
 	if err != nil {
 		return 0
 	}
-	if doc.Usage == nil || (doc.Usage.PromptTokens == 0 && doc.Usage.CompletionTokens == 0) {
+	if len(doc.Usage) == 0 {
+		return 0
+	}
+	// The stored usage is the raw provider object; only the two scalar
+	// counters feed the counterfactual.
+	var u struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	}
+	if json.Unmarshal(doc.Usage, &u) != nil {
+		return 0
+	}
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
 		return 0
 	}
 	return provider.ComputeCost(provider.Usage{
-		PromptTokens:     int64(doc.Usage.PromptTokens),
-		CompletionTokens: int64(doc.Usage.CompletionTokens),
+		PromptTokens:     int64(u.PromptTokens),
+		CompletionTokens: int64(u.CompletionTokens),
 	}, providerName, modelName).EstimatedCostUSD
 }
 
