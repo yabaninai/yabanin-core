@@ -18,6 +18,10 @@ yabanin-loggerd
 *.test
 *.out
 dist/
+# Root-only "dist/" above misses the dashboard build outputs; dist-maps in
+# particular carries 11 MB of sourcesContent maps that must never enter a
+# builder context.
+web/dashboard/dist*/
 bin/
 
 # Test data and coverage

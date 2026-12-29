@@ -140,6 +140,84 @@ def _source_packages(sources: list) -> list:
                    if (m := PKG_IN_SOURCE.search(s or ""))})
 
 
+def _nested_origins(sources: list) -> list:
+    """Origins of packages sitting under nested node_modules/ segments.
+
+    One PKG_IN_SOURCE match per source is the directly attributed shape;
+    more than one means the source sits under
+    node_modules/A/node_modules/B and the leftmost rule absorbs B into A.
+    The origin is the web/dashboard-relative package directory: everything
+    from the first node_modules/ through the last attributed segment.
+    """
+    out = set()
+    for s in sources:
+        if not s:
+            continue
+        matches = list(PKG_IN_SOURCE.finditer(s))
+        if len(matches) > 1:
+            out.add(s[s.index("node_modules/"):matches[-1].end()])
+    return sorted(out)
+
+
+def _legal_fingerprint(legal: list) -> list:
+    """Directory-independent legal identity: (basename, sha256) pairs."""
+    return sorted([Path(str(f.get("file") or "")).name, str(f.get("sha256") or "")]
+                  for f in legal)
+
+
+def _require_nested_covered(chunks: dict, contributing: list) -> None:
+    """Fail closed: a nested-only dependency must not be silently absorbed.
+
+    The leftmost attribution rule resolves a source under
+    node_modules/A/node_modules/B to A, so B's code ships under A's
+    notice. That is sound only when B's name, version and legal-file
+    hashes equal a directly attributed contributing package whose legal
+    text the delivery binds; a nested-only dependency would otherwise ship
+    without its own npm notice. Mirrors dashboard-notices.mjs
+    requireNestedCovered.
+    """
+    sources = [s for entry in chunks.values()
+               for s in (entry.get("sources") or [])]
+    for origin in _nested_origins(sources):
+        if ".." in origin.split("/"):
+            raise ValueError("nested node_modules source escapes the "
+                             f"dashboard tree: {origin}")
+        label = f"web/dashboard/{origin}"
+        directory = NODE_MODULES.parent / origin
+        pj = directory / "package.json"
+        if not pj.is_file():
+            raise ValueError(f"nested node_modules source has no "
+                             f"package.json: {label}")
+        try:
+            meta = json.loads(pj.read_text(errors="replace"))
+        except ValueError as exc:
+            raise ValueError(f"unreadable nested package.json: "
+                             f"{label}: {exc}") from exc
+        name, version = meta.get("name"), meta.get("version")
+        if not isinstance(name, str) or not name \
+                or not isinstance(version, str) or not version:
+            raise ValueError(f"nested package without name/version: {label}")
+        if name != origin.split("node_modules/")[-1]:
+            raise ValueError(f"nested package name mismatch: {label}: {name!r}")
+        twins = [p for p in contributing if p.get("name") == name]
+        if not twins:
+            raise ValueError(
+                f"nested-only dependency {label} ({name}@{version}) is not a "
+                "directly attributed package; its code would ship without "
+                "its own npm notice")
+        if twins[0].get("version") != version:
+            raise ValueError(f"nested package {label} version {version} "
+                             f"differs from the recorded "
+                             f"{name}@{twins[0].get('version')}")
+        legal = [{"file": str(f.relative_to(ROOT)), "sha256": sha256_file(f)}
+                 for f in sorted(directory.glob("*"))
+                 if f.is_file() and LEGAL_RE.match(f.name)]
+        if _legal_fingerprint(twins[0].get("legal_files") or []) \
+                != _legal_fingerprint(legal):
+            raise ValueError(f"nested package {label} legal files differ "
+                             f"from the recorded {name} legal texts")
+
+
 def _map_comment_name(data: bytes) -> str:
     """Map file named by the chunk's sourceMappingURL comment, '' if none."""
     m = _MAP_COMMENT_LINE.search(data)
@@ -265,6 +343,7 @@ def contributing_packages(chunks: dict) -> list:
                  for f in sorted((NODE_MODULES / pkg).glob("*"))
                  if f.is_file() and LEGAL_RE.match(f.name)]
         out.append({"name": pkg, "version": versions.get(pkg), "legal_files": legal})
+    _require_nested_covered(chunks, out)
     return out
 
 

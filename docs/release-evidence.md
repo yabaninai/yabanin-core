@@ -42,7 +42,18 @@ file resolution disabled. It requires no daemon, running containers or pull.
   into `web/dashboard/dist/licenses/packages/<name>/` (the nginx runtime
   stage ships `dist/`, so the notices accompany the built output); the
   verifier requires a bound per-package delivery manifest whose entries
-  hash to the recorded legal bytes. The
+  hash to the recorded legal bytes. Attribution is leftmost
+  (`node_modules/<name>`), and a source that sits under nested
+  `node_modules` (`node_modules/A/node_modules/B/...`) fails the build
+  unless the nested package's name, version and legal-file hashes equal a
+  directly attributed package whose notice is delivered — a nested-only
+  dependency can never ship silently under its parent's notice. Each
+  package's delivered legal texts must additionally contain at least one
+  recognised permissive licence marker, so a text carrying no licence
+  grant fails even when the lockfile metadata is permissive; both marker
+  lists (and the SPDX allowlist) are read from
+  `scripts/quality/license_check.py` with explicitly accepted regex flags,
+  and any unparsed row or flag token fails the policy load. The
   `--astra-*` design tokens are bound from `design/astra-tokens.css`
   through the real `@import` in `web/dashboard/src/index.css` into the
   emitted CSS, with exactly one recorded minifier equivalence

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { forbiddenHits, loadPolicy, spdxAllowed } from './dashboard-notices.mjs'
+import { forbiddenHits, loadPolicy, permissiveHits, spdxAllowed } from './dashboard-notices.mjs'
 
 const collector = fileURLToPath(new URL('./dashboard-notices.mjs', import.meta.url))
 const repo = path.resolve(path.dirname(collector), '../..')
@@ -61,6 +61,11 @@ function fixture(t) {
     'FORBIDDEN = [',
     '    ("AGPL", re.compile(r"GNU AFFERO GENERAL PUBLIC LICENSE", re.I)),',
     '    ("GPL", re.compile(r"GNU GENERAL PUBLIC LICENSE", re.I)),',
+    ']',
+    '',
+    'PERMISSIVE = [',
+    '    ("MIT", re.compile(r"MIT License|Permission is hereby granted, free of charge", re.I)),',
+    '    ("ISC", re.compile(r"ISC License|Permission to use, copy, modify, and/or distribute this software", re.I)),',
     ']',
     '',
   ].join('\n'))
@@ -188,7 +193,11 @@ test('a forbidden licence marker in a delivered text fails the build', t => {
 test('licence expressions follow the repo policy semantics', t => {
   const policy = loadPolicy(repo)
   assert.ok(policy.forbidden.length >= 10)
+  assert.ok(policy.permissive.length >= 5)
   assert.deepEqual(forbiddenHits(policy, 'GNU GENERAL PUBLIC LICENSE'), ['GPL'])
+  assert.deepEqual(permissiveHits(policy, 'MIT License'), ['MIT'])
+  assert.deepEqual(permissiveHits(policy, 'Apache License, Version 2.0'), ['Apache'])
+  assert.deepEqual(permissiveHits(policy, 'no licence grant here'), [])
   for (const expr of ['MIT', 'ISC', 'Apache-2.0', 'MIT AND ISC', 'MIT OR ISC',
     'MIT OR GPL-3.0-only', 'MIT AND (ISC OR 0BSD)']) {
     assert.equal(spdxAllowed(policy, expr), true, expr)
@@ -198,6 +207,38 @@ test('licence expressions follow the repo policy semantics', t => {
     'MIT AND', '', 'GPL-3.0-only OR (*)']) {
     assert.equal(spdxAllowed(policy, expr), false, expr)
   }
+})
+
+test('regex flags are explicit: re.IGNORECASE is honoured, unknown tokens and non-regex rows fail', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'notice-policy-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const policy = [
+    'ALLOWED_SPDX = {',
+    '    "MIT", "ISC", "Apache-2.0",',
+    '}',
+    '',
+    'FORBIDDEN = [',
+    '    ("GPL", re.compile(r"gnu general public license", re.IGNORECASE)),',
+    '    # a comment row is skipped, never parsed',
+    ']',
+    '',
+    'PERMISSIVE = [',
+    '    ("MIT", re.compile(r"mit license", re.I)),',
+    ']',
+    '',
+  ].join('\n')
+  const write = text => save(path.join(dir, 'scripts/quality/license_check.py'), text)
+  write(policy)
+  const loaded = loadPolicy(dir)
+  // Lowercase patterns match uppercase text only because the flags are
+  // parsed explicitly instead of silently degrading to case-sensitive.
+  assert.deepEqual(forbiddenHits(loaded, 'GNU GENERAL PUBLIC LICENSE'), ['GPL'])
+  assert.deepEqual(permissiveHits(loaded, 'MIT License'), ['MIT'])
+  write(policy.replace('re.IGNORECASE', 're.MULTILINE'))
+  assert.throws(() => loadPolicy(dir), /unsupported regex flag "re\.MULTILINE"/)
+  write(policy.replace('re.compile(r"gnu general public license", re.IGNORECASE)',
+    '"not a regex"'))
+  assert.throws(() => loadPolicy(dir), /unparsable FORBIDDEN marker entry/)
 })
 
 test('incorrect notice hash in the inventory fails verification', t => {
@@ -279,9 +320,18 @@ test('a second contributing package needs its own legal text', t => {
   const f = fixture(t)
   const dir = addWidget(f, 'node_modules/@example/widget', '1.0.0')
   fails(f, /missing legal text: node_modules\/@example\/widget/)
-  save(path.join(dir, 'COPYING'), 'Widget test license\n')
+  save(path.join(dir, 'COPYING'), 'Widget license: MIT License\n')
   passes(f)
-  assert.equal(read(path.join(f.out, 'packages/@example/widget/COPYING')), 'Widget test license\n')
+  assert.equal(read(path.join(f.out, 'packages/@example/widget/COPYING')), 'Widget license: MIT License\n')
+})
+
+test('legal text without a recognised permissive licence statement fails the build', t => {
+  const f = fixture(t)
+  const dir = addWidget(f, 'node_modules/@example/widget', '1.0.0')
+  // Neutral text: no forbidden marker either, so only the permissive
+  // requirement catches this NOTICE-without-a-grant shape.
+  save(path.join(dir, 'COPYING'), 'Widget test license\n')
+  fails(f, /no recognised permissive licence marker in the legal text of node_modules\/@example\/widget/)
 })
 
 test('nested installs attribute to the top-level package and only direct legal children deliver', t => {
@@ -290,7 +340,12 @@ test('nested installs attribute to the top-level package and only direct legal c
   const nested = lucide + '/' + top
   const topDir = addWidget(f, top, '1.0.0')
   addWidget(f, nested, '1.0.0')
-  save(path.join(topDir, 'LICENSE'), 'Top-level widget license')
+  const widgetLicense = 'Widget license: MIT License\n'
+  save(path.join(topDir, 'LICENSE'), widgetLicense)
+  // The leftmost rule absorbs the nested source into lucide-react; the
+  // nested install is covered only because it is byte-identical (name,
+  // version, legal hashes) to the directly attributed package.
+  save(path.join(f.dashboard, nested, 'LICENSE'), widgetLicense)
   save(path.join(f.dashboard, lucide, '@example/widget/LICENSE'), 'Parent attribution')
   save(path.join(f.dashboard, lucide, 'deps/nested/@example/widget/LICENSE'), 'Literal directory attribution')
   passes(f)
@@ -311,11 +366,53 @@ test('nested installs attribute to the top-level package and only direct legal c
   assert.deepEqual(
     notices.filter(n => n.origin.startsWith(lucide + '/')).map(n => n.origin).sort(),
     [lucide + '/LICENSE', lucide + '/nOtIcE.txt'])
-  assert.equal(read(path.join(f.out, 'packages/@example/widget/LICENSE')), 'Top-level widget license')
+  assert.equal(read(path.join(f.out, 'packages/@example/widget/LICENSE')), widgetLicense)
   assert.equal(existsSync(path.join(f.out, 'packages/lucide-react/@example')), false)
   for (const n of notices) {
     const original = readFileSync(path.join(f.dashboard, n.origin))
     assert.deepEqual(readFileSync(path.join(f.out, n.path)), original)
     assert.equal(n.sha256, digest(original))
   }
+})
+
+test('a nested-only package fails collection instead of being absorbed', t => {
+  const f = fixture(t)
+  const origin = lucide + '/node_modules/react-is'
+  const dir = path.join(f.dashboard, origin)
+  save(path.join(dir, 'package.json'), JSON.stringify({ name: 'react-is', version: '16.13.1' }))
+  save(path.join(dir, 'index.js'), 'export const reactIs = 1;\n')
+  save(path.join(dir, 'LICENSE'), 'MIT License\n')
+  const mapFile = path.join(f.maps, asset + '.map')
+  const map = JSON.parse(read(mapFile))
+  map.sources.push(path.relative(path.dirname(mapFile), path.join(dir, 'index.js')))
+  map.sourcesContent.push('export const reactIs = 1;\n')
+  save(mapFile, JSON.stringify(map))
+  fails(f, new RegExp('nested-only dependency '
+    + 'node_modules/lucide-react/node_modules/react-is'
+    + ' \\(react-is@16\\.13\\.1\\) is not directly attributed'))
+})
+
+test('a nested duplicate that differs from its delivered twin fails closed', t => {
+  const f = fixture(t)
+  const top = 'node_modules/@example/widget'
+  const nested = lucide + '/' + top
+  const topDir = addWidget(f, top, '1.0.0')
+  addWidget(f, nested, '1.0.0')
+  const widgetLicense = 'Widget license: MIT License\n'
+  save(path.join(topDir, 'LICENSE'), widgetLicense)
+  save(path.join(f.dashboard, nested, 'LICENSE'), widgetLicense)
+  const nestedPackageJson = path.join(f.dashboard, nested, 'package.json')
+  // Same name and legal bytes, different version: the delivered
+  // @example/widget@1.0.0 notice does not cover a 1.0.1 install.
+  save(nestedPackageJson, JSON.stringify({ name: '@example/widget', version: '1.0.1' }))
+  fails(f, new RegExp('nested package '
+    + 'node_modules/lucide-react/node_modules/@example/widget'
+    + ' version 1\\.0\\.1 differs from the delivered @example/widget@1\\.0\\.0'))
+  // Same version but different legal bytes: the delivered legal text is
+  // not proven to be the nested install's text.
+  save(nestedPackageJson, JSON.stringify({ name: '@example/widget', version: '1.0.0' }))
+  save(path.join(f.dashboard, nested, 'LICENSE'), widgetLicense + 'EXTRA GRANT\n')
+  fails(f, new RegExp('nested package '
+    + 'node_modules/lucide-react/node_modules/@example/widget'
+    + ' legal files differ from the delivered @example/widget notices'))
 })

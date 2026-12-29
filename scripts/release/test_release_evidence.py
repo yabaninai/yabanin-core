@@ -3094,6 +3094,102 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sde.strip_map_comment(payload)
 
+    def test_nested_only_dependency_fails_attribution(self):
+        # The leftmost rule absorbs node_modules/A/node_modules/B into A; a
+        # nested-only B must fail closed instead of shipping under A's
+        # notice without its own legal text (mirrors the collector guard).
+        sde = re_ev.dashboard_evidence
+        real_modules, real_root = sde.NODE_MODULES, sde.ROOT
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            sde.NODE_MODULES = td / "web/dashboard" / "node_modules"
+            sde.ROOT = td
+            try:
+                top = sde.NODE_MODULES / "react"
+                top.mkdir(parents=True)
+                (top / "LICENSE").write_bytes(b"MIT text\n")
+                (top / "package.json").write_text(
+                    json.dumps({"name": "react", "version": "18.3.1"}))
+                # The nested install exists and identifies itself, but no
+                # directly attributed package carries its name.
+                nested = top / "node_modules" / "scheduler"
+                nested.mkdir(parents=True)
+                (nested / "LICENSE").write_bytes(b"ISC text\n")
+                (nested / "package.json").write_text(
+                    json.dumps({"name": "scheduler", "version": "0.4.5"}))
+                chunks = {"assets/app.js.map": {"sources": [
+                    "../../node_modules/react/index.js",
+                    "../../node_modules/react/node_modules/scheduler/index.js",
+                ]}}
+                chunks["assets/app.js.map"]["packages"] = \
+                    sde._source_packages(
+                        chunks["assets/app.js.map"]["sources"])
+                with self.assertRaises(ValueError) as cm:
+                    sde.contributing_packages(chunks)
+                self.assertIn("nested-only dependency web/dashboard/"
+                              "node_modules/react/node_modules/scheduler",
+                              str(cm.exception))
+                self.assertIn("(scheduler@0.4.5) is not a directly "
+                              "attributed package", str(cm.exception))
+                self.assertIn("without its own npm notice", str(cm.exception))
+            finally:
+                sde.NODE_MODULES, sde.ROOT = real_modules, real_root
+
+    def test_nested_duplicate_of_attributed_package_is_covered(self):
+        # A nested install byte-identical (name, version, legal hashes) to a
+        # directly attributed package is covered by its delivered notice.
+        sde = re_ev.dashboard_evidence
+        real_modules, real_root = sde.NODE_MODULES, sde.ROOT
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            sde.NODE_MODULES = td / "web/dashboard" / "node_modules"
+            sde.ROOT = td
+            try:
+                for directory, meta in (
+                        ("react", {"name": "react", "version": "18.3.1"}),
+                        ("scheduler", {"name": "scheduler", "version": "0.4.5"}),
+                        ("react/node_modules/scheduler",
+                         {"name": "scheduler", "version": "0.4.5"})):
+                    base = sde.NODE_MODULES / directory
+                    base.mkdir(parents=True)
+                    (base / "LICENSE").write_bytes(b"ISC text\n")
+                    (base / "package.json").write_text(json.dumps(meta))
+                chunks = {"assets/app.js.map": {"sources": [
+                    "../../node_modules/react/index.js",
+                    "../../node_modules/react/node_modules/scheduler/index.js",
+                    "../../node_modules/scheduler/index.js",
+                ]}}
+                chunks["assets/app.js.map"]["packages"] = \
+                    sde._source_packages(
+                        chunks["assets/app.js.map"]["sources"])
+                contributing = sde.contributing_packages(chunks)
+                self.assertEqual([p["name"] for p in contributing],
+                                 ["react", "scheduler"])
+            finally:
+                sde.NODE_MODULES, sde.ROOT = real_modules, real_root
+
+    def test_nested_origin_traversal_fails(self):
+        # A source whose nested origin climbs out of the dashboard tree with
+        # '..' must fail, never read outside web/dashboard.
+        sde = re_ev.dashboard_evidence
+        real_modules, real_root = sde.NODE_MODULES, sde.ROOT
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            sde.NODE_MODULES = td / "web/dashboard" / "node_modules"
+            sde.ROOT = td
+            try:
+                chunks = {"assets/app.js.map": {"sources": [
+                    "../../node_modules/react/../node_modules/x/index.js",
+                ]}}
+                chunks["assets/app.js.map"]["packages"] = \
+                    sde._source_packages(
+                        chunks["assets/app.js.map"]["sources"])
+                with self.assertRaises(ValueError) as cm:
+                    sde.contributing_packages(chunks)
+                self.assertIn("escapes the dashboard tree", str(cm.exception))
+            finally:
+                sde.NODE_MODULES, sde.ROOT = real_modules, real_root
+
     def test_notice_delivery_binds_recorded_bytes(self):
         # The bound shape the verifier requires: one manifest entry per
         # recorded legal file, delivered inside dist with matching bytes.
