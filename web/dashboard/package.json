@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && node ../../scripts/web/bundle_budget.mjs",
+    "build": "tsc && vite build && vite build --outDir dist-maps --sourcemap --manifest --emptyOutDir && node ../../scripts/release/dashboard-notices.mjs --map-root dist-maps --out dist/licenses && node ../../scripts/web/bundle_budget.mjs",
     "budget": "node ../../scripts/web/bundle_budget.mjs",
     "pretest": "node --experimental-strip-types scripts/check-test-registry.ts",
     "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint.eslintcache --report-unused-disable-directives --max-warnings 0",
