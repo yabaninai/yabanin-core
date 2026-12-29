@@ -726,9 +726,12 @@ class ReleaseSyftFailClosed(unittest.TestCase):
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         bindir = write_fake_syft(
             base, "printf 'Version: 0.9.9\\nGitCommit: deadbeef\\n'\nexit 0\n")
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(AssertionError) as cm:
             locate_pinned_syft(self, env={"SYFT_BIN": str(bindir / "syft"),
                                           "PATH": str(bindir)})
+        # n6: the refusal must state the exact remedy — a dev host with a
+        # wrong PATH syft has to learn how to point SYFT_BIN at the pin.
+        self.assertIn("SYFT_BIN", str(cm.exception))
 
     def test_syft_pin_discovery_rejects_missing_scanner(self):
         # Pure discovery (provisioning disabled): no scanner via SYFT_BIN or

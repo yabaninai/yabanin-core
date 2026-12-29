@@ -175,10 +175,12 @@ def verify_pinned_syft(case, syft_bin):
     case.assertEqual(proc.returncode, 0,
                      f"syft version failed: {proc.stdout}{proc.stderr}")
     fields = dict(re.findall(r"^([A-Za-z]+):\s*(.*)$", proc.stdout, re.M))
+    remedy = (f"point the suite at the pinned scanner: "
+              f"export SYFT_BIN=<path to the pinned syft {SYFT_PIN} binary>")
     case.assertEqual(fields.get("Version", "").strip(), SYFT_PIN,
-                     f"syft Version {fields.get('Version')!r} != required pin {SYFT_PIN!r}")
+                     f"syft Version {fields.get('Version')!r} != required pin {SYFT_PIN!r} — {remedy}")
     case.assertEqual(fields.get("GitCommit", "").strip(), SYFT_PIN_GIT_COMMIT,
-                     "syft GitCommit does not match the required pinned scanner")
+                     f"syft GitCommit does not match the required pinned scanner — {remedy}")
 
 
 # One verified archive download per process (the suite runs several
@@ -248,14 +250,17 @@ def locate_pinned_syft(case, env=None, provisioner=None):
             return candidate
     if provisioner is False:
         case.fail(f"required pinned syft {SYFT_PIN} ({SYFT_PIN_GIT_COMMIT}) not "
-                  "found via SYFT_BIN or PATH — real-scanner controls never skip")
+                  "found via SYFT_BIN or PATH — real-scanner controls never skip; "
+                  f"point the suite at the pinned scanner: export SYFT_BIN=<path "
+                  f"to the pinned syft {SYFT_PIN} binary>")
     provision = provision_pinned_syft if provisioner is None else provisioner
     try:
         syft_bin = provision(case)
     except SyftProvisionError as exc:
         case.fail(f"pinned syft {SYFT_PIN} ({SYFT_PIN_GIT_COMMIT}) not found "
-                  f"via SYFT_BIN/PATH and provisioning failed: {exc} — set "
-                  "SYFT_BIN to the pinned scanner or make the pinned archive "
+                  f"via SYFT_BIN/PATH and provisioning failed: {exc} — point the "
+                  f"suite at the pinned scanner: export SYFT_BIN=<path to the "
+                  f"pinned syft {SYFT_PIN} binary>, or make the pinned archive "
                   "reachable; real-scanner controls never skip")
     verify_pinned_syft(case, syft_bin)
     return Path(syft_bin)
