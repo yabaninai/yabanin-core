@@ -20,11 +20,19 @@
 #
 # Honesty rules (exit 1):
 #   * subject bytes or per-subject SBOMs drifted since the inventory run;
-#   * a module zip is missing from the module cache or its H1 hash does
-#     not match go.sum (unverified license texts are never bundled);
+#   * the runtime-dependency map is not a clean verdict (ok != true, NOTICE
+#     provenance not proven, or audit coverage gaps): the bundle is built
+#     only on a map that itself passed — never on a refused map;
+#   * a module zip is missing from the module cache, has no go.sum h1 entry,
+#     or its H1 hash does not match go.sum — EVERY module zip is verified
+#     (and its license texts located) BEFORE any byte is extracted, so a
+#     refusal can never leave a half-built bundle behind;
 #   * an embedded module has NO license file (strict: full texts is the
 #     point of this step — the gap is reported for owner routing);
-#   * in --verify mode, any handoff digest does not match the bytes on disk.
+#   * a delivered-inventory/license-bundle already exists (fail closed —
+#     the tool never builds over bytes it has not verified itself);
+#   * in --verify mode, any handoff digest does not match the bytes on disk,
+#     or the license bundle contains files the verified set does not list.
 #
 # Consumes delivered-inventory outputs + runtime-dependency-map.json;
 # modifies only release-set files that the bundle handoff itself records
@@ -39,8 +47,6 @@
 # Exit codes: 0 ok; 1 inconsistency; 2 usage error.
 
 set -euo pipefail
-
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 usage() {
     cat <<'USAGE'
@@ -59,8 +65,8 @@ Exit codes: 0 ok; 1 inconsistency; 2 usage error.
 USAGE
 }
 
-die() { echo "FAIL: bundle: $*" >&2; exit 1; }
 usage_die() { usage >&2; echo "FAIL: bundle: $*" >&2; exit 2; }
+die() { echo "FAIL: bundle: $*" >&2; exit 1; }
 log() { echo "bundle: $*"; }
 
 RELEASE_DIR=""
@@ -72,11 +78,11 @@ VERIFY=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --release-dir) RELEASE_DIR="${2:-}"; shift 2 ;;
-        --source-tree) SOURCE_TREE="${2:-}"; shift 2 ;;
-        --go-sum) GO_SUM="${2:-}"; shift 2 ;;
-        --module-cache) MODULE_CACHE="${2:-}"; shift 2 ;;
-        --source-date-epoch) SDE="${2:-}"; shift 2 ;;
+        --release-dir) [ $# -ge 2 ] || usage_die "--release-dir requires a directory argument"; RELEASE_DIR="${2:-}"; shift 2 ;;
+        --source-tree) [ $# -ge 2 ] || usage_die "--source-tree requires a directory argument"; SOURCE_TREE="${2:-}"; shift 2 ;;
+        --go-sum) [ $# -ge 2 ] || usage_die "--go-sum requires a file argument"; GO_SUM="${2:-}"; shift 2 ;;
+        --module-cache) [ $# -ge 2 ] || usage_die "--module-cache requires a directory argument"; MODULE_CACHE="${2:-}"; shift 2 ;;
+        --source-date-epoch) [ $# -ge 2 ] || usage_die "--source-date-epoch requires a timestamp argument"; SDE="${2:-}"; shift 2 ;;
         --verify) VERIFY=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) usage_die "unknown argument: $1" ;;
@@ -106,14 +112,14 @@ GO_SUM="${GO_SUM:-$SOURCE_TREE/go.sum}"
 [ -n "$SDE" ] || die "SOURCE_DATE_EPOCH not set (pass --source-date-epoch)"
 
 python3 - "$INV" "$SOURCE_TREE" "$GO_SUM" "$MODULE_CACHE" "$SDE" "$VERIFY" <<'PYEOF'
-import base64, datetime, glob, hashlib, json, os, shutil, sys, zipfile
+import base64, datetime, glob, hashlib, json, os, shutil, sys, tempfile, zipfile
 
 inv_dir, source_tree, go_sum_path, module_cache, sde_raw, verify = sys.argv[1:7]
 verify = verify == "1"
 
 def load(p):
-    # Boundary tooth: a malformed or unreadable inventory input is a
-    # clean hard stop naming the file — never a bare traceback.
+    # A malformed or unreadable inventory input is a clean hard stop naming
+    # the file — never a bare traceback.
     try:
         with open(p) as fh:
             return json.load(fh)
@@ -141,6 +147,12 @@ def zip_h1(path):
             data = zf.read(info.filename)
             lines.append(hashlib.sha256(data).hexdigest() + "  " + info.filename + "\n")
     return "h1:" + base64.standard_b64encode(hashlib.sha256("".join(lines).encode()).digest()).decode()
+
+def cache_escape(s):
+    """Go module-cache path encoding (cmd/go EscapePath): every uppercase
+    ASCII letter becomes '!' + lowercase, so `Azure` lives at `!azure` on
+    disk. Used ONLY for the cache lookup; the bundle keeps real names."""
+    return "".join("!" + c.lower() if "A" <= c <= "Z" else c for c in s)
 
 if not str(sde_raw).lstrip("-").isdigit():
     raise SystemExit("FAIL: bundle: SOURCE_DATE_EPOCH must be an integer unix timestamp, got %r" % sde_raw)
@@ -186,16 +198,37 @@ if verify:
         check(s["reference"], s["subject_sha256"], h["roots"]["release_dir"])
     for rel, d in h["notice_bundle"].items():
         check(rel, d, h["roots"]["release_dir"])
+    dm = h["dependency_map"]
+    check(dm["path"], dm["sha256"], h["roots"]["release_dir"])
     lb = h["license_bundle"]
     for f in lb["files"]:
         check(f["path"], f["sha256"], lb["root"])
+    check(lb["manifest"], lb["manifest_sha256"])
+    check(lb["full_doc"], lb["full_doc_sha256"])
     if bad:
         raise SystemExit("FAIL: bundle: handoff digest drift detected for: %s" % ", ".join(bad))
+    # Drift guard: every file under the bundle root must be a file the
+    # handoff verified (per-file entries, manifest, full doc). A file added
+    # to the bundle after assembly — or a tampered bundle layout — fails
+    # here instead of riding along into the signing stage.
+    verified = {os.path.join(lb["root"], f["path"]) for f in lb["files"]}
+    verified.add(lb["manifest"])
+    verified.add(lb["full_doc"])
+    bundle_base = os.path.join(inv_dir, lb["root"])
+    stray = []
+    for dirpath, _dirnames, filenames in os.walk(bundle_base):
+        for fn in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, fn), inv_dir)
+            if rel not in verified:
+                stray.append(rel)
+    if stray:
+        raise SystemExit("FAIL: bundle: license bundle contains files the verified set does not list: %s"
+                         % ", ".join(sorted(stray)))
     print("verify: handoff digests match delivered bytes (%d assets, %d sbom subjects, %d license bundle files)"
           % (len(h["assets"]), len(h["sbom_subjects"]), len(lb["files"])))
     raise SystemExit(0)
 
-# --------------------------------------------------- subjects + drift teeth
+# ------------------------------------------- subjects + drift guard
 subjects_doc = load(os.path.join(inv_dir, "SBOM-SUBJECTS.json"))
 subjects = subjects_doc["subjects"]
 drift = []
@@ -320,7 +353,23 @@ map_path = os.path.join(inv_dir, "runtime-dependency-map.json")
 if not os.path.isfile(map_path):
     raise SystemExit("FAIL: bundle: runtime-dependency-map.json not found (run runtime_dependency_map.sh first)")
 dep_map = load(map_path)
-modules = [(p["name"], p["version"]) for p in dep_map["families"]["go"]["packages"]]
+map_meta = dep_map.get("metadata", {})
+go_family = dep_map.get("families", {}).get("go", {})
+# Clean-verdict gate: the bundle is built only on a map that itself passed.
+# A refused map (ok != true, NOTICE provenance not proven, audit coverage
+# gaps) must never become license-bundle input.
+map_problems = []
+if dep_map.get("ok") is not True:
+    map_problems.append("ok=%r" % (dep_map.get("ok"),))
+if map_meta.get("notice_provenance_ok") is not True:
+    map_problems.append("metadata.notice_provenance_ok=%r" % (map_meta.get("notice_provenance_ok"),))
+if go_family.get("audit_missing") != []:
+    map_problems.append("families.go.audit_missing=%r" % (go_family.get("audit_missing"),))
+if map_problems:
+    raise SystemExit("FAIL: bundle: runtime dependency map is not a clean "
+                     "verdict (%s) — fix the release set and rerun "
+                     "runtime_dependency_map.sh" % "; ".join(map_problems))
+modules = sorted((p["name"], p["version"]) for p in go_family["packages"])
 
 go_sums = {}
 with open(go_sum_path) as fh:
@@ -334,75 +383,111 @@ LICENSE_NAMES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE",
                  "NOTICE", "NOTICE.txt", "UNLICENSE")
 LICENSE_NAME_SET = {n.upper() for n in LICENSE_NAMES}
 bundle_root = os.path.join(inv_dir, "license-bundle")
-proj_dir = os.path.join(bundle_root, "project")
-mod_root = os.path.join(bundle_root, "modules")
-os.makedirs(proj_dir, exist_ok=True)
-os.makedirs(mod_root, exist_ok=True)
+license_src = os.path.join(source_tree, "LICENSE")
+if not os.path.isfile(license_src):
+    raise SystemExit("FAIL: bundle: project LICENSE not found in source tree %s" % source_tree)
+if os.path.lexists(bundle_root):
+    raise SystemExit("FAIL: bundle: %s already exists — failing closed; "
+                     "remove the stale bundle or use a fresh inventory dir "
+                     "(this tool never builds over bytes it did not verify)"
+                     % bundle_root)
 
-bundle_files, mod_receipts, missing_texts, mismatches = [], [], [], []
-for name, version in sorted(modules):
-    rel_zip = "cache/download/%s/@v/%s.zip" % (name, version)
+# Pass 1 — verify every module zip BEFORE any byte is extracted: existence,
+# go.sum binding (H1) and license-text presence. All refusals are collected
+# so one run reports every gap, and nothing is written until the pass is
+# clean — a refusal can never leave a half-built bundle behind.
+missing_zips, unbound_zips, h1_mismatches, missing_texts = [], [], [], []
+plans = []
+for name, version in modules:
+    rel_zip = "cache/download/%s/@v/%s.zip" % (cache_escape(name), cache_escape(version))
     zip_path = os.path.join(module_cache, rel_zip)
     if not os.path.isfile(zip_path):
-        raise SystemExit("FAIL: bundle: module zip missing from cache: %s (expected %s)"
-                         % (name, zip_path))
-    actual_h1 = zip_h1(zip_path)
+        missing_zips.append("%s@%s (expected %s)" % (name, version, zip_path))
+        continue
     expected = go_sums.get((name, version))
     if expected is None:
-        raise SystemExit("FAIL: bundle: no go.sum h1 entry for %s@%s" % (name, version))
+        unbound_zips.append("%s@%s (no go.sum h1 entry)" % (name, version))
+        continue
+    actual_h1 = zip_h1(zip_path)
     if actual_h1 != expected:
-        mismatches.append("%s@%s (go.sum=%s cache=%s)" % (name, version, expected, actual_h1))
-    mod_dest = os.path.join(mod_root, name, version)
-    os.makedirs(mod_dest, exist_ok=True)
-    files_found = []
+        h1_mismatches.append("%s@%s (go.sum=%s cache=%s)" % (name, version, expected, actual_h1))
+        continue
     with zipfile.ZipFile(zip_path) as zf:
         prefix = "%s@%s/" % (name, version)
+        texts = []
         for info in zf.infolist():
             if info.is_dir() or not info.filename.startswith(prefix):
                 continue  # only top-level module texts (<module>@<version>/<file>)
             rel = info.filename[len(prefix):]
-            if "/" in rel:
+            if "/" in rel or rel.upper() not in LICENSE_NAME_SET:
                 continue  # nested license files are not the module's own text
-            base = rel
-            if base.upper() in LICENSE_NAME_SET:
-                data = zf.read(info.filename)
-                dest = os.path.join(mod_dest, base)
-                with open(dest, "wb") as out:
-                    out.write(data)
-                # Review tooth: license texts are digest inputs
-                # (license-bundle manifest, SHA256SUMS-FULL); pin the mode.
-                os.chmod(dest, 0o644)
-                files_found.append(base)
-    if not files_found:
+            texts.append(rel)
+    if not texts:
         missing_texts.append("%s@%s" % (name, version))
+        continue
+    plans.append({"name": name, "version": version, "zip": zip_path,
+                  "h1": expected, "texts": texts})
+if missing_zips or unbound_zips or h1_mismatches or missing_texts:
+    details = []
+    if missing_zips:
+        details.append("module zips missing from cache: %s" % ", ".join(missing_zips))
+    if unbound_zips:
+        details.append("modules without a go.sum h1 entry: %s" % ", ".join(unbound_zips))
+    if h1_mismatches:
+        details.append("go.sum H1 mismatch for module zips: %s" % "; ".join(h1_mismatches))
+    if missing_texts:
+        details.append("no license text in module cache for: %s (owner routing required)"
+                       % ", ".join(missing_texts))
+    raise SystemExit("FAIL: bundle: unverified license inputs — " + "; ".join(details))
+
+# Pass 2 — build the bundle in a reserved scratch dir
+# delivered-inventory/tmp-bundle-* (excluded from the SHA256SUMS-FULL walk
+# and removed by the stale-scratch sweep of the next run) and move it into
+# place only after every write succeeded.
+tmp_root = tempfile.mkdtemp(prefix="tmp-bundle-", dir=inv_dir)
+proj_dir = os.path.join(tmp_root, "project")
+mod_root = os.path.join(tmp_root, "modules")
+os.makedirs(proj_dir)
+os.makedirs(mod_root)
+
+mod_receipts, file_entries = [], []
+for plan in plans:
+    name, version = plan["name"], plan["version"]
+    mod_dest = os.path.join(mod_root, name, version)
+    os.makedirs(mod_dest)
+    files_found = []
+    with zipfile.ZipFile(plan["zip"]) as zf:
+        prefix = "%s@%s/" % (name, version)
+        for info in zf.infolist():
+            if info.is_dir() or not info.filename.startswith(prefix):
+                continue
+            rel = info.filename[len(prefix):]
+            if "/" in rel or rel.upper() not in LICENSE_NAME_SET:
+                continue
+            dest = os.path.join(mod_dest, rel)
+            with open(dest, "wb") as out:
+                out.write(zf.read(info.filename))
+            # License texts are digest inputs (license-bundle manifest,
+            # SHA256SUMS-FULL); pin the mode.
+            os.chmod(dest, 0o644)
+            files_found.append(rel)
+    for rel in files_found:
+        file_entries.append({"path": "modules/%s/%s/%s" % (name, version, rel),
+                             "sha256": sha256_file(os.path.join(mod_dest, rel))})
     mod_receipts.append({"module": name, "version": version,
-                         "go_sum_h1": expected, "zip_h1_verified": actual_h1 == expected,
+                         "go_sum_h1": plan["h1"], "zip_h1_verified": True,
                          "license_files": files_found,
-                         "bundle_path": os.path.relpath(mod_dest, inv_dir)})
-if mismatches:
-    raise SystemExit("FAIL: bundle: go.sum H1 mismatch for module zips: %s" % "; ".join(mismatches))
-if missing_texts:
-    raise SystemExit("FAIL: bundle: no license text in module cache for: %s (owner routing required)"
-                     % ", ".join(missing_texts))
+                         "bundle_path": "license-bundle/modules/%s/%s" % (name, version)})
 
 for fname in ("LICENSE", "LICENSING.md"):
-    src = os.path.join(source_tree, fname)
-    if os.path.isfile(src):
-        dest = os.path.join(proj_dir, fname)
-        with open(src, "rb") as a, open(dest, "wb") as b:
-            b.write(a.read())
-        os.chmod(dest, 0o644)  # review tooth: digest input, pin the mode
-        bundle_files.append(fname)
-    elif fname == "LICENSE":
-        raise SystemExit("FAIL: bundle: project LICENSE not found in source tree %s" % source_tree)
-
-manifest_files = []
-for dirpath, _dirnames, filenames in os.walk(bundle_root):
-    for fn in sorted(filenames):
-        if fn == "license-bundle-manifest.json" or fn == "THIRD-PARTY-LICENSES-FULL.md":
-            continue
-        p = os.path.join(dirpath, fn)
-        manifest_files.append({"path": os.path.relpath(p, bundle_root), "sha256": sha256_file(p)})
+    src = license_src if fname == "LICENSE" else os.path.join(source_tree, fname)
+    if not os.path.isfile(src):
+        continue  # LICENSING.md is optional; LICENSE existence was checked up front
+    dest = os.path.join(proj_dir, fname)
+    with open(src, "rb") as a, open(dest, "wb") as b:
+        b.write(a.read())
+    os.chmod(dest, 0o644)  # digest input, pin the mode
+    file_entries.append({"path": "project/" + fname, "sha256": sha256_file(dest)})
 
 full_doc = ["# THIRD-PARTY LICENSE TEXTS (FULL BUNDLE)", "",
             "> Generated by `scripts/release/assemble_bundle.sh` at %s (SOURCE_DATE_EPOCH)." % created_iso,
@@ -413,7 +498,7 @@ full_doc = ["# THIRD-PARTY LICENSE TEXTS (FULL BUNDLE)", "",
             "", "| module | version | license files |", "|---|---|---|"]
 for r in mod_receipts:
     full_doc.append("| %s | %s | %s |" % (r["module"], r["version"], ", ".join(r["license_files"])))
-full_doc_path = os.path.join(bundle_root, "THIRD-PARTY-LICENSES-FULL.md")
+full_doc_path = os.path.join(tmp_root, "THIRD-PARTY-LICENSES-FULL.md")
 with open(full_doc_path, "w") as fh:
     fh.write("\n".join(full_doc) + "\n")
 os.chmod(full_doc_path, 0o644)
@@ -423,14 +508,26 @@ bundle_manifest = {
     "source_date_epoch": sde, "created": created_iso,
     "source_commit": commit,
     "modules": mod_receipts,
-    "files": manifest_files,
+    # Deterministic per-file receipts, sorted by path (never an os.walk of
+    # the built tree: every entry comes from a verified extraction step, and
+    # the full doc + manifest themselves are NOT members of files[]).
+    "files": sorted(file_entries, key=lambda e: e["path"]),
     "full_doc_sha256": sha256_file(full_doc_path),
 }
-manifest_path = os.path.join(bundle_root, "license-bundle-manifest.json")
+manifest_path = os.path.join(tmp_root, "license-bundle-manifest.json")
 with open(manifest_path, "w") as fh:
     json.dump(bundle_manifest, fh, indent=2, sort_keys=True)
     fh.write("\n")
 os.chmod(manifest_path, 0o644)
+
+# Every write succeeded: move the verified bundle into its delivered path.
+try:
+    os.rename(tmp_root, bundle_root)
+except OSError as e:
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    raise SystemExit("FAIL: bundle: cannot move the verified bundle into place: %s" % e)
+manifest_sha256 = sha256_file(os.path.join(bundle_root, "license-bundle-manifest.json"))
+full_doc_sha256 = sha256_file(os.path.join(bundle_root, "THIRD-PARTY-LICENSES-FULL.md"))
 
 # ------------------------------------------------------- 4. handoff manifest
 # Refresh SHA256SUMS-FULL FIRST (this script is its maintainer): it must
@@ -452,12 +549,17 @@ full_path = os.path.join(sdir, "SHA256SUMS-FULL")
 entries = []
 for dirpath, _dirnames, filenames in os.walk(sdir):
     for fn in filenames:
-        rel = os.path.relpath(os.path.join(dirpath, fn), sdir)
+        p = os.path.join(dirpath, fn)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue  # regular files only — the same rule delivered_inventory.sh
+            # stage 5 applies (find -type f), so both SHA256SUMS-FULL writers
+            # agree on linked assets and never sign a target through a link
+        rel = os.path.relpath(p, sdir)
         if rel == "SHA256SUMS-FULL" or rel == os.path.join("delivered-inventory", "sbom-handoff.json") \
                 or rel == os.path.join("delivered-inventory", "signature-composition.json") \
                 or rel.startswith(os.path.join("delivered-inventory", "tmp-")):
             continue
-        entries.append((rel, sha256_file(os.path.join(dirpath, fn))))
+        entries.append((rel, sha256_file(p)))
 entries.sort(key=lambda e: e[0])
 with open(full_path, "w") as fh:
     for rel, digest in entries:
@@ -489,12 +591,16 @@ handoff = {
     "consolidated_spdx": os.path.relpath(consolidated_path, inv_dir),
     "consolidated_spdx_sha256": sha256_file(consolidated_path),
     "notice_bundle": notice_bundle,
+    "dependency_map": {"path": os.path.relpath(map_path, sdir),
+                       "sha256": sha256_file(map_path),
+                       "audit_source_sha256": map_meta.get("audit_source_sha256"),
+                       "notice_provenance_ok": map_meta.get("notice_provenance_ok")},
     "license_bundle": {"root": os.path.relpath(bundle_root, inv_dir),
                        "manifest": "license-bundle/license-bundle-manifest.json",
-                       "manifest_sha256": sha256_file(os.path.join(bundle_root, "license-bundle-manifest.json")),
+                       "manifest_sha256": manifest_sha256,
                        "full_doc": "license-bundle/THIRD-PARTY-LICENSES-FULL.md",
-                       "full_doc_sha256": sha256_file(full_doc_path),
-                       "files": manifest_files},
+                       "full_doc_sha256": full_doc_sha256,
+                       "files": sorted(file_entries, key=lambda e: e["path"])},
     "sbom_normalization": {"format": "spdx", "date_source": "SOURCE_DATE_EPOCH",
                            "cdx": "per-subject CDX stays catalog-evidence (wall-clock syft stamps); the signing stage signs the normalized SPDX set"},
     "sha256sums_refreshed": "SHA256SUMS-FULL regenerated pre-handoff to cover bundle outputs (release-set artifact, format per delivered_inventory.sh stage 5); sbom-handoff.json is excluded and signed separately by the signing stage",
@@ -509,6 +615,6 @@ os.chmod(handoff_path, 0o644)
 print("bundle: subjects=%d normalized=%d consolidated=%s | modules=%d verified vs go.sum, license files bundled=%d | assets=%d | license-bundle files=%d"
       % (len(subjects), len(receipt["subjects"]), sha256_file(consolidated_path)[:12],
          len(mod_receipts), sum(len(r["license_files"]) for r in mod_receipts),
-         len(assets), len(manifest_files)))
+         len(assets), len(file_entries)))
 PYEOF
 [ "$VERIFY" = "1" ] || log "bundle handoff written: $INV/sbom-handoff.json"
