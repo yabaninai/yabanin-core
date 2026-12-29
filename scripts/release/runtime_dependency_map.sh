@@ -66,11 +66,11 @@ OUT=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --release-dir) RELEASE_DIR="${2:-}"; shift 2 ;;
-        --audit) AUDIT="${2:-}"; shift 2 ;;
-        --commit) COMMIT="${2:-}"; shift 2 ;;
-        --module) MODULE="${2:-}"; shift 2 ;;
-        --out) OUT="${2:-}"; shift 2 ;;
+        --release-dir) [ $# -ge 2 ] || usage_die "--release-dir requires a directory argument"; RELEASE_DIR="${2:-}"; shift 2 ;;
+        --audit) [ $# -ge 2 ] || usage_die "--audit requires a file argument"; AUDIT="${2:-}"; shift 2 ;;
+        --commit) [ $# -ge 2 ] || usage_die "--commit requires a SHA argument"; COMMIT="${2:-}"; shift 2 ;;
+        --module) [ $# -ge 2 ] || usage_die "--module requires a path argument"; MODULE="${2:-}"; shift 2 ;;
+        --out) [ $# -ge 2 ] || usage_die "--out requires a path argument"; OUT="${2:-}"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage_die "unknown argument: $1" ;;
     esac
@@ -218,11 +218,14 @@ for s in images:
                                 "license": None,
                                 "license_source": "debian/copyright — owner review area (standards/license-compliance.md)",
                                 "review_required": True,
-                                "provenance": "debian:12 (bookworm) suite, pinned by the release image build recipe",
+                                "provenance": "suite label taken from the release image build recipe; "
+                                              "the delivered base distribution itself is unverified from image bytes",
                                 "image_subject": s["subject"]})
 seen = set()
-os_packages = [p for p in os_packages if not (p["name"] in seen or seen.add(p["name"]))]
-os_packages.sort(key=lambda p: p["name"])
+os_packages = [p for p in os_packages
+               if not ((p["name"], p["version"], p["image_subject"]) in seen
+                       or seen.add((p["name"], p["version"], p["image_subject"])))]
+os_packages.sort(key=lambda p: (p["name"], p["version"], p["image_subject"]))
 
 # ------------------------------------------------------------ npm delivered
 npm_family = {"packages": [], "bundled_dependencies": [], "peer_dependencies_declared": [],
@@ -257,16 +260,25 @@ for cls in ("python", "models", "fonts"):
     receipt_families.setdefault(cls, {"count": 0, "examples": [], "images": []})
 
 # --------------------------------------------------------- NOTICE provenance
+# Strict chain: the audit must record a source_sha256 (binding its rows to a
+# reviewed source state) and the delivered THIRD-PARTY-NOTICES.md must carry
+# the same value. An absent notice or an unbound audit is a hard failure, not
+# a null pass — a map without provenance must never exist.
 audit_sha = audit.get("source_sha256", "")
-notice_ok = None
+if not isinstance(audit_sha, str) or not audit_sha:
+    raise SystemExit("FAIL: map: license audit %s records no source_sha256 "
+                     "— the audit cannot be bound to reviewed sources" % audit_path)
 notice_path = os.path.join(inv_dir, "..", "THIRD-PARTY-NOTICES.md")
-if audit_sha and os.path.isfile(notice_path):
-    with open(notice_path, "rb") as fh:
-        notice_ok = audit_sha.encode() in fh.read()
+if not os.path.isfile(notice_path):
+    raise SystemExit("FAIL: map: THIRD-PARTY-NOTICES.md missing from the "
+                     "release set — NOTICE provenance cannot be checked "
+                     "against the license audit")
+with open(notice_path, "rb") as fh:
+    notice_ok = audit_sha.encode() in fh.read()
 
 # --------------------------------------------------------------------- map
 inconsistent = bool(audit_missing)
-if notice_ok is False:
+if not notice_ok:
     inconsistent = True
 
 map_doc = {
@@ -287,7 +299,7 @@ map_doc = {
                "audit_only_not_embedded": audit_go_only,
                "audit_missing": audit_missing},
         "os": {"packages": os_packages,
-               "suite": "debian:12 (bookworm)",
+               "suite": "unverified (the base distribution label cannot be proven from delivered image bytes)",
                "license_resolution": "owner review area — per-package Debian licenses are not fabricated by this tool"},
         "npm-delivered": npm_family,
         "npm-build-only": {"audit_rows_by_scope": npm_build_only,
@@ -302,7 +314,7 @@ map_doc = {
 with open(out_path, "w") as fh:
     json.dump(map_doc, fh, indent=2, sort_keys=True)
     fh.write("\n")
-# F-D review tooth: the map is a digest input (SHA256SUMS-FULL, handoff);
+# The map is a digest input (SHA256SUMS-FULL, assemble handoff, gate);
 # pin its mode instead of inheriting the process umask.
 os.chmod(out_path, 0o644)
 
