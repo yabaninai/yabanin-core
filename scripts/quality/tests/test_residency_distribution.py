@@ -54,6 +54,15 @@ def fixture(root, target):
                "families": {"go": {"audit_missing": [], "packages": []}}}
     (inv / "runtime-dependency-map.json").write_text(json.dumps(map_doc))
     (inv / "sbom-handoff.json").write_text(json.dumps({
+        # The assembler binds the normalized set through the handoff's
+        # sbom_subjects list (the receipt subjects, assemble_bundle.sh): every
+        # sbom-normalized/ byte must be listed there with its digest — coverage
+        # in SHA256SUMS-FULL alone does not admit a produced file.
+        "sbom_subjects": [{"subject": target, "kind": "binary",
+                           "reference": str(binary),
+                           "subject_sha256": digest(binary),
+                           "sbom_spdx_normalized": "sbom-normalized/test.json",
+                           "sbom_spdx_normalized_sha256": digest(inv / "sbom-normalized/test.json")}],
         "consolidated_spdx_sha256": digest(inv / "sbom-delivered-consolidated.spdx.json"),
         "dependency_map": {"path": "delivered-inventory/runtime-dependency-map.json",
                            "sha256": digest(inv / "runtime-dependency-map.json"),
