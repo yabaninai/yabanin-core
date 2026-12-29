@@ -3094,6 +3094,83 @@ class ReleaseEvidenceNegativeControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sde.strip_map_comment(payload)
 
+    def test_notice_delivery_binds_recorded_bytes(self):
+        # The bound shape the verifier requires: one manifest entry per
+        # recorded legal file, delivered inside dist with matching bytes.
+        sde = re_ev.dashboard_evidence
+        sha = hashlib.sha256(b"MIT text\n").hexdigest()
+        contributing = [{"name": "react", "version": "18.3.1", "legal_files": [
+            {"file": "web/dashboard/node_modules/react/LICENSE", "sha256": sha}]}]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            delivered = td / ("web/dashboard/dist/licenses/packages"
+                              "/react/LICENSE")
+            delivered.parent.mkdir(parents=True)
+            delivered.write_bytes(b"MIT text\n")
+            rec = sde.notice_delivery(contributing, root=td)
+            self.assertTrue(rec["ok"])
+            self.assertEqual(rec["problems"], [])
+            self.assertEqual(rec["manifest"], [{
+                "package": "react",
+                "path": "web/dashboard/dist/licenses/packages/react/LICENSE",
+                "sha256": sha}])
+
+    def test_notice_delivery_refuses_tampered_absent_extra(self):
+        sde = re_ev.dashboard_evidence
+        sha = hashlib.sha256(b"MIT text\n").hexdigest()
+        contributing = [{"name": "react", "version": "18.3.1", "legal_files": [
+            {"file": "web/dashboard/node_modules/react/LICENSE", "sha256": sha}]}]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            base = td / "web/dashboard/dist/licenses/packages/react"
+            base.mkdir(parents=True)
+            (base / "LICENSE").write_bytes(b"tampered\n")
+            rec = sde.notice_delivery(contributing, root=td)
+            self.assertFalse(rec["ok"])
+            self.assertEqual(rec["manifest"], [])
+            (base / "LICENSE").unlink()
+            rec = sde.notice_delivery(contributing, root=td)
+            joined = "; ".join(rec["problems"])
+            self.assertFalse(rec["ok"])
+            self.assertIn("delivered notice absent", joined)
+            (base / "LICENSE").write_bytes(b"MIT text\n")
+            (base / "EXTRA").write_bytes(b"MIT text\n")
+            rec = sde.notice_delivery(contributing, root=td)
+            self.assertFalse(rec["ok"])
+            self.assertIn("delivered file without a recorded package legal "
+                          "text", "; ".join(rec["problems"]))
+
+    def test_notice_delivery_requires_every_contributing_package(self):
+        sde = re_ev.dashboard_evidence
+        sha = hashlib.sha256(b"MIT text\n").hexdigest()
+        contributing = [{"name": "react", "version": "18.3.1", "legal_files": [
+            {"file": "web/dashboard/node_modules/react/LICENSE", "sha256": sha}]}]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            delivered = td / ("web/dashboard/dist/licenses/packages"
+                              "/react/LICENSE")
+            delivered.parent.mkdir(parents=True)
+            delivered.write_bytes(b"MIT text\n")
+            # a contributing package with no recorded legal text can never
+            # be covered -- the delivery stays honestly not_bound
+            rec = sde.notice_delivery(contributing + [
+                {"name": "clsx", "version": "2.1.1", "legal_files": []}],
+                root=td)
+            joined = "; ".join(rec["problems"])
+            self.assertFalse(rec["ok"])
+            self.assertIn("contributing package records no legal text to "
+                          "deliver: clsx", joined)
+            self.assertIn("contributing package without a delivered notice: "
+                          "clsx", joined)
+            # a path-shaped package name must never become a delivery path
+            rec = sde.notice_delivery([{
+                "name": "..", "version": "1", "legal_files": [
+                    {"file": "web/dashboard/node_modules/../LICENSE",
+                     "sha256": sha}]}], root=td)
+            self.assertFalse(rec["ok"])
+            self.assertIn("contributing package name is not deliverable",
+                          "; ".join(rec["problems"]))
+
     def test_task_base_drift_fails(self):
         self.verify_fails(
             lambda td, ev: ev.__setitem__("task_base", "0" * 40),
