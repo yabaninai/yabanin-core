@@ -50,6 +50,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -544,10 +546,11 @@ class SyntheticInventoryFixture:
             lines = ["%s  %s  h1:%s" % (self.MODULE, self.VERSION, corrupt_h1)]
         return cache, zip_path, lines
 
-    def go_sum_line(self):
+    def go_sum_line(self, module=None):
         """Real dirhash (golang.org/x/mod/sumdb/dirhash h1) of the zip."""
+        name = module or self.MODULE
         zip_path = self.base / ("module-cache/cache/download/%s/@v/%s.zip"
-                                % (cache_escape(self.MODULE), self.VERSION))
+                                % (cache_escape(name), self.VERSION))
         h = []
         with zipfile.ZipFile(zip_path) as zf:
             for info in sorted(zf.infolist(), key=lambda i: i.filename):
@@ -556,8 +559,57 @@ class SyntheticInventoryFixture:
                 digest = hashlib.sha256(zf.read(info.filename)).hexdigest()
                 h.append(digest + "  " + info.filename + "\n")
         digest = hashlib.sha256("".join(h).encode()).digest()
-        return "%s  %s  h1:%s" % (self.MODULE, self.VERSION,
+        return "%s  %s  h1:%s" % (name, self.VERSION,
                                   base64.standard_b64encode(digest).decode())
+
+    def write_module_zips(self, names, license_files=("LICENSE",)):
+        """Batch zip writer for the many-module controls: one zip per name in
+        the real case-encoded cache layout. Returns the cache dir and the
+        matching go.sum h1 lines (one per module, input order)."""
+        cache = self.base / "module-cache"
+        lines = []
+        for name in names:
+            mod_root = cache / "cache/download" / cache_escape(name) / "@v"
+            mod_root.mkdir(parents=True, exist_ok=True)
+            zip_path = mod_root / ("%s.zip" % self.VERSION)
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                for fname in license_files:
+                    zf.writestr("%s@%s/%s" % (name, self.VERSION, fname),
+                                "MIT License\n\nprobe module text %s\n" % name)
+            lines.append(self.go_sum_line(module=name))
+        return cache, lines
+
+    def extend_modules(self, count):
+        """Catalog `count` extra third-party Go modules in the subject SBOM
+        and rebind SBOM-SUBJECTS.json to the rewritten bytes. Audit rows are
+        the caller's job. Returns the module names (sorted)."""
+        names = ["%s-%03d" % (self.MODULE, i) for i in range(count)]
+        spdx_path = self.inv / ("sbom/%s.spdx.json" % SUBJECT)
+        doc = json.loads(spdx_path.read_text())
+        for name in names:
+            doc["packages"].append({
+                "SPDXID": "SPDXRef-Package-" + name.replace(".", "-"),
+                "name": name, "versionInfo": self.VERSION,
+                "externalRefs": [{"referenceCategory": "PACKAGE_MANAGER",
+                                  "referenceType": "purl",
+                                  "referenceLocator": "pkg:golang/%s@%s"
+                                                      % (name, self.VERSION)}]})
+        spdx_path.write_text(json.dumps(doc, indent=1) + "\n")
+        subjects_path = self.inv / "SBOM-SUBJECTS.json"
+        subj = json.loads(subjects_path.read_text())
+        subj["subjects"][0]["sbom_spdx_sha256"] = sha256_file(spdx_path)
+        subjects_path.write_text(json.dumps(subj, indent=2, sort_keys=True) + "\n")
+        return names
+
+    def cover_in_sums(self, *rels):
+        """Forger helper: append true-digest SHA256SUMS-FULL entries for the
+        given release-relative paths (digest over the bytes a reader would
+        see — symlinks included), so ONLY a binding check can still refuse."""
+        full = self.release / "SHA256SUMS-FULL"
+        lines = full.read_text().splitlines()
+        for rel in rels:
+            lines.append("%s  %s" % (sha256_file(self.release / rel), rel))
+        full.write_text("\n".join(lines) + "\n")
 
     def write_source_tree(self, go_sum_text, license_file=True):
         tree = self.base / "source-tree"
@@ -663,6 +715,61 @@ class RuntimeDependencyMapTests(unittest.TestCase):
                           "--module", "github.com/reireirei/yabanin")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("notice_provenance_ok=False", proc.stderr)
+
+    def test_map_refuses_symlinked_output(self):
+        # n2: the map is a digest input — a pre-placed symlink at its output
+        # path would redirect it outside the release set. Refuse, never write.
+        fx = self.fixture()
+        fx.write_audit([{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                         "status": "allowed", "license": "MIT"}])
+        fx.write_notices()
+        outside = fx.base / "stolen-map.json"
+        outside.write_text("original outside bytes\n")
+        (fx.inv / "runtime-dependency-map.json").symlink_to(outside)
+        proc = run_script("runtime_dependency_map.sh", "--release-dir", str(fx.release),
+                          "--audit", str(fx.audit), "--commit", COMMIT,
+                          "--module", "github.com/reireirei/yabanin")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertEqual(outside.read_text(), "original outside bytes\n",
+                         "the map must not be written through the link")
+        # the link itself must still be the only entry at the output path
+        self.assertTrue((fx.inv / "runtime-dependency-map.json").is_symlink())
+
+    def test_map_names_malformed_inputs(self):
+        # n4: malformed SBOM-SUBJECTS.json / audit shapes must fail with a
+        # NAMED refusal — never a KeyError/AttributeError traceback — and
+        # must not write a map.
+        for mutation, needle in (
+            ("subjects-list", "no usable subjects array"),
+            ("subjects-missing-key", "no usable subjects array"),
+            ("audit-list", "carries no inventory list"),
+        ):
+            with self.subTest(mutation=mutation):
+                fx = self.fixture()
+                fx.write_audit([{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                                 "status": "allowed", "license": "MIT"}])
+                fx.write_notices()
+                if mutation.startswith("subjects"):
+                    doc = json.loads((fx.inv / "SBOM-SUBJECTS.json").read_text())
+                    if mutation == "subjects-list":
+                        doc = []
+                    else:
+                        del doc["subjects"]
+                    (fx.inv / "SBOM-SUBJECTS.json").write_text(
+                        json.dumps(doc, indent=2, sort_keys=True) + "\n")
+                else:
+                    fx.audit.write_text("[]\n")
+                proc = run_script("runtime_dependency_map.sh",
+                                  "--release-dir", str(fx.release),
+                                  "--audit", str(fx.audit), "--commit", COMMIT,
+                                  "--module", "github.com/reireirei/yabanin")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(needle, proc.stderr)
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+                self.assertFalse((fx.inv / "runtime-dependency-map.json").exists(),
+                                 "a refused map must not be written")
 
 
 class AssembleBundleTests(unittest.TestCase):
@@ -927,6 +1034,208 @@ class AssembleAndMapSemanticsTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
             self.assertIn("usage:", proc.stderr)
 
+    def test_assemble_refuses_symlinked_outputs(self):
+        # n2: a pre-placed symlink at ANY path the assembler writes must be
+        # refused before any byte moves — a link would silently redirect the
+        # normalized SBOMs, receipt, consolidated doc, handoff or sums outside
+        # the verified set. Regular files stay legal (rerun-overwrite case).
+        for label in ("sbom-normalized-dir", "sbom-normalized-file", "receipt",
+                      "consolidated", "handoff", "sha256sums-full"):
+            with self.subTest(case=label):
+                fx = self.fixture()
+                tree, _cache = fx.prepared(self)
+                inv_name = {
+                    "sbom-normalized-dir": "sbom-normalized",
+                    "sbom-normalized-file": "sbom-normalized/%s.spdx.json" % SUBJECT,
+                    "receipt": "sbom-normalization-receipt.json",
+                    "consolidated": "sbom-delivered-consolidated.spdx.json",
+                    "handoff": "sbom-handoff.json",
+                }.get(label)
+                link = (fx.inv / inv_name) if inv_name else (fx.release / "SHA256SUMS-FULL")
+                outside = fx.base / ("stolen-" + label)
+                if label == "sbom-normalized-dir":
+                    outside.mkdir()
+                    (outside / "canary.txt").write_text("untouched\n")
+                else:
+                    outside.write_text("original outside bytes\n")
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(outside)
+                proc = fx.run_assemble(tree)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("symlink", proc.stderr)
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+                if label == "sbom-normalized-dir":
+                    self.assertEqual(sorted(p.name for p in outside.iterdir()),
+                                     ["canary.txt"],
+                                     "normalized SBOMs must not be written "
+                                     "through the link")
+                else:
+                    self.assertEqual(outside.read_text(), "original outside bytes\n",
+                                     "bytes must not be written through the link")
+
+    def test_assemble_names_malformed_map_shapes(self):
+        # n4: a malformed runtime-dependency-map.json must fail with a NAMED
+        # refusal — never an AttributeError/KeyError traceback.
+        for mutation, needle in (
+            ("root-list", "not a JSON object"),
+            ("families-string", "map families is not an object"),
+            ("go-list", "map families.go is not an object"),
+            ("packages-missing", "not a usable module list"),
+        ):
+            with self.subTest(mutation=mutation):
+                fx = self.fixture()
+                fx.write_audit([{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                                 "status": "allowed", "license": "MIT"}])
+                fx.write_notices()
+                self.assertEqual(self.run_map(fx).returncode, 0)
+                doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+                if mutation == "root-list":
+                    doc = []
+                elif mutation == "families-string":
+                    doc["families"] = "gone"
+                elif mutation == "go-list":
+                    doc["families"]["go"] = []
+                else:
+                    del doc["families"]["go"]["packages"]
+                (fx.inv / "runtime-dependency-map.json").write_text(
+                    json.dumps(doc, indent=2, sort_keys=True) + "\n")
+                tree = fx.write_source_tree("")
+                (fx.base / "module-cache").mkdir(exist_ok=True)
+                proc = fx.run_assemble(tree)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(needle, proc.stderr)
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+
+    def test_assemble_verify_never_sweeps_or_writes(self):
+        # n5: --verify is a read-only mode — the stale delivered-inventory/tmp-*
+        # sweep (a build-mode retry convenience) must NOT run in it.
+        fx = self.fixture()
+        tree = fx.assembled(self)
+        (fx.inv / "tmp-stale-from-crash").write_text("interrupted run leftover\n")
+        before = tree_snapshot(fx.release)
+        proc = fx.run_assemble(tree, extra=("--verify",))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("handoff digests match", proc.stdout)
+        after = tree_snapshot(fx.release)
+        self.assertEqual(before, after,
+                         "--verify must not modify the release tree: the stale "
+                         "tmp-* sweep must not run in the read-only mode")
+
+
+class PassTwoH1ReverifyTests(unittest.TestCase):
+    """n1: pass 2 must verify the H1 of the EXACT bytes it extracts. A zip
+    swapped between the go.sum verification pass and the extraction pass
+    (write access to the module cache mid-run) must never reach the bundle —
+    on an unverified extraction the receipt's zip_h1_verified=true over-claims
+    and tampered license text is bundled gate-green."""
+
+    MODULES = 400
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory(prefix="rel-pass2-tools-")
+        self.addCleanup(tmp.cleanup)
+        return SyntheticInventoryFixture(tmp.name)
+
+    def big_fixture(self, case):
+        """The probe module plus MODULES cataloged extras: audit rows, SBOM
+        packages, rebound subject digests, module zips + go.sum all written.
+        Returns (fx, source_tree, cache, module_names)."""
+        fx = self.fixture()
+        names = fx.extend_modules(self.MODULES)
+        rows = [{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                 "status": "allowed", "license": "MIT"}]
+        rows += [{"scope": ".", "dependency": "%s@%s" % (n, fx.VERSION),
+                  "status": "allowed", "license": "MIT"} for n in names]
+        fx.write_audit(rows)
+        fx.write_notices()
+        map_proc = run_script("runtime_dependency_map.sh",
+                              "--release-dir", str(fx.release),
+                              "--audit", str(fx.audit), "--commit", COMMIT,
+                              "--module", "github.com/reireirei/yabanin")
+        case.assertEqual(map_proc.returncode, 0, map_proc.stdout + map_proc.stderr)
+        cache, lines = fx.write_module_zips([fx.MODULE] + names)
+        tree = fx.write_source_tree("\n".join(lines) + "\n")
+        return fx, tree, cache, names
+
+    def test_many_module_fixture_assembles_clean(self):
+        # Green control: the identical many-module fixture without a swap
+        # assembles clean — any refusal below is caused by the swap.
+        fx, tree, _cache, _names = self.big_fixture(self)
+        proc = fx.run_assemble(tree)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        manifest = json.loads((fx.inv / "license-bundle/"
+                               "license-bundle-manifest.json").read_text())
+        self.assertEqual(len(manifest["modules"]), self.MODULES + 1)
+
+    def test_zip_swap_garbage_bytes_named_refusal(self):
+        # n1 (BadZipFile branch): a swap that leaves a NON-zip file at the
+        # path must produce the named "unreadable" refusal — never a zipfile
+        # traceback.
+        fx, tree, cache, names = self.big_fixture(self)
+        last_zip = (cache / "cache/download" / cache_escape(names[-1]) / "@v"
+                    / (fx.VERSION + ".zip"))
+        swapped = threading.Event()
+
+        def swapper():
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and not swapped.is_set():
+                tmps = sorted(fx.inv.glob("tmp-bundle-*"))
+                if tmps:
+                    mods = tmps[0] / "modules"
+                    if mods.is_dir() and any(mods.iterdir()):
+                        last_zip.write_text("TAMPERED — not a zip file\n")
+                        swapped.set()
+                        return
+                time.sleep(0)
+
+        worker = threading.Thread(target=swapper, daemon=True)
+        worker.start()
+        proc = fx.run_assemble(tree)
+        worker.join(5)
+        self.assertTrue(swapped.is_set(),
+                        "pass-2 scratch never observed — the swap never fired")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("H1 re-verify", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertFalse((fx.inv / "license-bundle").exists())
+
+    def test_zip_swap_between_passes_blocks(self):
+        fx, tree, cache, names = self.big_fixture(self)
+        last_zip = (cache / "cache/download" / cache_escape(names[-1]) / "@v"
+                    / (fx.VERSION + ".zip"))
+        swapped = threading.Event()
+
+        def swapper():
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and not swapped.is_set():
+                tmps = sorted(fx.inv.glob("tmp-bundle-*"))
+                if tmps:
+                    mods = tmps[0] / "modules"
+                    if mods.is_dir() and any(mods.iterdir()):
+                        # Pass 2 is mid-flight (first module already staged):
+                        # pass 1 is done, and the LAST-sorted zip is only read
+                        # at the very end of pass 2 — swap it now.
+                        with zipfile.ZipFile(last_zip, "w") as zf:
+                            zf.writestr("%s@%s/LICENSE" % (names[-1], fx.VERSION),
+                                        "TAMPERED — pass 2 must refuse\n")
+                        swapped.set()
+                        return
+                time.sleep(0)
+
+        worker = threading.Thread(target=swapper, daemon=True)
+        worker.start()
+        proc = fx.run_assemble(tree)
+        worker.join(5)
+        self.assertTrue(swapped.is_set(),
+                        "pass-2 scratch never observed — the swap never fired "
+                        "and this control would be vacuous")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("H1 re-verify", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertFalse((fx.inv / "license-bundle").exists(),
+                         "a zip swapped between the passes must never reach "
+                         "the delivered bundle")
+
 
 class GateSyntheticTests(unittest.TestCase):
     """Gate-level negatives on a complete synthetic assembled set (no
@@ -962,6 +1271,52 @@ class GateSyntheticTests(unittest.TestCase):
         fx = self.green()
         (fx.inv / "license-bundle/modules/stowaway.txt").write_text("smuggled\n")
         self.blocked(fx, "license bundle contains an unlisted file")
+
+    def test_gate_blocks_smuggled_normalized_sbom(self):
+        # n3: sbom-normalized/ is bound to the HANDOFF list, not just to sums
+        # coverage — a digest-covered but unlisted SPDX doc must be refused
+        # (it is the set the signing stage signs).
+        fx = self.green()
+        (fx.inv / "sbom-normalized/evil.spdx.json").write_text(
+            json.dumps({"smuggled": True}, indent=1) + "\n")
+        fx.cover_in_sums("delivered-inventory/sbom-normalized/evil.spdx.json")
+        self.blocked(fx, "normalized sbom set contains an unlisted file")
+
+    def test_gate_blocks_smuggled_sbom_file(self):
+        # n3: sbom/ is not a mandated walk dir, so a smuggled raw SBOM is
+        # invisible to the sums-coverage walk — the subject-list bound set
+        # must catch it even with the sums re-signed around it.
+        fx = self.green()
+        (fx.inv / "sbom/evil.spdx.json").write_text(
+            json.dumps({"smuggled": True}, indent=1) + "\n")
+        fx.cover_in_sums("delivered-inventory/sbom/evil.spdx.json")
+        self.blocked(fx, "sbom dir contains an unlisted file")
+
+    def test_gate_blocks_unlisted_top_level_entry(self):
+        # n3: delivered-inventory/ itself must carry no entry outside the
+        # documented top-level set (dirs: sbom, sbom-normalized, license-bundle).
+        fx = self.green()
+        (fx.inv / "evil.json").write_text(json.dumps({"smuggled": True}) + "\n")
+        fx.cover_in_sums("delivered-inventory/evil.json")
+        self.blocked(fx, "delivered inventory contains an unlisted entry")
+
+    def test_gate_blocks_leftover_tmp_bundle(self):
+        # n3: an interrupted-run scratch dir must never survive into a
+        # gate-checked set (the top-level allowlist refuses it).
+        fx = self.green()
+        (fx.inv / "tmp-bundle-stale").mkdir()
+        (fx.inv / "tmp-bundle-stale/leftover.json").write_text("{}\n")
+        self.blocked(fx, "delivered inventory contains an unlisted entry")
+
+    def test_gate_blocks_symlinked_covered_entry(self):
+        # n3: sums coverage hashes THROUGH a symlink, so a digest-consistent
+        # link passes a coverage-only walk — the walk must refuse links.
+        fx = self.green()
+        outside = fx.base / "outside-payload.json"
+        outside.write_text("payload bytes outside the inventory\n")
+        (fx.inv / "sbom-normalized/evil.spdx.json").symlink_to(outside)
+        fx.cover_in_sums("delivered-inventory/sbom-normalized/evil.spdx.json")
+        self.blocked(fx, "symlinked entry")
 
     def test_gate_blocks_map_not_ok(self):
         fx = self.green()
@@ -1007,6 +1362,26 @@ class GateSyntheticTests(unittest.TestCase):
             json.dumps(doc, indent=2, sort_keys=True) + "\n")
         fx.forge_map_bindings()
         self.blocked(fx, "records no audit_source_sha256")
+
+    def test_gate_names_malformed_map_shapes(self):
+        # n4: a malformed map (non-object root, non-object families.go) must
+        # produce a NAMED gate BLOCK — never an AttributeError traceback.
+        for mutation, needle in (
+            ("root-list", "runtime dependency map is not a JSON object"),
+            ("go-list", "runtime dependency map families.go is not an object"),
+        ):
+            with self.subTest(mutation=mutation):
+                fx = self.green()
+                doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+                if mutation == "root-list":
+                    doc = []
+                else:
+                    doc["families"]["go"] = []
+                (fx.inv / "runtime-dependency-map.json").write_text(
+                    json.dumps(doc, indent=2, sort_keys=True) + "\n")
+                fx.forge_map_bindings()
+                proc = self.blocked(fx, needle)
+                self.assertNotIn("Traceback", proc.stdout + proc.stderr)
 
     def test_gate_blocks_unbound_dependency_map(self):
         fx = self.green()
@@ -1075,6 +1450,82 @@ class InventoryVerifyTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("inventory drift detected", proc.stderr)
         self.assertIn("swapped=['%s']" % SUBJECT, proc.stderr)
+
+    def test_inventory_build_refuses_symlinked_out_dir(self):
+        # n2: a pre-placed symlink at OUT_DIR must be refused before any byte
+        # moves — the build must never mkdir/write through the link.
+        fx = self.fixture()
+        outside = fx.base / "stolen-inventory"
+        outside.mkdir()
+        (outside / "canary.txt").write_text("untouched\n")
+        (fx.release / "delivered-inventory").symlink_to(outside)
+        proc = fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["canary.txt"],
+                         "the build must not write through the OUT_DIR link")
+
+    def test_inventory_verify_refuses_symlinked_out_dir(self):
+        # n2: even the read-only verify mode must name the link instead of
+        # resolving through it (verify never follows OUT_DIR links).
+        fx = self.fixture()
+        fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        inv = fx.release / "delivered-inventory"
+        inv.rename(fx.base / "real-inventory")
+        outside = fx.base / "stolen-inventory"
+        outside.mkdir()
+        inv.symlink_to(outside)
+        proc = run_script("delivered_inventory.sh", "--release-dir", str(fx.release),
+                          "--verify")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+
+    def test_inventory_verify_does_not_create_out_dir(self):
+        # n5-adjacent: --verify is strictly read-only — run against a release
+        # with NO inventory it must refuse without creating delivered-inventory/.
+        fx = self.fixture()
+        proc = run_script("delivered_inventory.sh", "--release-dir", str(fx.release),
+                          "--verify")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("not found", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertFalse((fx.release / "delivered-inventory").exists(),
+                         "--verify must not create the inventory directory")
+
+    def test_inventory_refuses_symlinked_sbom_output(self):
+        # n2: the per-subject SBOM redirects ($OUT_DIR/sbom/*.spdx.json et al)
+        # must be link-checked BEFORE the scanner runs — the refusal must be
+        # named and the link target must stay byte-identical.
+        fx = self.fixture()
+        outside = fx.base / "stolen-sbom.json"
+        outside.write_text("original outside bytes\n")
+        link = fx.release / ("delivered-inventory/sbom/%s.spdx.json" % SUBJECT)
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+        proc = fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertEqual(outside.read_text(), "original outside bytes\n",
+                         "the scanner output must not be written through the link")
+
+    def test_inventory_refuses_symlinked_sha256sums_full(self):
+        # n2 (fixed build outputs): stage 5 rewrites SHA256SUMS-FULL in the
+        # release set — a pre-placed link there would redirect the signed
+        # sums outside the tree. Refuse before any scanner runs.
+        fx = self.fixture()
+        outside = fx.base / "stolen-sums"
+        outside.write_text("original outside bytes\n")
+        (fx.release / "SHA256SUMS-FULL").symlink_to(outside)
+        proc = fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("symlink", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertEqual(outside.read_text(), "original outside bytes\n",
+                         "the sums must not be written through the link")
+
 
     def test_same_version_string_different_digest_refused(self):
         fx = self.fixture()

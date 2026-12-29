@@ -81,6 +81,15 @@ usage_die() { usage >&2; echo "FAIL: $*" >&2; exit 2; }
 warn() { echo "WARN: $*" >&2; }
 log() { echo "inventory: $*"; }
 
+# Symlink guard for output paths: a pre-placed link at a path this script
+# writes would silently redirect release-set bytes outside the verified set.
+# Refuse by name before any scanner runs or any byte moves.
+refuse_link() {
+    if [ -L "$1" ]; then
+        die "refusing to write through a symlink: $1 (remove the link and rerun)"
+    fi
+}
+
 RELEASE_DIR=""
 OUT_DIR=""
 VERIFY=0
@@ -103,8 +112,31 @@ done
 [ -d "$RELEASE_DIR" ] || die "release dir not found: $RELEASE_DIR"
 RELEASE_DIR=$(cd "$RELEASE_DIR" && pwd -P)
 OUT_DIR="${OUT_DIR:-$RELEASE_DIR/delivered-inventory}"
-OUT_DIR=$(mkdir -p "$OUT_DIR" && cd "$OUT_DIR" && pwd -P)
-mkdir -p "$OUT_DIR/sbom"
+
+# Mode split BEFORE any filesystem change: --verify is strictly read-only
+# (it must never create or mkdir the inventory dir), the build branch is the
+# only writer. Both refuse to traverse OUT_DIR links — a link would redirect
+# every produced SBOM outside the verified set.
+if [ "$VERIFY" -eq 1 ]; then
+    if [ -L "$OUT_DIR" ]; then
+        die "refusing to verify through a symlink: $OUT_DIR (verify is read-only; pass the real directory)"
+    fi
+    [ -d "$OUT_DIR" ] || die "verify: delivered inventory not found: $OUT_DIR (run delivered_inventory.sh without --verify first)"
+else
+    refuse_link "$OUT_DIR"
+    mkdir -p "$OUT_DIR"
+    refuse_link "$OUT_DIR/sbom"
+    mkdir -p "$OUT_DIR/sbom"
+    # Fixed build outputs (stage 4/5): same link rule as the per-subject
+    # SBOM redirects. Regular files left by a documented rerun are
+    # overwritten (the convergence case) — only links are refused.
+    for fixed in "$OUT_DIR/SBOM-SUBJECTS.json" "$OUT_DIR/asset-inventory.json" \
+                 "$OUT_DIR/cache-scan.json" "$OUT_DIR/coverage-report.json" \
+                 "$RELEASE_DIR/SHA256SUMS-FULL"; do
+        refuse_link "$fixed"
+    done
+fi
+OUT_DIR=$(cd "$OUT_DIR" && pwd -P)
 command -v python3 > /dev/null 2>&1 || die "python3 is required for JSON assembly and OCI parsing"
 command -v shasum > /dev/null 2>&1 || die "shasum is required (same dependency as release-artifacts.sh)"
 
@@ -663,6 +695,8 @@ while read -r path; do
     sha=$(sha_of "$RELEASE_DIR/$path")
     emit_subject "$path" binary "$RELEASE_DIR/$path" "$sha"
     mkdir -p "$SBOM_DIR/$(dirname "$path")"
+    refuse_link "$SBOM_DIR/$path.spdx.json"
+    refuse_link "$SBOM_DIR/$path.cdx.json"
     "$SYFT_CMD" "file:$RELEASE_DIR/$path" --source-name "$path" -o spdx-json 2>"$WORK/syft.err" \
         | normalize_sbom spdx "$path" > "$SBOM_DIR/$path.spdx.json" \
         || die "syft SPDX failed for binary $path: $(tail -2 "$WORK/syft.err")"
@@ -676,6 +710,8 @@ for t in ${IMAGE_TARS[@]+"${IMAGE_TARS[@]}"}; do
     name=$(basename "$t")
     sha=$(sha_of "$t")
     emit_subject "$name" image "$t" "$sha"
+    refuse_link "$SBOM_DIR/$name.spdx.json"
+    refuse_link "$SBOM_DIR/$name.cdx.json"
     "$SYFT_CMD" "docker-archive:$t" --source-name "$name" -o spdx-json 2>"$WORK/syft.err" \
         | normalize_sbom spdx "$name" > "$SBOM_DIR/$name.spdx.json" \
         || die "syft SPDX failed for image $name: $(tail -2 "$WORK/syft.err")"
@@ -698,6 +734,8 @@ for t in ${NPM_TARS[@]+"${NPM_TARS[@]}"}; do
     # absent from default dir: cataloger sets — request it explicitly.
     syft_root="$ext"
     if [ -d "$ext/package" ]; then syft_root="$ext/package"; fi
+    refuse_link "$SBOM_DIR/$name.spdx.json"
+    refuse_link "$SBOM_DIR/$name.cdx.json"
     "$SYFT_CMD" "dir:$syft_root" --source-name "$name" -o spdx-json --select-catalogers "+javascript-package-cataloger" \
         2>"$WORK/syft.err" | normalize_sbom spdx "$name" "$syft_root" > "$SBOM_DIR/$name.spdx.json" \
         || die "syft SPDX failed for npm tarball $name: $(tail -2 "$WORK/syft.err")"

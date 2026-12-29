@@ -26,7 +26,9 @@
 #   * a module zip is missing from the module cache, has no go.sum h1 entry,
 #     or its H1 hash does not match go.sum — EVERY module zip is verified
 #     (and its license texts located) BEFORE any byte is extracted, so a
-#     refusal can never leave a half-built bundle behind;
+#     refusal can never leave a half-built bundle behind; pass 2 re-verifies
+#     the H1 over the exact bytes it extracts (same open handle), so a zip
+#     swapped between the passes is refused before it reaches the bundle;
 #   * an embedded module has NO license file (strict: full texts is the
 #     point of this step — the gap is reported for owner routing);
 #   * a delivered-inventory/license-bundle already exists (fail closed —
@@ -136,17 +138,26 @@ def sha256_file(p):
 def sde_iso(epoch):
     return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
-def zip_h1(path):
-    """H1 dirhash of a module zip (golang.org/x/mod/sumdb/dirhash), so the
-    bundled license texts are provably the go.sum-pinned bytes."""
+def zip_h1_lines(zf):
+    """H1 dirhash LINES of an OPEN module zip (golang.org/x/mod/sumdb/dirhash):
+    one sha256 line per non-dir member, sorted by member name. Callers feed
+    the joined lines to the outer hash; taking the open handle (not a path)
+    lets pass 2 hash and extract through the SAME file object."""
     lines = []
-    with zipfile.ZipFile(path) as zf:
-        for info in sorted(zf.infolist(), key=lambda i: i.filename):
-            if info.is_dir():
-                continue
-            data = zf.read(info.filename)
-            lines.append(hashlib.sha256(data).hexdigest() + "  " + info.filename + "\n")
+    for info in sorted(zf.infolist(), key=lambda i: i.filename):
+        if info.is_dir():
+            continue
+        data = zf.read(info.filename)
+        lines.append(hashlib.sha256(data).hexdigest() + "  " + info.filename + "\n")
+    return lines
+
+def h1_from_lines(lines):
     return "h1:" + base64.standard_b64encode(hashlib.sha256("".join(lines).encode()).digest()).decode()
+
+def zip_h1(path):
+    """H1 dirhash of a module zip at a path (pass 1)."""
+    with zipfile.ZipFile(path) as zf:
+        return h1_from_lines(zip_h1_lines(zf))
 
 def cache_escape(s):
     """Go module-cache path encoding (cmd/go EscapePath): every uppercase
@@ -158,22 +169,6 @@ if not str(sde_raw).lstrip("-").isdigit():
     raise SystemExit("FAIL: bundle: SOURCE_DATE_EPOCH must be an integer unix timestamp, got %r" % sde_raw)
 sde = int(sde_raw)
 created_iso = sde_iso(sde)
-
-# ------------------------------------------- stale scratch cleanup (retry)
-# A previously interrupted run may have left delivered-inventory/tmp-*
-# scratch entries behind. The sums refresh excludes this reserved scratch
-# namespace by design, but left-behind files would still surface as
-# uncovered release assets in downstream verification — remove them up
-# front so a rerun starts clean (no-op on a healthy tree).
-stale_scratch = sorted(glob.glob(os.path.join(inv_dir, "tmp-*")))
-for p in stale_scratch:
-    if os.path.isdir(p):
-        shutil.rmtree(p)
-    else:
-        os.remove(p)
-if stale_scratch:
-    print("bundle: cleaned %d stale delivered-inventory/tmp-* entries "
-          "from a previous interrupted run" % len(stale_scratch))
 
 # ------------------------------------------------------- verify shortcut
 handoff_path = os.path.join(inv_dir, "sbom-handoff.json")
@@ -228,6 +223,24 @@ if verify:
           % (len(h["assets"]), len(h["sbom_subjects"]), len(lb["files"])))
     raise SystemExit(0)
 
+# ------------------------------------------- stale scratch cleanup (retry)
+# Build mode only — --verify returned above, so the mode documented as
+# read-only never touches the tree. A previously interrupted run may have
+# left delivered-inventory/tmp-* scratch entries behind. The sums refresh
+# excludes this reserved scratch namespace by design, but left-behind files
+# would still surface as uncovered release assets in downstream
+# verification — remove them up front so a rerun starts clean (no-op on a
+# healthy tree).
+stale_scratch = sorted(glob.glob(os.path.join(inv_dir, "tmp-*")))
+for p in stale_scratch:
+    if os.path.isdir(p):
+        shutil.rmtree(p)
+    else:
+        os.remove(p)
+if stale_scratch:
+    print("bundle: cleaned %d stale delivered-inventory/tmp-* entries "
+          "from a previous interrupted run" % len(stale_scratch))
+
 # ------------------------------------------- subjects + drift guard
 subjects_doc = load(os.path.join(inv_dir, "SBOM-SUBJECTS.json"))
 subjects = subjects_doc["subjects"]
@@ -243,8 +256,29 @@ for s in subjects:
 if drift:
     raise SystemExit("FAIL: bundle: delivered bytes drifted since inventory: %s" % ", ".join(drift))
 
-# ------------------------------------------- 1. normalized SPDX copies + receipt
+# --------------------------------- output-path preflight (no link redirect)
+# Every path this script WRITES must be a plain regular entry before any
+# byte moves: a pre-placed symlink at an output path would silently
+# redirect the normalized SBOMs, receipt, consolidated doc, handoff or
+# refreshed sums outside the verified set. Dirs refuse links AND
+# non-directory lexicisting entries; files refuse links only — a regular
+# file left by a documented rerun is overwritten (the convergence case).
+sdir = os.path.dirname(inv_dir)  # the release set root
 norm_dir = os.path.join(inv_dir, "sbom-normalized")
+receipt_path = os.path.join(inv_dir, "sbom-normalization-receipt.json")
+consolidated_path = os.path.join(inv_dir, "sbom-delivered-consolidated.spdx.json")
+full_path = os.path.join(sdir, "SHA256SUMS-FULL")
+if os.path.islink(norm_dir) or (os.path.lexists(norm_dir) and not os.path.isdir(norm_dir)):
+    raise SystemExit("FAIL: bundle: refusing to write through a symlink: delivered-inventory/sbom-normalized is a symlink or a non-directory (remove it and rerun)")
+for s in subjects:
+    out_link = os.path.join(norm_dir, os.path.basename(s["sbom_spdx"]))
+    if os.path.islink(out_link):
+        raise SystemExit("FAIL: bundle: refusing to write through a symlink: %s is a symlink (remove the link and rerun)" % out_link)
+for p in (receipt_path, consolidated_path, full_path, handoff_path):
+    if os.path.islink(p):
+        raise SystemExit("FAIL: bundle: refusing to write through a symlink: %s is a symlink (remove the link and rerun)" % p)
+
+# ------------------------------------------- 1. normalized SPDX copies + receipt
 os.makedirs(norm_dir, exist_ok=True)
 receipt = {"format": "spdx", "date_source": "SOURCE_DATE_EPOCH", "created": created_iso,
            "source_date_epoch": sde, "subjects": []}
@@ -277,7 +311,6 @@ for s in subjects:
         "sbom_spdx_normalized_sha256": sha256_file(out_path),
         "fields_normalized": changed,
     })
-receipt_path = os.path.join(inv_dir, "sbom-normalization-receipt.json")
 with open(receipt_path, "w") as fh:
     json.dump(receipt, fh, indent=2, sort_keys=True)
     fh.write("\n")
@@ -342,7 +375,6 @@ consolidated = {
     "externalDocumentRefs": doc_refs,
     "annotations": annotations,
 }
-consolidated_path = os.path.join(inv_dir, "sbom-delivered-consolidated.spdx.json")
 with open(consolidated_path, "w") as fh:
     json.dump(consolidated, fh, indent=1)
     fh.write("\n")
@@ -353,8 +385,23 @@ map_path = os.path.join(inv_dir, "runtime-dependency-map.json")
 if not os.path.isfile(map_path):
     raise SystemExit("FAIL: bundle: runtime-dependency-map.json not found (run runtime_dependency_map.sh first)")
 dep_map = load(map_path)
+if not isinstance(dep_map, dict):
+    raise SystemExit("FAIL: bundle: runtime dependency map is not a JSON object (got %s) — rerun runtime_dependency_map.sh" % type(dep_map).__name__)
 map_meta = dep_map.get("metadata", {})
-go_family = dep_map.get("families", {}).get("go", {})
+families = dep_map.get("families")
+if not isinstance(map_meta, dict):
+    raise SystemExit("FAIL: bundle: runtime dependency map metadata is not an object (got %s) — rerun runtime_dependency_map.sh" % type(map_meta).__name__)
+if not isinstance(families, dict) or not isinstance(families.get("go"), dict):
+    bad = "families" if not isinstance(families, dict) else "families.go"
+    raise SystemExit("FAIL: bundle: runtime dependency map %s is not an object (got %s) — rerun runtime_dependency_map.sh"
+                     % (bad, type(families if not isinstance(families, dict) else families.get("go")).__name__))
+go_family = families["go"]
+packages = go_family.get("packages")
+if not isinstance(packages, list) or not all(
+        isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("version"), str)
+        for p in packages):
+    raise SystemExit("FAIL: bundle: runtime dependency map families.go.packages is not a usable module list "
+                     "of {name, version} objects — rerun runtime_dependency_map.sh")
 # Clean-verdict gate: the bundle is built only on a map that itself passed.
 # A refused map (ok != true, NOTICE provenance not proven, audit coverage
 # gaps) must never become license-bundle input.
@@ -453,10 +500,29 @@ os.makedirs(mod_root)
 mod_receipts, file_entries = [], []
 for plan in plans:
     name, version = plan["name"], plan["version"]
-    mod_dest = os.path.join(mod_root, name, version)
-    os.makedirs(mod_dest)
-    files_found = []
-    with zipfile.ZipFile(plan["zip"]) as zf:
+    # H1 re-verify: pass 1 hashed the zip at this path, but the path can be
+    # swapped between the passes (write access to the module cache mid-run).
+    # Re-open and re-hash BEFORE any write, then extract from the SAME open
+    # handle — the receipt's zip_h1_verified=true must attest to the bytes
+    # actually extracted, not to bytes a stale read once saw.
+    try:
+        zf = zipfile.ZipFile(plan["zip"])
+    except zipfile.BadZipFile as e:
+        raise SystemExit("FAIL: bundle: module zip unreadable during extraction (H1 re-verify): %s@%s: %s"
+                         % (name, version, e))
+    with zf:
+        try:
+            actual_h1 = h1_from_lines(zip_h1_lines(zf))
+        except zipfile.BadZipFile as e:
+            raise SystemExit("FAIL: bundle: module zip unreadable during extraction (H1 re-verify): %s@%s: %s"
+                             % (name, version, e))
+        if actual_h1 != plan["h1"]:
+            raise SystemExit("FAIL: bundle: module zip changed between go.sum verification and extraction "
+                             "(H1 re-verify): %s@%s (go.sum=%s cache=%s)"
+                             % (name, version, plan["h1"], actual_h1))
+        mod_dest = os.path.join(mod_root, name, version)
+        os.makedirs(mod_dest)
+        files_found = []
         prefix = "%s@%s/" % (name, version)
         for info in zf.infolist():
             if info.is_dir() or not info.filename.startswith(prefix):
@@ -544,8 +610,6 @@ full_doc_sha256 = sha256_file(os.path.join(bundle_root, "THIRD-PARTY-LICENSES-FU
 # prior composition run must never be baked into the refreshed signed set)
 # and delivered-inventory/tmp- scratch files (interrupted runs; cleaned on
 # the next assembly).
-sdir = os.path.dirname(inv_dir)  # the release set root
-full_path = os.path.join(sdir, "SHA256SUMS-FULL")
 entries = []
 for dirpath, _dirnames, filenames in os.walk(sdir):
     for fn in filenames:

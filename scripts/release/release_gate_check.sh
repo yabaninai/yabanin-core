@@ -266,10 +266,21 @@ if cov.get("digest_drift"):
 
 # ------------------------------------------------ dependency map verdict
 map_doc = load(os.path.join(inv, "runtime-dependency-map.json"))
+# Shape guards: a malformed map must fail as a NAMED violation — never a
+# bare traceback that hides which binding refused.
+if not isinstance(map_doc, dict):
+    violations.append("runtime dependency map is not a JSON object (got %s)" % type(map_doc).__name__)
+    map_doc = {}
 map_meta = map_doc.get("metadata")
 if not isinstance(map_meta, dict):
     map_meta = {}
-go_family = map_doc.get("families", {}).get("go", {}) if isinstance(map_doc.get("families"), dict) else {}
+families = map_doc.get("families")
+if not isinstance(families, dict) or not isinstance(families.get("go"), dict):
+    violations.append("runtime dependency map families.go is not an object (got %s)"
+                      % type(families if not isinstance(families, dict) else families.get("go")).__name__)
+    go_family = {}
+else:
+    go_family = families["go"]
 # A map that refused itself, that could not prove NOTICE provenance or that
 # has audit coverage gaps must never gate a release.
 if map_doc.get("ok") is not True:
@@ -346,6 +357,65 @@ else:
             rel = os.path.relpath(os.path.join(dirpath, fn), inv)
             if os.path.normpath(rel) not in verified:
                 violations.append("license bundle contains an unlisted file: %s" % rel)
+
+# ----------------------------------------- produced-set walks + top allowlist
+# The same rule the license-bundle walk applies, extended to every produced
+# inventory directory: each is bound to its LIST (the subject docs / the
+# handoff), not merely to SHA256SUMS-FULL coverage — a digest-covered but
+# unlisted file must refuse, and a symlinked entry must refuse even when
+# coverage hashes through the link to matching bytes.
+def walk_bound(dir_rel, bound, label):
+    base = os.path.join(inv, dir_rel)
+    if not os.path.isdir(base):
+        return  # absent produced dirs are named by the mandatory-asset checks
+    for dirpath, dirnames, filenames in os.walk(base):
+        for name in dirnames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                violations.append("produced inventory dir contains a symlinked entry: %s"
+                                  % os.path.relpath(os.path.join(dirpath, name), inv))
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            if os.path.islink(p):
+                violations.append("produced inventory dir contains a symlinked entry: %s"
+                                  % os.path.relpath(p, inv))
+            rel = os.path.relpath(p, inv)
+            if os.path.normpath(rel) not in bound:
+                violations.append("%s contains an unlisted file: %s" % (label, rel))
+
+sbom_bound = set()
+for s in subject_list:
+    for key in ("sbom_spdx", "sbom_cdx"):
+        if isinstance(s.get(key), str):
+            sbom_bound.add(os.path.normpath(s[key]))
+walk_bound("sbom", sbom_bound, "sbom dir")
+
+handoff_subjects = h.get("sbom_subjects")
+normalized_bound = set()
+if isinstance(handoff_subjects, list):
+    for s in handoff_subjects:
+        if isinstance(s, dict) and isinstance(s.get("sbom_spdx_normalized"), str):
+            normalized_bound.add(os.path.normpath(s["sbom_spdx_normalized"]))
+walk_bound("sbom-normalized", normalized_bound, "normalized sbom set")
+
+# delivered-inventory/ itself carries no entry outside the documented set:
+# the three produced dirs plus the fixed metadata docs. An interrupted-run
+# tmp-* scratch entry, a smuggled payload or any foreign file refuses here.
+produced_dirs = {"sbom", "sbom-normalized", "license-bundle"}
+produced_files = {
+    "SBOM-SUBJECTS.json", "asset-inventory.json", "cache-scan.json",
+    "coverage-report.json", "runtime-dependency-map.json",
+    "sbom-normalization-receipt.json", "sbom-delivered-consolidated.spdx.json",
+    "sbom-handoff.json", "signature-composition.json",
+}
+for entry in sorted(os.listdir(inv)):
+    p = os.path.join(inv, entry)
+    if os.path.islink(p):
+        violations.append("delivered inventory contains a symlinked entry: %s" % entry)
+    elif os.path.isdir(p):
+        if entry not in produced_dirs:
+            violations.append("delivered inventory contains an unlisted entry: %s" % entry)
+    elif entry not in produced_files:
+        violations.append("delivered inventory contains an unlisted entry: %s" % entry)
 
 if violations:
     print("gate: BLOCK")

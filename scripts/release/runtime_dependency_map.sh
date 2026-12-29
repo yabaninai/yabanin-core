@@ -109,6 +109,12 @@ if [ -z "$MODULE" ] && [ -f "$ROOT/go.mod" ]; then
 fi
 
 OUT="${OUT:-$INV/runtime-dependency-map.json}"
+# The map is a digest input (SHA256SUMS-FULL, assemble handoff, gate): a
+# pre-placed symlink at the output path would redirect it outside the
+# release set — refuse before any write.
+if [ -L "$OUT" ]; then
+    die "refusing to write through a symlink: $OUT (remove the link and rerun)"
+fi
 
 # Toolchain pin for the stdlib classification label: the go directive of the
 # same go.mod (a recorded pin, not a runtime probe — the map reads release
@@ -150,6 +156,16 @@ def spdx_packages(path):
     return out
 
 subjects = load(os.path.join(inv_dir, "SBOM-SUBJECTS.json"))
+# Shape guards: a malformed subjects doc must fail with a named refusal —
+# never a bare traceback — and never write a map.
+if not isinstance(subjects, dict) or not isinstance(subjects.get("subjects"), list):
+    raise SystemExit("FAIL: map: SBOM-SUBJECTS.json carries no usable subjects array "
+                     "(rerun delivered_inventory.sh to regenerate it)")
+if not all(isinstance(s, dict) and isinstance(s.get("kind"), str)
+           and isinstance(s.get("subject"), str) and isinstance(s.get("sbom_spdx"), str)
+           for s in subjects["subjects"]):
+    raise SystemExit("FAIL: map: SBOM-SUBJECTS.json subjects must be objects with "
+                     "string kind/subject/sbom_spdx (rerun delivered_inventory.sh to regenerate it)")
 binaries = [s for s in subjects["subjects"] if s["kind"] == "binary"]
 images = [s for s in subjects["subjects"] if s["kind"] == "image"]
 npmtars = [s for s in subjects["subjects"] if s["kind"] == "npm-tarball"]
@@ -159,7 +175,14 @@ for s in binaries + images + npmtars:
 
 # ---------------------------------------------------------------- go family
 audit = load(audit_path)
-rows = audit.get("inventory", [])
+# Same named-refusal rule for the audit input.
+if not isinstance(audit, dict) or not isinstance(audit.get("inventory"), list):
+    raise SystemExit("FAIL: map: license audit carries no inventory list "
+                     "(regenerate with make licenses-report)")
+rows = audit["inventory"]
+if not all(isinstance(r, dict) for r in rows):
+    raise SystemExit("FAIL: map: license audit inventory rows must be objects "
+                     "(regenerate with make licenses-report)")
 audit_go = {}   # name@version -> {license, status}
 for r in rows:
     if r.get("scope") != ".":
