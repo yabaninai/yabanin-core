@@ -4,19 +4,21 @@
 # node:20-alpine digest-pinned 2026-10-25 via `docker buildx imagetools inspect` (relprep §9 follow-up)
 FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
 # WORKDIR mirrors the repo layout (…/web/dashboard with ../design and
-# ../scripts/web) so `npm run build` can run scripts/web/bundle_budget.mjs
-# via its repo-root-relative path (R077-02).
+# ../scripts) so `npm run build` can run the bundle budget, the notice
+# collector and the licence policy via repo-root-relative paths (R077-02).
 WORKDIR /src/web/dashboard
 COPY web/dashboard/package*.json ./
 RUN npm ci
 COPY web/dashboard .
 COPY design /src/design
 COPY scripts/web/bundle_budget.mjs ../../scripts/web/bundle_budget.mjs
-RUN npm run build
 COPY LICENSE NOTICE LICENSING.md /src/
 COPY scripts/release/dashboard-notices.mjs /src/scripts/release/
-RUN ./node_modules/.bin/vite build --sourcemap --manifest --outDir /tmp/dashboard-maps \
-    && node /src/scripts/release/dashboard-notices.mjs --map-root /tmp/dashboard-maps --out dist/licenses
+COPY scripts/quality/license_check.py /src/scripts/quality/license_check.py
+# One canonical pipeline: dist build, sourcemapped map build (the
+# byte-equality reference), byte-identical npm notice delivery into
+# dist/licenses (shipped by the nginx stage below), bundle budget.
+RUN npm run build
 
 # Serve stage
 # nginx:alpine digest-pinned 2026-10-25 via `docker buildx imagetools inspect` (relprep §9 follow-up)

@@ -64,6 +64,7 @@ dist/
 web/dashboard/node_modules/
 web/dashboard/dist/
 web/dashboard/dist-sourcemaps/
+web/dashboard/dist-maps/
 sdks/node/node_modules/
 artifacts/
 

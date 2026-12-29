@@ -15,10 +15,14 @@ Records rebuild-independent facts for release_evidence.verify:
   unbound or map-less emitted chunk fails this script;
 * per-chunk contributing packages derived from sourcemap sources;
 * contributing packages' legal files (LICENSE/LICENCE/COPYING/NOTICE/
-  PATENTS, case-insensitive) with sha256 from node_modules. These are the
-  available texts; DELIVERY is recorded separately and honestly: the nginx
-  runtime stage ships dist/ only, so package notices do not accompany the
-  built output -- an explicit gap until a product change binds delivery;
+  PATENTS, case-insensitive) with sha256 from node_modules. DELIVERY is
+  bound here: `npm run build` (scripts/release/dashboard-notices.mjs)
+  delivers every contributing package's legal text byte-identically under
+  web/dashboard/dist/licenses/packages/<name>/ and the nginx runtime stage
+  ships dist/, so each recorded notice_delivery manifest entry must exist
+  inside dist with bytes hashing to the package's recorded legal text.
+  Any missing, extra or mismatched delivered file is reported honestly as
+  not delivered -- never waived;
 * design token binding: web/dashboard/src/index.css @imports
   design/astra-tokens.css and every --astra-* declaration must appear in
   the emitted css. Exactly one explicit recorded minifier equivalence is
@@ -32,10 +36,12 @@ chunk and never binds. Appended code or payload after the comment, an empty
 map name, a mid-file comment or a missing comment are binding failures;
 arbitrary suffix removal is never performed.
 
-Reproducible map build (--map-root is required; public tooling and operator
-docs must not depend on machine-specific paths):
-    cd web/dashboard
-    npx vite build --outDir <map-root> --sourcemap --manifest
+Reproducible build (`npm run build` runs the whole pipeline and delivers
+the npm notices; --map-root names the retained reference build, relative
+to the repository root):
+    cd web/dashboard && npm run build  # dist/, dist-maps/, dist/licenses/
+    cd ../..                           # repository root
+    python3 scripts/release/dashboard_evidence.py --map-root web/dashboard/dist-maps
 The same inputs produce the same chunk hashes as the shipped dist/, which
 is the byte-equality reference for the twin binding.
 
@@ -132,6 +138,84 @@ def _source_packages(sources: list) -> list:
     """npm packages reachable from one sourcemap's sources entries."""
     return sorted({m.group(1) for s in sources
                    if (m := PKG_IN_SOURCE.search(s or ""))})
+
+
+def _nested_origins(sources: list) -> list:
+    """Origins of packages sitting under nested node_modules/ segments.
+
+    One PKG_IN_SOURCE match per source is the directly attributed shape;
+    more than one means the source sits under
+    node_modules/A/node_modules/B and the leftmost rule absorbs B into A.
+    The origin is the web/dashboard-relative package directory: everything
+    from the first node_modules/ through the last attributed segment.
+    """
+    out = set()
+    for s in sources:
+        if not s:
+            continue
+        matches = list(PKG_IN_SOURCE.finditer(s))
+        if len(matches) > 1:
+            out.add(s[s.index("node_modules/"):matches[-1].end()])
+    return sorted(out)
+
+
+def _legal_fingerprint(legal: list) -> list:
+    """Directory-independent legal identity: (basename, sha256) pairs."""
+    return sorted([Path(str(f.get("file") or "")).name, str(f.get("sha256") or "")]
+                  for f in legal)
+
+
+def _require_nested_covered(chunks: dict, contributing: list) -> None:
+    """Fail closed: a nested-only dependency must not be silently absorbed.
+
+    The leftmost attribution rule resolves a source under
+    node_modules/A/node_modules/B to A, so B's code ships under A's
+    notice. That is sound only when B's name, version and legal-file
+    hashes equal a directly attributed contributing package whose legal
+    text the delivery binds; a nested-only dependency would otherwise ship
+    without its own npm notice. Mirrors dashboard-notices.mjs
+    requireNestedCovered.
+    """
+    sources = [s for entry in chunks.values()
+               for s in (entry.get("sources") or [])]
+    for origin in _nested_origins(sources):
+        if ".." in origin.split("/"):
+            raise ValueError("nested node_modules source escapes the "
+                             f"dashboard tree: {origin}")
+        label = f"web/dashboard/{origin}"
+        directory = NODE_MODULES.parent / origin
+        pj = directory / "package.json"
+        if not pj.is_file():
+            raise ValueError(f"nested node_modules source has no "
+                             f"package.json: {label}")
+        try:
+            meta = json.loads(pj.read_text(errors="replace"))
+        except ValueError as exc:
+            raise ValueError(f"unreadable nested package.json: "
+                             f"{label}: {exc}") from exc
+        name, version = meta.get("name"), meta.get("version")
+        if not isinstance(name, str) or not name \
+                or not isinstance(version, str) or not version:
+            raise ValueError(f"nested package without name/version: {label}")
+        if name != origin.split("node_modules/")[-1]:
+            raise ValueError(f"nested package name mismatch: {label}: {name!r}")
+        twins = [p for p in contributing if p.get("name") == name]
+        if not twins:
+            raise ValueError(
+                f"nested-only dependency {label} ({name}@{version}) is not a "
+                "directly attributed package; its code would ship without "
+                "its own npm notice")
+        if twins[0].get("version") != version:
+            raise ValueError(f"nested package {label} version {version} "
+                             f"differs from the recorded "
+                             f"{name}@{twins[0].get('version')}")
+        legal = [{"file": str(f.relative_to(ROOT)), "sha256": sha256_file(f)}
+                 for f in sorted(directory.glob("*"))
+                 if f.is_file() and LEGAL_RE.match(f.name)]
+        if _legal_fingerprint(twins[0].get("legal_files") or []) \
+                != _legal_fingerprint(legal):
+            raise ValueError(f"nested package {label} legal files differ "
+                             f"from the recorded {name} legal texts")
 
 
 def _map_comment_name(data: bytes) -> str:
@@ -259,7 +343,83 @@ def contributing_packages(chunks: dict) -> list:
                  for f in sorted((NODE_MODULES / pkg).glob("*"))
                  if f.is_file() and LEGAL_RE.match(f.name)]
         out.append({"name": pkg, "version": versions.get(pkg), "legal_files": legal})
+    _require_nested_covered(chunks, out)
     return out
+
+
+# The collector delivers under packages/<name>/; refuse path-shaped names.
+# Mirrors dashboard-notices.mjs safePackageName: one optional @scope
+# segment, every segment starting alphanumeric -- a '..' segment must never
+# become a delivery path.
+_SAFE_PKG_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_DELIVERED_ROOT = "web/dashboard/dist/licenses/packages"
+
+
+def _deliverable_name(name: str) -> bool:
+    parts = name.split("/")
+    if len(parts) not in (1, 2):
+        return False
+    for i, part in enumerate(parts):
+        body = part[1:] if (i == 0 and part.startswith("@")) else part
+        if not body or not _SAFE_PKG_SEGMENT.fullmatch(body):
+            return False
+    return True
+
+
+def notice_delivery(contributing: list, root: Path = None) -> dict:
+    """Bind the delivered npm notices to the recorded contributing packages.
+
+    `npm run build` delivers every contributing package's legal text
+    byte-identically into web/dashboard/dist/licenses/packages/<name>/
+    (scripts/release/dashboard-notices.mjs; the nginx runtime stage ships
+    dist/, so the delivered tree accompanies the built output). The
+    delivery is bound only when the delivered per-package notice set
+    exactly matches the recorded legal files and every delivered file's
+    bytes hash to its package's recorded legal bytes; anything else is a
+    problem line and the delivery stays honestly not_bound.
+    """
+    root = root if root is not None else ROOT
+    problems: list = []
+    expected: dict = {}
+    for pkg in contributing:
+        name = str(pkg.get("name") or "")
+        legal = pkg.get("legal_files") or []
+        if not _deliverable_name(name):
+            problems.append(f"contributing package name is not deliverable: {name!r}")
+            continue
+        if not legal:
+            problems.append(f"contributing package records no legal text to "
+                            f"deliver: {name}")
+        for f in legal:
+            base = Path(str(f.get("file") or "")).name
+            expected[f"{_DELIVERED_ROOT}/{name}/{base}"] = (
+                name, str(f.get("sha256") or ""))
+    manifest = []
+    for rel in sorted(expected):
+        name, sha = expected[rel]
+        delivered = root / rel
+        if not delivered.is_file():
+            problems.append(f"delivered notice absent: {rel}")
+            continue
+        actual = sha256_file(delivered)
+        if actual != sha:
+            problems.append(f"delivered notice bytes differ from the recorded "
+                            f"legal text: {rel}")
+            continue
+        manifest.append({"package": name, "path": rel, "sha256": actual})
+    packages_dir = root / _DELIVERED_ROOT
+    delivered_files = sorted(
+        f"{_DELIVERED_ROOT}/{p.relative_to(packages_dir)}"
+        for p in packages_dir.rglob("*") if p.is_file()) \
+        if packages_dir.is_dir() else []
+    problems.extend(f"delivered file without a recorded package legal text: {rel}"
+                    for rel in sorted(set(delivered_files) - set(expected)))
+    covered = {e["package"] for e in manifest}
+    problems.extend(f"contributing package without a delivered notice: {name}"
+                    for name in sorted(
+                        {str(p.get("name") or "") for p in contributing} - covered))
+    manifest.sort(key=lambda e: (e["package"], e["path"]))
+    return {"ok": not problems, "manifest": manifest, "problems": problems}
 
 
 def token_binding() -> dict:
@@ -309,32 +469,40 @@ def _chunk_unbound(v: dict) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--map-root", type=Path, required=True,
-                    help="root of a sourcemapped vite build of web/dashboard; "
-                         "reproduce with: cd web/dashboard && npx vite build "
-                         "--outDir <map-root> --sourcemap --manifest")
+                    help="root of a sourcemapped vite build of web/dashboard "
+                         "(relative to the repository root; reproduce with: "
+                         "cd web/dashboard && npm run build, then pass "
+                         "--map-root web/dashboard/dist-maps from the repo "
+                         "root)")
     args = ap.parse_args()
     retained = retain_build_artifacts(args.map_root)
     chunks = chunk_origins(args.map_root)
     unbound = [k for k, v in chunks.items() if _chunk_unbound(v)]
     tokens = token_binding()
-    delivery = ("dashboard npm package notices do not accompany the built output: "
-                "the nginx runtime stage ships dist/ only and the release NOTICE "
-                "draft covers the Go module scope; binding delivery requires a "
-                "product change (separate bounded assignment) mapping emitted npm "
-                "code and assets to full notices delivered with the built output, "
-                "including Lucide's ISC and applicable Feather-derived MIT "
-                "attribution)")
+    contributing = contributing_packages(chunks)
+    delivery = notice_delivery(contributing)
+    if delivery["ok"]:
+        notice_rec = {"status": "bound", "manifest": delivery["manifest"]}
+        unresolved = ([] if tokens["ok"] else
+                      ["design/astra-tokens.css declarations not present in "
+                       "emitted css"])
+    else:
+        detail = ("dashboard npm package notices are not verifiably delivered "
+                  "with the built output: " + "; ".join(delivery["problems"]))
+        notice_rec = {"status": "not_bound", "detail": detail}
+        unresolved = [detail] if tokens["ok"] else [
+            detail,
+            "design/astra-tokens.css declarations not present in emitted css"]
     evidence = {
         "schema": "yabanin.dashboard-evidence/2",
         "dist_files": collect_dist_files(),
         "chunk_origins": chunks,
-        "contributing_packages": contributing_packages(chunks),
+        "contributing_packages": contributing,
         "lucide_react": None,
         "css_token_reach": css_token_reach(),
         "bindings": {"astra_tokens": tokens},
-        "notice_delivery": {"status": "not_bound", "detail": delivery},
-        "unresolved": [delivery] if tokens["ok"] else [delivery,
-            "design/astra-tokens.css declarations not present in emitted css"],
+        "notice_delivery": notice_rec,
+        "unresolved": unresolved,
     }
     luc = NODE_MODULES / "lucide-react" / "LICENSE"
     if luc.is_file():
@@ -353,9 +521,13 @@ def main() -> int:
           f"retained under web/dashboard/dist-sourcemaps/, "
           f"{bound}/{len(chunks)} chunks twin-bound, "
           f"{len(evidence['contributing_packages'])} contributing packages, "
+          f"{len(delivery['manifest'])} delivered package notice files "
+          f"({notice_rec['status']}), "
           f"astra binding ok={tokens['ok']}")
     for k in unbound:
         print(f"UNBOUND CHUNK: {k}")
+    for problem in delivery["problems"]:
+        print(f"UNDELIVERED NOTICE: {problem}")
     if unbound or not tokens["ok"]:
         return 1
     return 0
