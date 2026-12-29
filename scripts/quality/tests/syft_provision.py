@@ -20,6 +20,7 @@ explicit failure — these controls never skip.
 
 import atexit
 import hashlib
+import json
 import os
 import platform
 import re
@@ -36,11 +37,7 @@ SYFT_PIN_GIT_COMMIT = "1a72047fd46c72e0a12ee77e24b23d2316753d08"
 SYFT_RELEASE_BASE = f"https://github.com/anchore/syft/releases/download/v{SYFT_PIN}"
 # Reviewed exact SHA-256 digests of the official v1.57.2 release archives,
 # cross-checked against syft_1.57.2_checksums.txt published in the same
-# release. linux_amd64 was additionally verified end-to-end: this archive
-# extracts to binary sha256 17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a80
-# 23ef408625f1d96ec5, the exact pinned scanner behind the offline
-# determinism evidence. The others are pinned from the checksums file for
-# ordinary darwin/arm64 checkouts; each is verified on first use.
+# release. Each archive is verified against its digest on first use.
 SYFT_ARCHIVE_SHA256 = {
     ("linux", "amd64"):
         "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b",
@@ -50,6 +47,24 @@ SYFT_ARCHIVE_SHA256 = {
         "73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908",
     ("darwin", "arm64"):
         "38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224",
+}
+# SHA-256 of the syft binary inside each digest-verified archive above,
+# recorded by extracting and hashing only (foreign-platform binaries are
+# never executed on the recording host; the archive digest is verified
+# first). linux_amd64 additionally matches the independently provisioned
+# scanner behind the offline determinism evidence. The release path refuses
+# a scanner whose bytes do not match the platform pin: delivered_inventory.sh
+# records the verdict in SBOM-SUBJECTS.json metadata and the release gate
+# BLOCKs inventories whose generator was not byte-verified.
+SYFT_BINARY_SHA256 = {
+    ("linux", "amd64"):
+        "17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a8023ef408625f1d96ec5",
+    ("linux", "arm64"):
+        "2bbe674996bbe831dcc68fa50b0c5e68acd728c5d9da7cc68d88713a9ef6b748",
+    ("darwin", "amd64"):
+        "937b74689e65014b1f5720ded9b3bbf6a464c0e3f50f1c162cbaf3373199bd8e",
+    ("darwin", "arm64"):
+        "a55d46242c69903c31c10fdceb4579a9f712280b6994001949f8ef634558a99f",
 }
 # Official archives are ~10-30 MiB; anything past this bound is not the
 # pinned artifact and is refused instead of written unbounded to disk.
@@ -244,3 +259,25 @@ def locate_pinned_syft(case, env=None, provisioner=None):
                   "reachable; real-scanner controls never skip")
     verify_pinned_syft(case, syft_bin)
     return Path(syft_bin)
+
+
+def pin_facts():
+    """Pin facts for the RUNNING platform as JSON-safe scalars: the pinned
+    version, git commit, platform key, the official archive URL + digest and
+    the pinned binary digest. An unsupported platform yields None facts so
+    callers can refuse with their own named message instead of guessing."""
+    try:
+        key = platform_key()
+    except SyftProvisionError:
+        return {"pin": SYFT_PIN, "pin_git_commit": SYFT_PIN_GIT_COMMIT,
+                "platform": None, "binary_sha256": None,
+                "archive_url": None, "archive_sha256": None}
+    url, archive_sha = archive_url_and_sha256(key)
+    return {"pin": SYFT_PIN, "pin_git_commit": SYFT_PIN_GIT_COMMIT,
+            "platform": "%s_%s" % key,
+            "binary_sha256": SYFT_BINARY_SHA256.get(key),
+            "archive_url": url, "archive_sha256": archive_sha}
+
+
+if __name__ == "__main__":
+    print(json.dumps(pin_facts(), indent=2, sort_keys=True))

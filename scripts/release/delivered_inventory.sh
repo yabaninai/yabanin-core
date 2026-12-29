@@ -30,11 +30,13 @@
 # emitted SBOMs are normalized so reruns of the same release set converge
 # byte-for-byte (every cataloged package fact is untouched).
 #
-# Scanner pin: the repository pins one syft version in
-# scripts/quality/tests/syft_provision.py (SYFT_PIN). A scanner whose version
-# differs from that pin is refused unless RELEASE_SYFT_ALLOW_UNPINNED is set —
-# the override, the pin and the actual scanner version + sha256 are recorded in
-# SBOM-SUBJECTS.json metadata so the delivered receipt stays honest.
+# Scanner pin: the repository pins one syft version AND its per-platform
+# binary bytes in scripts/quality/tests/syft_provision.py (SYFT_PIN +
+# SYFT_BINARY_SHA256). A scanner whose version or BYTES differ from that pin
+# is refused unless RELEASE_SYFT_ALLOW_UNPINNED is set — the override, the
+# pin facts and the actual scanner version + sha256 are recorded in
+# SBOM-SUBJECTS.json metadata (generator_pin_digest_verified), and the
+# release gate refuses inventories whose generator was not byte-verified.
 #
 # This script consumes release-artifacts.sh / notice_bundle.sh outputs and
 # never modifies release-artifacts.sh behavior, container images or CI
@@ -63,9 +65,12 @@ usage: delivered_inventory.sh --release-dir DIR [--image-tar FILE] [--npm-tarbal
 Environment:
   SOURCE_DATE_EPOCH    integer unix seconds; stamps generated metadata instead
                        of wall-clock time (unset: determinism epoch 0)
-  SYFT_BIN             explicit syft binary (version still checked against the pin)
-  RELEASE_SYFT_ALLOW_UNPINNED=1  accept a scanner whose version differs from the
-                       repository pin (recorded in SBOM-SUBJECTS.json metadata)
+  SYFT_BIN             explicit syft binary (version and binary sha256 still
+                       checked against the repository pin)
+  RELEASE_SYFT_ALLOW_UNPINNED=1  accept a scanner whose version or bytes
+                       differ from the repository pin (recorded in
+                       SBOM-SUBJECTS.json metadata; the release gate will
+                       BLOCK such an inventory)
 Modes: build inventory (default) or verify (re-check SBOM-SUBJECTS + SHA256SUMS-FULL drift).
 Exit codes: 0 ok; 1 inventory/coverage/verification failure; 2 usage error.
 USAGE
@@ -84,10 +89,10 @@ NPM_TARS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --release-dir) RELEASE_DIR="${2:-}"; shift 2 ;;
-        --image-tar) [ -n "${2:-}" ] || usage_die "--image-tar requires a file argument"; IMAGE_TARS+=("$2"); shift 2 ;;
-        --npm-tarball) [ -n "${2:-}" ] || usage_die "--npm-tarball requires a file argument"; NPM_TARS+=("$2"); shift 2 ;;
-        --out-dir) OUT_DIR="${2:-}"; shift 2 ;;
+        --release-dir) [ $# -ge 2 ] || usage_die "--release-dir requires a directory argument"; RELEASE_DIR="${2:-}"; shift 2 ;;
+        --image-tar) [ $# -ge 2 ] || usage_die "--image-tar requires a file argument"; [ -n "${2:-}" ] || usage_die "--image-tar requires a file argument"; IMAGE_TARS+=("$2"); shift 2 ;;
+        --npm-tarball) [ $# -ge 2 ] || usage_die "--npm-tarball requires a file argument"; [ -n "${2:-}" ] || usage_die "--npm-tarball requires a file argument"; NPM_TARS+=("$2"); shift 2 ;;
+        --out-dir) [ $# -ge 2 ] || usage_die "--out-dir requires a directory argument"; OUT_DIR="${2:-}"; shift 2 ;;
         --verify) VERIFY=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) usage_die "unknown argument: $1" ;;
@@ -123,11 +128,93 @@ for i in "${!NPM_TARS[@]}"; do
     NPM_TARS[$i]=$(abs_path "${NPM_TARS[$i]}")
 done
 
+# ---------------------------------------------------------------------------
+# Verify mode (downstream consumption + drift guard): re-check an EXISTING
+# inventory against current bytes WITHOUT regenerating anything — a stale or
+# foreign SBOM, a swapped asset or digest drift fails the run. Build mode
+# always regenerates from scratch; verification of fresh output runs at the
+# end of the build path. Verify mode never resolves or runs a scanner: it
+# only binds recorded digests to the delivered bytes.
+# ---------------------------------------------------------------------------
+verify_inventory() {
+    local subj="$OUT_DIR/SBOM-SUBJECTS.json"
+    [ -f "$subj" ] || die "verify: SBOM-SUBJECTS.json not found in $OUT_DIR"
+    python3 - "$subj" "$OUT_DIR" "$RELEASE_DIR" <<'PYEOF'
+import hashlib, json, os, sys
+
+subj_path, out_dir, release_dir = sys.argv[1:4]
+
+def fsha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for c in iter(lambda: fh.read(1 << 20), b""):
+            h.update(c)
+    return h.hexdigest()
+
+def load(p):
+    try:
+        with open(p) as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as e:
+        raise SystemExit("FAIL: verify: malformed/unreadable JSON %s: %s" % (p, e))
+
+doc = load(subj_path)
+stale, foreign, swapped = [], [], []
+subject_list = doc.get("subjects")
+if not isinstance(subject_list, list):
+    raise SystemExit("FAIL: verify: SBOM-SUBJECTS.json has no subjects array")
+for s in subject_list:
+    for key in ("sbom_spdx", "sbom_cdx"):
+        p = os.path.join(out_dir, s[key])
+        if not os.path.isfile(p):
+            stale.append(s[key]); continue
+        if fsha(p) != s[key + "_sha256"]:
+            swapped.append(s[key])
+    ref = s["reference"]
+    if not os.path.isfile(ref):
+        foreign.append(s["subject"]); continue
+    if fsha(ref) != s["subject_sha256"]:
+        swapped.append(s["subject"])
+full_path = os.path.join(release_dir, "SHA256SUMS-FULL")
+if not os.path.isfile(full_path):
+    raise SystemExit("FAIL: verify: SHA256SUMS-FULL missing")
+rep = load(os.path.join(out_dir, "coverage-report.json"))
+print("verify: subjects=%d stale_sbom=%d foreign_subject=%d swapped=%d coverage_ok=%s"
+      % (len(doc["subjects"]), len(stale), len(foreign), len(swapped), rep.get("ok")))
+if stale or foreign or swapped or not rep.get("ok"):
+    raise SystemExit("FAIL: verify: inventory drift detected "
+                     "(stale=%s foreign=%s swapped=%s)" % (stale, foreign, swapped))
+PYEOF
+}
+
+if [ "$VERIFY" -eq 1 ]; then
+    verify_inventory
+    log "verify OK: inventory matches delivered bytes"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Scanner pin: version AND bytes. The repository pins one syft version and
+# its official per-platform binary sha256 in
+# scripts/quality/tests/syft_provision.py; a scanner whose version or BYTES
+# differ from that pin is refused unless RELEASE_SYFT_ALLOW_UNPINNED=1 — the
+# override, the pin facts and the actual scanner version + sha256 are
+# recorded in SBOM-SUBJECTS.json metadata, and the release gate BLOCKs
+# inventories whose generator pin was not byte-verified.
 # syft is mandatory: the buildinfo fallback is NOT a full SBOM (the same
 # honesty rule RELEASE_STRICT enforces in release-artifacts.sh).
+# ---------------------------------------------------------------------------
 SYFT_PIN_FILE="$ROOT/scripts/quality/tests/syft_provision.py"
-[ -f "$SYFT_PIN_FILE" ] || die "repository syft pin not found: $SYFT_PIN_FILE (cannot resolve the pinned scanner version)"
-SYFT_PIN=$(awk -F'"' '/^SYFT_PIN = "/ { print $2; exit }' "$SYFT_PIN_FILE")
+[ -f "$SYFT_PIN_FILE" ] || die "repository syft pin not found: $SYFT_PIN_FILE (cannot resolve the pinned scanner)"
+SYFT_PIN_FACTS=$(python3 "$SYFT_PIN_FILE") || die "cannot read the syft pin facts from $SYFT_PIN_FILE (broken pin module)"
+pin_fact() { printf '%s' "$SYFT_PIN_FACTS" | python3 -c 'import json, sys
+value = json.load(sys.stdin).get(sys.argv[1])
+print("" if value is None else value)' "$1"; }
+SYFT_PIN=$(pin_fact pin)
+SYFT_PIN_PLATFORM=$(pin_fact platform)
+SYFT_PIN_BINARY_SHA256=$(pin_fact binary_sha256)
+SYFT_PIN_ARCHIVE_URL=$(pin_fact archive_url)
+SYFT_PIN_ARCHIVE_SHA256=$(pin_fact archive_sha256)
 [ -n "$SYFT_PIN" ] || die "cannot read the pinned syft version from $SYFT_PIN_FILE"
 if [ -n "${SYFT_BIN:-}" ]; then
     [ -x "$SYFT_BIN" ] || die "SYFT_BIN is not an executable file: $SYFT_BIN"
@@ -136,8 +223,21 @@ else
     command -v syft > /dev/null 2>&1 || die "syft (SPDX/CycloneDX SBOM) is required — the go version -m buildinfo fallback is NOT a full SBOM (RELEASE_STRICT honesty rule)"
     SYFT_CMD=$(command -v syft)
 fi
-SYFT_VERSION=$("$SYFT_CMD" version 2>/dev/null | awk -F': *' '/^Version:/ {print $2; exit}')
-[ -n "$SYFT_VERSION" ] || die "cannot determine syft version (installed syft too old or partial PATH shadowing)"
+SYFT_RAW_VERSION=$("$SYFT_CMD" version 2>&1) || die "syft version probe failed (exit $?) for $SYFT_CMD — the scanner is not runnable or not syft"
+SYFT_VERSION=$(printf '%s\n' "$SYFT_RAW_VERSION" | awk -F': *' '/^Version:/ {print $2; exit}')
+[ -n "$SYFT_VERSION" ] || die "cannot determine syft version from '$SYFT_CMD version' output (installed syft too old or partial PATH shadowing)"
+SYFT_SHA256=$(sha_of "$SYFT_CMD")
+SYFT_PIN_DIGEST_VERIFIED="none"
+pin_refuse=""
+if [ -n "$SYFT_PIN_BINARY_SHA256" ]; then
+    if [ "$SYFT_SHA256" = "$SYFT_PIN_BINARY_SHA256" ]; then
+        SYFT_PIN_DIGEST_VERIFIED="binary-sha256"
+    else
+        pin_refuse="syft binary sha256 $SYFT_SHA256 does not match the repository pin $SYFT_PIN_BINARY_SHA256 (platform $SYFT_PIN_PLATFORM)"
+    fi
+else
+    pin_refuse="no pinned syft binary sha256 is recorded for platform ${SYFT_PIN_PLATFORM:-unknown} in $SYFT_PIN_FILE"
+fi
 if [ "$SYFT_VERSION" != "$SYFT_PIN" ]; then
     if [ "${RELEASE_SYFT_ALLOW_UNPINNED:-}" = "1" ]; then
         warn "syft $SYFT_VERSION does not match the repository pin $SYFT_PIN — override recorded in SBOM-SUBJECTS.json metadata"
@@ -148,8 +248,14 @@ if [ "$SYFT_VERSION" != "$SYFT_PIN" ]; then
 else
     SYFT_PIN_OVERRIDE=""
 fi
-SYFT_SHA256=$(sha_of "$SYFT_CMD")
-log "syft $SYFT_VERSION (pin $SYFT_PIN, sha256 $SYFT_SHA256)"
+if [ "$SYFT_PIN_DIGEST_VERIFIED" != "binary-sha256" ]; then
+    if [ "${RELEASE_SYFT_ALLOW_UNPINNED:-}" = "1" ]; then
+        warn "$pin_refuse — override recorded in SBOM-SUBJECTS.json metadata (generator_pin_digest_verified=none; the release gate will BLOCK this inventory)"
+    else
+        die "$pin_refuse ($SYFT_PIN_FILE); install the pinned scanner or export RELEASE_SYFT_ALLOW_UNPINNED=1 to record an explicit override"
+    fi
+fi
+log "syft $SYFT_VERSION (pin $SYFT_PIN, sha256 $SYFT_SHA256, pin digest: $SYFT_PIN_DIGEST_VERIFIED)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/delivered-inventory.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -246,70 +352,6 @@ sys.stdout.write(out)
 normalize_sbom() { # normalize_sbom <spdx|cdx> <subject-name> [dir-scan-root]  (stdin -> stdout)
     python3 -c "$NORM_PY" "$1" "$2" "$NORM_EPOCH" "${3:-}" "$RELEASE_DIR"
 }
-
-# ---------------------------------------------------------------------------
-# Verify mode (downstream consumption + negative teeth): re-check an EXISTING
-# inventory against current bytes WITHOUT regenerating anything — a stale or
-# foreign SBOM, a swapped asset or digest drift fails the run. Build mode
-# always regenerates from scratch; verification of fresh output runs at the
-# end of the build path.
-# ---------------------------------------------------------------------------
-verify_inventory() {
-    local subj="$OUT_DIR/SBOM-SUBJECTS.json"
-    [ -f "$subj" ] || die "verify: SBOM-SUBJECTS.json not found in $OUT_DIR"
-    python3 - "$subj" "$OUT_DIR" "$RELEASE_DIR" <<'PYEOF'
-import hashlib, json, os, sys
-
-subj_path, out_dir, release_dir = sys.argv[1:4]
-
-def fsha(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as fh:
-        for c in iter(lambda: fh.read(1 << 20), b""):
-            h.update(c)
-    return h.hexdigest()
-
-def load(p):
-    try:
-        with open(p) as fh:
-            return json.load(fh)
-    except (OSError, ValueError) as e:
-        raise SystemExit("FAIL: verify: malformed/unreadable JSON %s: %s" % (p, e))
-
-doc = load(subj_path)
-stale, foreign, swapped = [], [], []
-subject_list = doc.get("subjects")
-if not isinstance(subject_list, list):
-    raise SystemExit("FAIL: verify: SBOM-SUBJECTS.json has no subjects array")
-for s in subject_list:
-    for key in ("sbom_spdx", "sbom_cdx"):
-        p = os.path.join(out_dir, s[key])
-        if not os.path.isfile(p):
-            stale.append(s[key]); continue
-        if fsha(p) != s[key + "_sha256"]:
-            swapped.append(s[key])
-    ref = s["reference"]
-    if not os.path.isfile(ref):
-        foreign.append(s["subject"]); continue
-    if fsha(ref) != s["subject_sha256"]:
-        swapped.append(s["subject"])
-full_path = os.path.join(release_dir, "SHA256SUMS-FULL")
-if not os.path.isfile(full_path):
-    raise SystemExit("FAIL: verify: SHA256SUMS-FULL missing")
-rep = load(os.path.join(out_dir, "coverage-report.json"))
-print("verify: subjects=%d stale_sbom=%d foreign_subject=%d swapped=%d coverage_ok=%s"
-      % (len(doc["subjects"]), len(stale), len(foreign), len(swapped), rep.get("ok")))
-if stale or foreign or swapped or not rep.get("ok"):
-    raise SystemExit("FAIL: verify: inventory drift detected "
-                     "(stale=%s foreign=%s swapped=%s)" % (stale, foreign, swapped))
-PYEOF
-}
-
-if [ "$VERIFY" -eq 1 ]; then
-    verify_inventory
-    log "verify OK: inventory matches delivered bytes"
-    exit 0
-fi
 
 # ---------------------------------------------------------------------------
 # Stage 1: release-set subjects. The payload list comes from SHA256SUMS (the
@@ -482,7 +524,10 @@ def walk_layer(tf, digest, expected_diff_id, tar_name, class_acc):
     except (tarfile.TarError, OSError, EOFError) as e:
         raise SystemExit("FAIL: unreadable layer tar %s in %s: %s" % (digest, tar_name, e))
     for member in members:
-        n = member.name.lstrip("./")
+        n = member.name
+        while n.startswith("./"):
+            n = n[2:]  # strip the "./" prefix (tar normalization), never a
+        n = n.lstrip("/")  # character set: ".git/..." must stay ".git/..."
         if not n or n.endswith("/"):
             continue
         for pat in CACHE_PATTERNS:
@@ -677,12 +722,14 @@ CACHE_JSON="$OUT_DIR/cache-scan.json"
 
 python3 - "$SUBJECT_LIST" "$SBOM_DIR" "$RELEASE_DIR" "$PAYLOAD_LIST" "$IMAGE_JSON" \
     "$SUBJECTS_JSON" "$INVENTORY_JSON" "$CACHE_JSON" "$SYFT_VERSION" "$SYFT_SHA256" "$GENERATED_EPOCH" \
-    "$SYFT_PIN" "${SYFT_PIN_OVERRIDE:-}" <<'PYEOF'
+    "$SYFT_PIN" "${SYFT_PIN_OVERRIDE:-}" "$SYFT_PIN_DIGEST_VERIFIED" "$SYFT_PIN_BINARY_SHA256" \
+    "$SYFT_PIN_ARCHIVE_URL" "$SYFT_PIN_ARCHIVE_SHA256" <<'PYEOF'
 import hashlib, json, os, sys
 
 subject_list, sbom_dir, release_dir, payload_list, image_json, \
     subjects_out, inventory_out, cache_out, syft_ver, syft_sha, gen_epoch, \
-    syft_pin, syft_pin_override = sys.argv[1:14]
+    syft_pin, syft_pin_override, pin_digest_verified, pin_binary_sha, \
+    pin_archive_url, pin_archive_sha = sys.argv[1:18]
 
 def fsha(p):
     h = hashlib.sha256()
@@ -705,6 +752,10 @@ with open(subject_list) as fh:
 
 meta = {"generator": "syft", "generator_version": syft_ver, "generator_sha256": syft_sha,
         "generator_pin": syft_pin,
+        "generator_pin_archive_url": pin_archive_url or None,
+        "generator_pin_archive_sha256": pin_archive_sha or None,
+        "generator_pin_binary_sha256": pin_binary_sha or None,
+        "generator_pin_digest_verified": pin_digest_verified,
         "sbom_formats": ["spdx-json", "cyclonedx-json"],
         "buildinfo_is_full_sbom": False, "source_only_scan_is_layer_proof": False}
 if syft_pin_override:
@@ -888,8 +939,8 @@ if not ok:
 PYEOF
 
 # ---------------------------------------------------------------------------
-# Stage 6: fresh builds must leave a verifiable inventory behind (teeth: a
-# stale inventory immediately after generation is a bug, not a warning).
+# Stage 6: fresh builds must leave a verifiable inventory behind (a stale
+# inventory immediately after generation is a bug, not a warning).
 # Verify-only entrypoint is handled early (no regeneration).
 # ---------------------------------------------------------------------------
 verify_inventory
