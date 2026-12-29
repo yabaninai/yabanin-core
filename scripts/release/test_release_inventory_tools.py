@@ -17,7 +17,19 @@ a gzipped npm tarball, then assert the CHAIN contract:
   record, subject bytes / tarball digests drifting after inventory, a
   SHA256SUMS-FULL entry that does not cover its asset, audit coverage gaps
   and NOTICE provenance mismatches in the dependency map, and unverified
-  module-cache zips / missing license texts in the bundle assembly.
+  module-cache zips / missing license texts in the bundle assembly;
+* the generator pin is a BYTE verdict: a stub reporting the pinned version
+  string with different bytes is refused, the explicit override records
+  generator_pin_digest_verified=none and the release gate BLOCKs it;
+* the standalone `--verify` modes re-check recorded digests without any
+  scanner and refuse drift with named refusals;
+* the gate refuses a dependency map that is not a clean verdict, an audit
+  digest absent from the notice bytes, an unbound/foreign handoff carry
+  block, and a license bundle containing files the handoff does not list —
+  even when a forger rebinds every digest the handoff records;
+* assembly refuses to reuse an existing bundle (fail closed), rebuilds the
+  bundle manifest byte-identically from the same verified inputs, and
+  writes nothing outside the release inventory.
 
 Real-scanner legs resolve the pinned syft via scripts/quality/tests/
 syft_provision.py (SYFT_BIN, PATH, or bounded provisioning — never a skip);
@@ -59,6 +71,19 @@ def sha256_file(path):
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def tree_snapshot(root):
+    """Snapshot a tree as {relative path: "dir" | sha256} for stray-write
+    comparison (what changed where, not just what exists)."""
+    snap = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for d in dirnames:
+            snap[os.path.relpath(os.path.join(dirpath, d), root)] = "dir"
+        for f in filenames:
+            snap[os.path.relpath(os.path.join(dirpath, f), root)] = sha256_file(
+                os.path.join(dirpath, f))
+    return snap
 
 
 def run_script(script, *args, env_extra=None, cwd=None):
@@ -408,6 +433,15 @@ class ReleaseInventoryToolChain(unittest.TestCase):
             self.assertIn("usage:", proc.stderr)
 
 
+def cache_escape(s):
+    """Go module-cache path encoding (cmd/go EscapePath): every uppercase
+    ASCII letter becomes '!' + lowercase, so `Azure` lives at `!azure` on
+    disk. The fixture mirrors the real cache layout with this so the
+    assembler's OWN lookup logic is what is under test — an implementation
+    that ignores the case encoding cannot find the zip at all."""
+    return "".join("!" + c.lower() if "A" <= c <= "Z" else c for c in s)
+
+
 class SyntheticInventoryFixture:
     """A hand-written delivered-inventory (no scanner) for the map/bundle
     consumer controls: one binary subject whose SPDX catalogs a third-party
@@ -417,13 +451,17 @@ class SyntheticInventoryFixture:
     MODULE = "github.com/x/probe-dep"
     VERSION = "v1.2.3"
 
-    def __init__(self, base):
+    def __init__(self, base, module=None):
         self.base = Path(base)
+        if module:
+            self.MODULE = module
         self.release = self.base / "release"
-        inv = self.release / "delivered-inventory"
+        inv = self.inv = self.release / "delivered-inventory"
         (inv / "sbom").mkdir(parents=True)
         self.subject_path = self.release / SUBJECT
         self.subject_path.write_bytes(b"synthetic subject\n")
+        (self.release / "SHA256SUMS").write_text(
+            "%s  %s\n" % (sha256_file(self.subject_path), SUBJECT))
         spdx = {
             "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
             "SPDXID": "SPDXRef-DOCUMENT", "name": SUBJECT,
@@ -449,6 +487,11 @@ class SyntheticInventoryFixture:
         (inv / ("sbom/%s.cdx.json" % SUBJECT)).write_text(json.dumps(cdx, indent=1) + "\n")
         (inv / "cache-scan.json").write_text(json.dumps(
             {"cache_patterns_checked": True, "images": []}, indent=2) + "\n")
+        # asset-inventory.json is owned by delivered_inventory.sh in a real
+        # run; the synthetic copy carries the shape the gate consumes (an
+        # empty image list — no image subjects exist in this fixture).
+        (inv / "asset-inventory.json").write_text(json.dumps(
+            {"images": []}, indent=2) + "\n")
         (inv / "SBOM-SUBJECTS.json").write_text(json.dumps({
             "subjects": [{
                 "subject": SUBJECT, "kind": "binary",
@@ -462,7 +505,16 @@ class SyntheticInventoryFixture:
             "metadata": {"generator": "syft", "generator_version": "1.57.2",
                          "buildinfo_is_full_sbom": False,
                          "source_only_scan_is_layer_proof": False,
+                         "generator_pin_digest_verified": "binary-sha256",
                          "generated_epoch": 1700000000},
+        }, indent=2, sort_keys=True) + "\n")
+        # coverage-report.json is owned by delivered_inventory.sh in a real
+        # run; the synthetic copy carries exactly the fields the gate binds
+        # (ok / missing_from_disk / digest_drift) so the negative controls
+        # break one field at a time instead of tripping on a missing asset.
+        (inv / "coverage-report.json").write_text(json.dumps({
+            "sha256sums_full": "SHA256SUMS-FULL", "covered_total": 0,
+            "missing_from_disk": [], "digest_drift": [], "ok": True,
         }, indent=2, sort_keys=True) + "\n")
         (self.release / "recipe.json").write_text(json.dumps(
             {"targets": ["%s=cmd/%s" % (SUBJECT, SUBJECT)], "git_commit": COMMIT}) + "\n")
@@ -480,7 +532,7 @@ class SyntheticInventoryFixture:
 
     def write_module_zip(self, license_files=("LICENSE",), corrupt_h1=None):
         cache = self.base / "module-cache"
-        mod_root = cache / "cache/download" / self.MODULE / "@v"
+        mod_root = cache / "cache/download" / cache_escape(self.MODULE) / "@v"
         mod_root.mkdir(parents=True, exist_ok=True)
         zip_path = mod_root / ("%s.zip" % self.VERSION)
         with zipfile.ZipFile(zip_path, "w") as zf:
@@ -495,7 +547,7 @@ class SyntheticInventoryFixture:
     def go_sum_line(self):
         """Real dirhash (golang.org/x/mod/sumdb/dirhash h1) of the zip."""
         zip_path = self.base / ("module-cache/cache/download/%s/@v/%s.zip"
-                                % (self.MODULE, self.VERSION))
+                                % (cache_escape(self.MODULE), self.VERSION))
         h = []
         with zipfile.ZipFile(zip_path) as zf:
             for info in sorted(zf.infolist(), key=lambda i: i.filename):
@@ -515,6 +567,54 @@ class SyntheticInventoryFixture:
         if license_file:
             shutil.copy2(ROOT / "LICENSE", tree / "LICENSE")
         return tree
+
+    # -------------------------------------------------- assembly helpers
+    def prepared(self, case, corrupt_h1=None, license_files=("LICENSE",)):
+        """Audit-covered module + green map + verified module zip + go.sum
+        source tree: everything short of the assembly itself. Returns the
+        (source_tree, module_cache) pair."""
+        self.write_audit([{"scope": ".", "dependency": "%s@%s" % (self.MODULE, self.VERSION),
+                           "status": "allowed", "license": "MIT"}])
+        self.write_notices()
+        map_proc = run_script("runtime_dependency_map.sh",
+                              "--release-dir", str(self.release),
+                              "--audit", str(self.audit), "--commit", COMMIT,
+                              "--module", "github.com/reireirei/yabanin")
+        case.assertEqual(map_proc.returncode, 0, map_proc.stdout + map_proc.stderr)
+        _cache, _zip, lines = self.write_module_zip(
+            license_files=license_files, corrupt_h1=corrupt_h1)
+        tree = self.write_source_tree("\n".join(lines) + "\n")
+        return tree, self.base / "module-cache"
+
+    def run_assemble(self, tree, extra=()):
+        return run_script("assemble_bundle.sh", "--release-dir", str(self.release),
+                          "--source-tree", str(tree),
+                          "--module-cache", str(self.base / "module-cache"), *extra)
+
+    def assembled(self, case, **kw):
+        """prepared() + a successful assembly: a complete gate-ready set."""
+        tree, _cache = self.prepared(case, **kw)
+        proc = self.run_assemble(tree)
+        case.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return tree
+
+    def forge_map_bindings(self):
+        """Rebind every digest a forger CAN reach without touching the gate:
+        the handoff dependency_map sha256 and the SHA256SUMS-FULL entry for
+        the map. A doctored map therefore stays digest-consistent — only the
+        verdict checks themselves can still refuse it."""
+        digest = sha256_file(self.inv / "runtime-dependency-map.json")
+        h = json.loads((self.inv / "sbom-handoff.json").read_text())
+        h["dependency_map"]["sha256"] = digest
+        (self.inv / "sbom-handoff.json").write_text(
+            json.dumps(h, indent=2, sort_keys=True) + "\n")
+        full = self.release / "SHA256SUMS-FULL"
+        lines = []
+        for line in full.read_text().splitlines():
+            if line.endswith("  delivered-inventory/runtime-dependency-map.json"):
+                line = "%s  delivered-inventory/runtime-dependency-map.json" % digest
+            lines.append(line)
+        full.write_text("\n".join(lines) + "\n")
 
 
 class RuntimeDependencyMapTests(unittest.TestCase):
@@ -608,7 +708,7 @@ class AssembleBundleTests(unittest.TestCase):
         (fx.base / "module-cache").mkdir()  # cache exists, zip does not
         proc = self.run_assemble(fx, tree, fx.base / "module-cache")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("module zip missing from cache", proc.stderr)
+        self.assertIn("module zips missing from cache", proc.stderr)
 
     def test_go_sum_h1_mismatch_blocks(self):
         fx = self.fixture()
@@ -678,6 +778,364 @@ class AssembleBundleTests(unittest.TestCase):
                           env_extra={"SOURCE_DATE_EPOCH": ""})
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("SOURCE_DATE_EPOCH not set", proc.stderr)
+
+
+class AssembleAndMapSemanticsTests(unittest.TestCase):
+    """M1/M3 assembly + map-refusal semantics on synthetic sets (no scanner):
+    fail-closed bundle reuse, stray bundle files, byte-identical rebuilds,
+    refused maps, the strict audit→NOTICE chain and the case-encoded module
+    cache lookup."""
+
+    def fixture(self, **kw):
+        tmp = tempfile.TemporaryDirectory(prefix="rel-sem-tools-")
+        self.addCleanup(tmp.cleanup)
+        return SyntheticInventoryFixture(tmp.name, **kw)
+
+    def run_map(self, fx):
+        return run_script("runtime_dependency_map.sh", "--release-dir", str(fx.release),
+                          "--audit", str(fx.audit), "--commit", COMMIT,
+                          "--module", "github.com/reireirei/yabanin")
+
+    def test_refused_map_blocks_assemble(self):
+        fx = self.fixture()
+        fx.write_audit([])  # audit gap -> the map refuses itself
+        fx.write_notices()
+        map_proc = self.run_map(fx)
+        self.assertEqual(map_proc.returncode, 1, map_proc.stdout + map_proc.stderr)
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        self.assertFalse(doc["ok"], "a refused map must be recorded as ok=false")
+        tree = fx.write_source_tree("")
+        (fx.base / "module-cache").mkdir()
+        proc = fx.run_assemble(tree)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("not a clean verdict", proc.stderr)
+        self.assertIn("ok=False", proc.stderr)
+
+    def test_map_audit_without_source_sha_refused(self):
+        fx = self.fixture()
+        fx.write_audit([{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                         "status": "allowed", "license": "MIT"}])
+        audit = json.loads(fx.audit.read_text())
+        del audit["source_sha256"]  # provenance row stripped from the audit
+        fx.audit.write_text(json.dumps(audit, indent=2) + "\n")
+        fx.write_notices()
+        proc = self.run_map(fx)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("records no source_sha256", proc.stderr)
+        self.assertFalse((fx.inv / "runtime-dependency-map.json").exists(),
+                         "a refused map must not be written")
+
+    def test_map_missing_notices_refused(self):
+        fx = self.fixture()
+        fx.write_audit([{"scope": ".", "dependency": "%s@%s" % (fx.MODULE, fx.VERSION),
+                         "status": "allowed", "license": "MIT"}])
+        # NO THIRD-PARTY-NOTICES.md: the provenance claim is unprovable
+        proc = self.run_map(fx)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("THIRD-PARTY-NOTICES.md missing", proc.stderr)
+        self.assertFalse((fx.inv / "runtime-dependency-map.json").exists())
+
+    def test_assemble_refuses_existing_bundle_fail_closed(self):
+        fx = self.fixture()
+        fx.assembled(self)
+        tree, _cache = fx.prepared(self)
+        proc = fx.run_assemble(tree)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("already exists — failing closed", proc.stderr)
+
+    def test_assemble_verify_detects_stray_bundle_file(self):
+        fx = self.fixture()
+        tree = fx.assembled(self)
+        stray = fx.inv / ("license-bundle/modules/%s/%s/NOTICE-extra.txt"
+                          % (fx.MODULE, fx.VERSION))
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("added after assembly\n")
+        proc = fx.run_assemble(tree, extra=("--verify",))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("files the verified set does not list", proc.stderr)
+
+    def test_assemble_rerun_byte_identical_manifest(self):
+        fx = self.fixture()
+        fx.assembled(self)
+        manifest = fx.inv / "license-bundle/license-bundle-manifest.json"
+        first = manifest.read_bytes()
+        shutil.rmtree(fx.inv / "license-bundle")  # simulate a fresh rebuild
+        tree, _cache = fx.prepared(self)
+        proc = fx.run_assemble(tree)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(first, manifest.read_bytes(),
+                         "the bundle manifest must rebuild byte-identically "
+                         "from the same verified inputs (SOURCE_DATE_EPOCH)")
+
+    def test_assemble_writes_only_inside_release_tree(self):
+        fx = self.fixture()
+        tree, _cache = fx.prepared(self)
+        scratch = fx.base / "scratch-tmp"
+        scratch.mkdir()  # TMPDIR inside the snapshot: any stray temp shows up
+        before = tree_snapshot(fx.base)
+        before_inv_top = {p.name for p in fx.inv.iterdir()}
+        proc = run_script("assemble_bundle.sh", "--release-dir", str(fx.release),
+                          "--source-tree", str(tree),
+                          "--module-cache", str(fx.base / "module-cache"),
+                          env_extra={"TMPDIR": str(scratch)})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        after = tree_snapshot(fx.base)
+        after_inv_top = {p.name for p in fx.inv.iterdir()}
+        # Nothing may be written outside the release inventory at all...
+        allowed = ("release/SHA256SUMS-FULL", "release/delivered-inventory/")
+        changed = sorted(p for p in set(before) | set(after)
+                         if before.get(p) != after.get(p))
+        stray = [p for p in changed if not p.startswith(allowed)]
+        self.assertEqual(stray, [],
+                         "assembly wrote outside the release inventory: %s" % stray)
+        # ...and inside the inventory the ONLY new top-level entries are the
+        # assembler's documented outputs: scratch stages (tmp-bundle-*) must
+        # never survive next to them. (In a real chain delivered_inventory.sh
+        # has already written the handoff/normalized outputs, so there the
+        # set is just the bundle.)
+        self.assertEqual(sorted(after_inv_top - before_inv_top),
+                         ["license-bundle", "sbom-delivered-consolidated.spdx.json",
+                          "sbom-handoff.json", "sbom-normalization-receipt.json",
+                          "sbom-normalized"],
+                         "assembly left unexpected entries in the inventory: %s"
+                         % sorted(after_inv_top - before_inv_top))
+
+    def test_uppercase_module_cache_lookup(self):
+        fx = self.fixture(module="github.com/x/AzureProbe")
+        tree, cache = fx.prepared(self)
+        escaped_zip = (cache / "cache/download/github.com/x/!azure!probe/@v/v1.2.3.zip")
+        self.assertTrue(escaped_zip.is_file(),
+                        "fixture must mirror the real case-encoded cache layout")
+        proc = fx.run_assemble(tree)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        bundled = fx.inv / ("license-bundle/modules/%s/%s/LICENSE"
+                            % (fx.MODULE, fx.VERSION))
+        self.assertTrue(bundled.is_file(),
+                        "the uppercase module must bundle under its REAL name")
+        manifest = json.loads((fx.inv / "license-bundle/"
+                               "license-bundle-manifest.json").read_text())
+        self.assertEqual([m["module"] for m in manifest["modules"]],
+                         [fx.MODULE])
+
+    def test_usage_die_on_missing_option_value(self):
+        # m1: a value option without its value must print the usage and exit
+        # 2 — never die silently through `set -e` with an empty stderr.
+        for script in ("delivered_inventory.sh", "runtime_dependency_map.sh",
+                       "assemble_bundle.sh", "release_gate_check.sh"):
+            proc = run_script(script, "--release-dir",
+                              env_extra={"SOURCE_DATE_EPOCH": ""})
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("usage:", proc.stderr)
+
+
+class GateSyntheticTests(unittest.TestCase):
+    """Gate-level negatives on a complete synthetic assembled set (no
+    scanner): every refusal the review demanded, one broken binding at a
+    time, against a fixture whose green control reaches GREEN."""
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory(prefix="rel-gate-tools-")
+        self.addCleanup(tmp.cleanup)
+        return SyntheticInventoryFixture(tmp.name)
+
+    def green(self):
+        fx = self.fixture()
+        fx.assembled(self)
+        proc = run_script("release_gate_check.sh", "--release-dir", str(fx.release),
+                          env_extra={"SOURCE_DATE_EPOCH": ""})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("gate: GREEN", proc.stdout)
+        return fx
+
+    def blocked(self, fx, needle):
+        proc = run_script("release_gate_check.sh", "--release-dir", str(fx.release),
+                          env_extra={"SOURCE_DATE_EPOCH": ""})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("gate: BLOCK", proc.stdout)
+        self.assertIn(needle, proc.stdout)
+        return proc
+
+    def test_assembled_synthetic_set_reaches_gate_green(self):
+        self.green()  # the control: a clean synthetic set passes the gate
+
+    def test_gate_blocks_stray_bundle_file(self):
+        fx = self.green()
+        (fx.inv / "license-bundle/modules/stowaway.txt").write_text("smuggled\n")
+        self.blocked(fx, "license bundle contains an unlisted file")
+
+    def test_gate_blocks_map_not_ok(self):
+        fx = self.green()
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        doc["ok"] = False
+        (fx.inv / "runtime-dependency-map.json").write_text(
+            json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fx.forge_map_bindings()  # digest-consistent forger: only the verdict bites
+        self.blocked(fx, "runtime dependency map is not ok")
+
+    def test_gate_blocks_map_audit_gaps(self):
+        fx = self.green()
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        doc["families"]["go"]["audit_missing"] = ["github.com/x/ghost@v9.9.9"]
+        (fx.inv / "runtime-dependency-map.json").write_text(
+            json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fx.forge_map_bindings()
+        self.blocked(fx, "dependency map audit coverage gaps")
+
+    def test_gate_blocks_map_notice_provenance_not_true(self):
+        fx = self.green()
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        doc["metadata"]["notice_provenance_ok"] = False
+        (fx.inv / "runtime-dependency-map.json").write_text(
+            json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fx.forge_map_bindings()
+        self.blocked(fx, "dependency map NOTICE provenance not proven")
+
+    def test_gate_blocks_foreign_audit_sha(self):
+        fx = self.green()
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        doc["metadata"]["audit_source_sha256"] = "f00dfeed" * 8  # NOT in the notice
+        (fx.inv / "runtime-dependency-map.json").write_text(
+            json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fx.forge_map_bindings()
+        self.blocked(fx, "absent from THIRD-PARTY-NOTICES.md")
+
+    def test_gate_blocks_map_without_audit_sha(self):
+        fx = self.green()
+        doc = json.loads((fx.inv / "runtime-dependency-map.json").read_text())
+        del doc["metadata"]["audit_source_sha256"]
+        (fx.inv / "runtime-dependency-map.json").write_text(
+            json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fx.forge_map_bindings()
+        self.blocked(fx, "records no audit_source_sha256")
+
+    def test_gate_blocks_unbound_dependency_map(self):
+        fx = self.green()
+        h = json.loads((fx.inv / "sbom-handoff.json").read_text())
+        del h["dependency_map"]
+        (fx.inv / "sbom-handoff.json").write_text(
+            json.dumps(h, indent=2, sort_keys=True) + "\n")
+        self.blocked(fx, "handoff carries no dependency_map binding")
+
+    def test_gate_blocks_handoff_map_carry_mismatch(self):
+        fx = self.green()
+        h = json.loads((fx.inv / "sbom-handoff.json").read_text())
+        h["dependency_map"]["audit_source_sha256"] = "f00dfeed" * 8
+        (fx.inv / "sbom-handoff.json").write_text(
+            json.dumps(h, indent=2, sort_keys=True) + "\n")
+        self.blocked(fx, "audit_source_sha256 does not match the map")
+
+    def test_gate_blocks_bundle_file_drift(self):
+        fx = self.green()
+        bundled = fx.inv / ("license-bundle/modules/%s/%s/LICENSE"
+                            % (fx.MODULE, fx.VERSION))
+        bundled.write_text(bundled.read_text() + "tampered after assembly\n")
+        self.blocked(fx, "license bundle file drift")
+
+    def test_gate_blocks_missing_pin_digest_verification(self):
+        fx = self.green()
+        subj = fx.inv / "SBOM-SUBJECTS.json"
+        doc = json.loads(subj.read_text())
+        del doc["metadata"]["generator_pin_digest_verified"]
+        subj.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        self.blocked(fx, "not byte-verified against the repository syft pin")
+
+
+class InventoryVerifyTests(unittest.TestCase):
+    """delivered_inventory.sh --verify and the syft pin-digest verdict
+    (real pinned scanner for the green legs; stubs for the pin refusals)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="rel-verify-tools-")
+        cls.addClassCleanup(cls._tmp.cleanup)
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory(prefix="rel-verify-chain-")
+        self.addCleanup(tmp.cleanup)
+        return ChainFixture(tmp.name)
+
+    @property
+    def syft(self):
+        return pinned_syft(self)
+
+    def test_verify_mode_green_then_drift_refused(self):
+        fx = self.fixture()
+        green = fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        # Verify mode runs WITHOUT any scanner on purpose: it must never
+        # resolve or execute syft to re-check recorded digests.
+        proc = run_script("delivered_inventory.sh", "--release-dir", str(fx.release),
+                          "--verify")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("verify OK", proc.stdout + proc.stderr)
+        self.assertIn("swapped=0", proc.stdout)
+        fx.subject_path.write_bytes(b"tampered payload bytes\n")
+        proc = run_script("delivered_inventory.sh", "--release-dir", str(fx.release),
+                          "--verify")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("inventory drift detected", proc.stderr)
+        self.assertIn("swapped=['%s']" % SUBJECT, proc.stderr)
+
+    def test_same_version_string_different_digest_refused(self):
+        fx = self.fixture()
+        pin_version = syft_provision.SYFT_PIN
+        stub = fx.base / "syft-lookalike"
+        stub.write_text("#!/bin/sh\n"
+                        "[ \"$1\" = version ] && printf 'Application:   syft\\n"
+                        "Version:       %s\\n'\nexit 0\n" % pin_version)
+        stub.chmod(0o755)
+        proc = fx.run_inventory(env_extra={"SYFT_BIN": str(stub)})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        # The version string MATCHES the pin; only the byte digest verdict
+        # can refuse this binary — a version match alone must never pass.
+        self.assertIn("syft binary sha256", proc.stderr)
+        self.assertIn("does not match the repository pin", proc.stderr)
+        self.assertIn("RELEASE_SYFT_ALLOW_UNPINNED", proc.stderr)
+
+    def test_pin_digest_override_records_none_and_gate_blocks(self):
+        fx = self.fixture()
+        stub = fx.base / "fake-syft"
+        stub.write_text("#!/bin/sh\n"
+                        "if [ \"$1\" = version ]; then\n"
+                        "    printf 'Application:   syft\\nVersion:       1.57.2\\n'\n"
+                        "    exit 0\n"
+                        "fi\n"
+                        "out=spdx-json; prev=\"\"\n"
+                        "for a in \"$@\"; do [ \"$prev\" = \"-o\" ] && out=\"$a\"; prev=\"$a\"; done\n"
+                        "if [ \"$out\" = spdx-json ]; then\n"
+                        "    printf '%s\\n' '{\"spdxVersion\":\"SPDX-2.3\","
+                        "\"dataLicense\":\"CC0-1.0\",\"SPDXID\":\"SPDXRef-DOCUMENT\","
+                        "\"name\":\"fake\",\"creationInfo\":{\"created\":\"2000-01-01T00:00:00Z\","
+                        "\"creators\":[\"Tool: syft\"]},\"packages\":[]}'\n"
+                        "else\n"
+                        "    printf '%s\\n' '{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\","
+                        "\"version\":1,\"metadata\":{\"timestamp\":\"2000-01-01T00:00:00Z\"},"
+                        "\"components\":[]}'\n"
+                        "fi\n")
+        stub.chmod(0o755)
+        # The override must let the WHOLE chain produce a complete set —
+        # provenance recorded honestly, never a silent pass.
+        env = {"SYFT_BIN": str(stub), "RELEASE_SYFT_ALLOW_UNPINNED": "1"}
+        inv_proc = fx.run_inventory(env)
+        self.assertEqual(inv_proc.returncode, 0, inv_proc.stdout + inv_proc.stderr)
+        self.assertIn("generator_pin_digest_verified=none", inv_proc.stderr)
+        doc = json.loads((fx.release / "delivered-inventory/"
+                          "SBOM-SUBJECTS.json").read_text())
+        self.assertEqual(doc["metadata"]["generator_pin_digest_verified"], "none")
+        # generator_pin_override stays unset: the version matched the pin and
+        # the honest record is the digest verdict itself, not a claimed
+        # override flag.
+        self.assertNotIn("generator_pin_override", doc["metadata"])
+        map_proc = fx.run_map(env)
+        self.assertEqual(map_proc.returncode, 0, map_proc.stdout + map_proc.stderr)
+        asm_proc = fx.run_assemble(env)
+        self.assertEqual(asm_proc.returncode, 0, asm_proc.stdout + asm_proc.stderr)
+        # The gate must never go GREEN over an inventory whose generator was
+        # not byte-verified against the repository pin.
+        gate = fx.run_gate()
+        self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
+        self.assertIn("not byte-verified against the repository syft pin",
+                      gate.stdout)
 
 
 if __name__ == "__main__":

@@ -241,6 +241,7 @@ _quality-self:
 	node --test scripts/release/test_dashboard_notices.mjs
 	python3 -m unittest discover -s deploy/mock-provider -p 'test_*.py'
 	python3 scripts/release/test_release_evidence.py
+	python3 scripts/release/test_release_inventory_tools.py
 
 # Go-toolchain critical-scope selector suite; fails closed on missing or skipped tests.
 _quality-self-selector:
