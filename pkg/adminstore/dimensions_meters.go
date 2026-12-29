@@ -356,11 +356,46 @@ func registeredMeterUnit(ctx context.Context, tx auditTx, orgID, meter string) (
 	return unit, nil
 }
 
-// appendWindowBound appends one instant's exact carrier (true second text,
-// nanosecond fraction) as two bound arguments.
-func appendWindowBound(args []any, t time.Time) []any {
-	sec, nanos := dimensionalInstantArgs(t)
-	return append(args, sec, nanos)
+// appendWindowBound appends one instant's exact int64 window carrier (true
+// second, nanosecond fraction) as two bound arguments. Instants outside the
+// carrier's int64 second range are refused: their stored rows carry a NULL
+// event_time_unix_i and no int64-bounded window can address them (the
+// report path's documented convention).
+func appendWindowBound(args []any, t time.Time) ([]any, error) {
+	sec, err := dimensionalWindowSeconds(t)
+	if err != nil {
+		return nil, err
+	}
+	return append(args, sec, dimensionalFractionNanos(t)), nil
+}
+
+// appendDimensionalComponentWindowBound appends one instant's exact carrier
+// pair as two bound arguments and renders its leakproof row comparison
+// against event_time_unix_i with op, numbering the placeholders behind the
+// bound arguments.
+func appendDimensionalComponentWindowBound(where string, args []any, t time.Time, op string) (string, []any, error) {
+	args, err := appendWindowBound(args, t)
+	if err != nil {
+		return "", nil, fmt.Errorf("bind dimensional component window: %w", err)
+	}
+	return where + fmt.Sprintf(" AND (event_time_unix_i, event_time_nanos) %s ($%d::bigint, $%d::int)",
+		op, len(args)-1, len(args)), args, nil
+}
+
+// validateDimensionalComponentWindowBounds refuses any set bound outside the
+// int64 window-second range: such a bound cannot ride the event_time_unix_i
+// carrier, whose stored rows are NULL below the floor (the report path's
+// documented convention). A zero bound stays open.
+func validateDimensionalComponentWindowBounds(q DimensionalComponentQuery) error {
+	for _, bound := range []time.Time{q.From, q.To} {
+		if bound.IsZero() {
+			continue
+		}
+		if _, err := dimensionalWindowSeconds(bound); err != nil {
+			return fmt.Errorf("bind dimensional component window: %w", err)
+		}
+	}
+	return nil
 }
 
 // DimensionalComponentQuery narrows an org+tenant read to one request, one
@@ -399,6 +434,12 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 	if !q.From.IsZero() && !q.To.IsZero() && !q.From.Before(q.To) {
 		return nil, 0, &DimensionalWindowError{From: q.From, To: q.To}
 	}
+	// A bound outside the int64 window-second range cannot seek the carrier
+	// column; refuse it before the snapshot opens, the way the empty-window
+	// refusal above stays out of the transaction.
+	if err := validateDimensionalComponentWindowBounds(q); err != nil {
+		return nil, 0, err
+	}
 	if err := q.Group.Validate(); err != nil {
 		return nil, 0, err
 	}
@@ -417,7 +458,10 @@ func (s *Store) QueryDimensionalComponents(ctx context.Context, orgID string, q 
 }
 
 func queryDimensionalPage(ctx context.Context, tx auditTx, orgID string, q DimensionalComponentQuery) ([]dimensions.Component, int64, error) {
-	where, args := dimensionalWindowWhere(orgID, q)
+	where, args, err := dimensionalWindowWhere(orgID, q)
+	if err != nil {
+		return nil, 0, err
+	}
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM dimensional_components`+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count dimensional components: %w", err)
@@ -435,10 +479,14 @@ func queryDimensionalPage(ctx context.Context, tx auditTx, orgID string, q Dimen
 
 // dimensionalWindowWhere renders the org+tenant scoped clause with the
 // optional request, CSV external ID and meter/unit filters and the half-open event-time
-// window. Each bound compares the exact (true second, nanosecond) carrier
-// as a row, so the window is precise to the nanosecond and never rounds an
-// event in or out.
-func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, []any) {
+// window. Each bound compares the exact (int64 whole-second carrier,
+// nanosecond fraction) generated column event_time_unix_i as a row — not the
+// numeric event_time_unix, whose operators are not leakproof under
+// row-level security, so the bounds would demote to filters and every
+// bounded read would scan the whole org prefix (the dimensional report path
+// documents the same consequence). The window stays precise to the
+// nanosecond and never rounds an event in or out.
+func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, []any, error) {
 	where := " WHERE org_id = $1 AND tenant_id = $2"
 	args := []any{orgID, q.TenantID}
 	if q.RequestID != "" {
@@ -450,12 +498,19 @@ func dimensionalWindowWhere(orgID string, q DimensionalComponentQuery) (string, 
 		where += fmt.Sprintf(" AND csv_external_id = $%d", len(args))
 	}
 	if !q.From.IsZero() {
-		args = appendWindowBound(args, q.From)
-		where += fmt.Sprintf(" AND (event_time_unix, event_time_nanos) >= ($%d::numeric, $%d::int)", len(args)-1, len(args))
+		var err error
+		where, args, err = appendDimensionalComponentWindowBound(where, args, q.From, ">=")
+		if err != nil {
+			return "", nil, err
+		}
 	}
 	if !q.To.IsZero() {
-		args = appendWindowBound(args, q.To)
-		where += fmt.Sprintf(" AND (event_time_unix, event_time_nanos) < ($%d::numeric, $%d::int)", len(args)-1, len(args))
+		var err error
+		where, args, err = appendDimensionalComponentWindowBound(where, args, q.To, "<")
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	return appendDimensionalMeterUnitFilter(where, args, q.Group)
+	where, args = appendDimensionalMeterUnitFilter(where, args, q.Group)
+	return where, args, nil
 }

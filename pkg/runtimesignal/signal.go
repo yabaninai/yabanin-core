@@ -38,7 +38,9 @@ const (
 	ActionAllow    Action = "allow"
 )
 
-// Rank orders advisory observations only; it is not a pipeline verdict.
+// Rank orders advisory observations only; it is not a pipeline verdict. An
+// unrecognized spelling shares the deny rank, so a producer can never loosen a
+// composed verdict.
 func (a Action) Rank() int {
 	switch a {
 	case ActionAllow:

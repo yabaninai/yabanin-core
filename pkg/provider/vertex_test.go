@@ -476,9 +476,11 @@ func TestVertexParseUsage(t *testing.T) {
 			want: Usage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15, Source: UsageSourceProvider},
 		},
 		{
-			name: "usage block without prompt_tokens is not metering",
+			// The member was sent, so the provider meters this surface; an
+			// unmeasurable sample from it is a defect, not absence.
+			name: "usage block without prompt_tokens is metered but unmeasured",
 			in:   `{"usage":{"completion_tokens":3}}`,
-			want: Usage{Source: UsageSourceNone},
+			want: Usage{Source: UsageSourceNone, MeteringInvalid: true},
 		},
 		{
 			name: "error body without usage",
@@ -486,9 +488,10 @@ func TestVertexParseUsage(t *testing.T) {
 			want: Usage{Source: UsageSourceNone},
 		},
 		{
+			// An undecodable body is an unmeasurable metering observation.
 			name: "not json",
 			in:   `nope`,
-			want: Usage{Source: UsageSourceNone},
+			want: Usage{Source: UsageSourceNone, MeteringInvalid: true},
 		},
 	}
 	for _, tc := range cases {

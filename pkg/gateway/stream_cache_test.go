@@ -222,3 +222,70 @@ func TestStreamCache_CancelMidStreamNeverWritesPartialEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, hit, "the cancelled stream must answer lookups as a miss")
 }
+
+// TestStreamCache_ReplayCarriesFullUsageObject pins the cached-replay usage
+// contract: carryStreamUsage stores the last usage object the provider sent
+// on the stream, and the SSE replay of the cached document must deliver
+// exactly that object — a typed round-trip must not strip detail members
+// such as prompt_tokens_details.cached_tokens.
+func TestStreamCache_ReplayCarriesFullUsageObject(t *testing.T) {
+	const usageFrame = `{"id":"c9","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],` +
+		`"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9,"prompt_tokens_details":{"cached_tokens":4}}}`
+	srv := streamCacheUpstream(t,
+		`{"id":"c9","object":"chat.completion.chunk","created":1700000000,"model":"m1","choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
+		`{"id":"c9","choices":[{"index":0,"delta":{"content":"cached answer"}}]}`,
+		usageFrame)
+	gw := streamTestGateway(srv.URL)
+	gw.cfg.CacheStreamEnabled = true
+	c := newRT05Cache()
+	gw.cache = c
+
+	body := `{"model":"m1","stream":true,"messages":[{"role":"user","content":"stcache-usage"}]}`
+	rec := streamCachePost(t, gw, body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	require.Eventually(t, func() bool { return c.writeCount() == 1 }, 2*time.Second, 10*time.Millisecond,
+		"the streamed response must be written to the cache")
+	hit, err := c.LookupWithResult(context.Background(), rt05WarmRI(gw, "org-a", "m1"), []byte(body))
+	require.NoError(t, err)
+	require.NotNil(t, hit, "the accumulated document must be retrievable under the streaming identity")
+
+	// Write side: the stored document keeps the full usage object.
+	var stored struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	require.NoError(t, json.Unmarshal(hit.Data, &stored))
+	require.NotEmpty(t, stored.Usage, "the cached document must carry usage")
+	var storedUsage struct {
+		CachedTokens *int64 `json:"cached_tokens"`
+		Details      *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	}
+	require.NoError(t, json.Unmarshal(stored.Usage, &storedUsage))
+	require.NotNil(t, storedUsage.Details, "the cached document must retain the provider usage detail members")
+	require.Equal(t, int64(4), storedUsage.Details.CachedTokens)
+
+	// Replay side: exactly one usage frame, equal to the object the live
+	// stream carried — verbatim, not a stripped three-scalar reshaping.
+	frames, err := sseReplayFrames(hit.Data)
+	require.NoError(t, err)
+	var usageFrames []json.RawMessage
+	for _, f := range strings.Split(strings.TrimSpace(string(frames)), "\n\n") {
+		payload := strings.TrimPrefix(f, "data: ")
+		if payload == "[DONE]" || payload == f {
+			continue
+		}
+		var ch struct {
+			Usage json.RawMessage `json:"usage"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(payload), &ch), "frame %q", f)
+		if len(ch.Usage) > 0 {
+			usageFrames = append(usageFrames, ch.Usage)
+		}
+	}
+	require.Len(t, usageFrames, 1, "exactly one usage frame in the replay, got:\n%s", frames)
+	assert.JSONEq(t,
+		`{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9,"prompt_tokens_details":{"cached_tokens":4}}`,
+		string(usageFrames[0]), "the replayed usage frame must equal the object the live stream carried")
+}

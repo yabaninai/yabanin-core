@@ -198,7 +198,9 @@ func (u *AnthropicStreamUsage) NoteEvent(eventType, data string) {
 		Message usageEnvelope `json:"message"`
 	}
 	if json.Unmarshal([]byte(data), &ev) != nil {
-		u.sample = tokenSample{}
+		// A malformed event invalidates the running sample but not the
+		// history: the stream did carry usage members before it.
+		u.sample = tokenSample{memberSeen: u.sample.memberSeen}
 		return
 	}
 	if len(ev.Usage) == 0 {

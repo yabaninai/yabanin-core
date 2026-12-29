@@ -228,7 +228,7 @@ func TestVertexRegression_StreamInBandErrorWins(t *testing.T) {
 		HandleStream(context.Background(), w, w, resp)
 	require.ErrorContains(t, err, "vertex stream error (status RESOURCE_EXHAUSTED): quota exceeded")
 	assert.NotContains(t, err.Error(), "no candidates", "must not degrade into the no-candidates refusal")
-	assert.Equal(t, Usage{}, usage, "a failed stream reports no provider usage")
+	assert.Equal(t, Usage{Source: UsageSourceNone}, usage, "a failed stream reports explicit unmeasured usage, never an empty provenance")
 	assert.Empty(t, buf.String(), "error-wins event writes nothing — no role/content/finish/[DONE]")
 
 	// Mid-stream refusal: prior content stays flushed (already on the
@@ -337,7 +337,10 @@ func TestVertexRegression_NonStreamUsageBoundaries(t *testing.T) {
 		// count, so prompt+total alone must not price the request.
 		raw := []byte(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}],` +
 			`"usageMetadata":{"promptTokenCount":7,"totalTokenCount":7}}`)
-		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(raw))
+		// The native wire is the metering observation: a sent usageMetadata
+		// that cannot price the request is metered-but-invalid. The
+		// translated wire drops the unusable member, so it reads as absence.
+		assert.Equal(t, Usage{Source: UsageSourceNone, MeteringInvalid: true}, (*Vertex)(nil).ParseUsage(raw))
 		out, err := (&Vertex{}).TranslateResponse(raw)
 		require.NoError(t, err)
 		assert.Equal(t, Usage{Source: UsageSourceNone}, (*Vertex)(nil).ParseUsage(out))

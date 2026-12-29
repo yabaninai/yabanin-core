@@ -54,7 +54,8 @@ func TestSavedDimensionalReportReadsLiteralQuantityFromStoredScope(t *testing.T)
 				require.Equal(t, []any{dimensionalTestOrg, reportOwnerFixture}, args)
 				return &meterLatestRow{row: []any{1, "same-request", "2026-11-24T00:00:00.000000001Z", "2026-11-25T00:00:00Z"}}
 			default:
-				require.Equal(t, []any{dimensionalTestOrg, dimensionalTestOrg, "same-request", "1795478400", int32(1), "1795564800", int32(0)}, args)
+				require.Equal(t, []any{dimensionalTestOrg, dimensionalTestOrg, "same-request", int64(1795478400), int32(1), int64(1795564800), int32(0)},
+					args, "the report preset window binds the int64 seconds the leakproof carrier compare seeks")
 				return &mockPGXRow{data: [][]interface{}{{int64(1)}}}
 			}
 		},

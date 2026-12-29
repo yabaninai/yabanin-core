@@ -272,14 +272,15 @@ func (*Vertex) ParseUsage(body []byte) Usage {
 		UsageMetadata json.RawMessage `json:"usageMetadata"`
 	}
 	if json.Unmarshal(body, &resp) != nil {
-		return Usage{Source: UsageSourceNone}
+		// An undecodable body is an unmeasurable observation, not absence.
+		return Usage{Source: UsageSourceNone, MeteringInvalid: true}
 	}
 	if len(resp.UsageMetadata) == 0 {
 		return withDefaultChatTotal(resp.Usage)
 	}
 	s, err := decodeVertexUsage(resp.UsageMetadata)
 	if err != nil {
-		return Usage{Source: UsageSourceNone}
+		return Usage{Source: UsageSourceNone, MeteringInvalid: len(resp.UsageMetadata) > 0}
 	}
 	return withComputedTotal(s.usage())
 }

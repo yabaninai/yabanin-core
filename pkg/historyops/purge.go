@@ -33,23 +33,85 @@ package historyops
 // actual rows deleted — a replayed batch deletes nothing and reports zero.
 // The messages cascade is deleted EXPLICITLY (counted under FamilyMessages)
 // instead of relying on the ON DELETE CASCADE, so the terminal counts are
-// honest. request_lineage, policy decisions, log_export_watermark and rollup
-// buckets are never touched (protected families / out-of-scope machinery).
+// honest. request_lineage, policy decisions and log_export_watermark are
+// Never left stale: the derived-invalidation hook refreshes every
+// overlapping rollup window after the last confirmed batch, before the
+// engine reports success — and after confirmed batches of a canceled job
+// too, so neither completion path leaves the analytics reporting rows the
+// purge already deleted.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/reireirei/yabanin/pkg/adminstore"
+	"github.com/reireirei/yabanin/services/loggerd/consumer"
 )
 
 const defaultPurgeBatchSize = 500
+
+// DerivedRefresher is the derived-storage seam the purge runner drives after
+// its last confirmed batch: rewrite the rollup buckets for one window,
+// reporting skipped when another refresher holds the advisory lock.
+// services/loggerd/consumer.RollupRefresher is the default implementation.
+type DerivedRefresher interface {
+	RefreshWindow(ctx context.Context, from, to time.Time) (skipped bool, err error)
+}
+
+var _ DerivedRefresher = (*consumer.RollupRefresher)(nil)
+
+// ErrDerivedDeferred reports that this job's derived-invalidation pass is
+// already running on another worker (its job-scoped advisory lock is held):
+// the engine records the stand-down on the job and releases it for a bounded
+// retry — terminal failure once the attempts are exhausted.
+var ErrDerivedDeferred = errors.New("derived invalidation already running for this job")
+
+// jobHookLockKey derives the session advisory-lock key scoping one purge
+// job's derived-invalidation pass: two workers can never run the hook for
+// the same job concurrently, while different jobs never contend. Session
+// scope dies with the connection, so a crashed worker releases it. The
+// FNV-1a digest is masked to 63 bits so the uint64→int64 narrowing cannot
+// overflow (PG advisory keys accept any int64; 63 bits is plenty).
+func jobHookLockKey(jobID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("historyops:derived-hook:" + jobID))
+	return int64(h.Sum64() & (1<<63 - 1))
+}
+
+// derivedWindows slices the closed period's covered hourly buckets
+// [floor(From), floor(To)+1h) into one-hour windows: one short
+// RefreshWindow transaction per slice so the engine can renew the lease
+// between slices (a period-wide refresh can outlive LeaseTTL). A slice's
+// rebuild recomputes from request_logs, so a takeover re-running every
+// slice stays idempotent.
+func derivedWindows(p Period) [][2]time.Time {
+	from := p.From.Truncate(time.Hour)
+	to := p.To.Truncate(time.Hour).Add(time.Hour)
+	var out [][2]time.Time
+	for cur := from; cur.Before(to); cur = cur.Add(time.Hour) {
+		out = append(out, [2]time.Time{cur, cur.Add(time.Hour)})
+	}
+	return out
+}
+
+// rollupSkip* bound the in-runner wait when a concurrent rollup refresh
+// (loggerd's schedule) holds the advisory lock: a brief absorb avoids
+// turning every purge under a busy schedule into an engine-level retry
+// storm, while a stuck lock still fails the job visibly. Package vars so
+// the integration battery can shrink the delay.
+var (
+	rollupSkipRetries = 5
+	rollupSkipDelay   = 500 * time.Millisecond
+)
 
 // PurgeConfig tunes the purge runner. Zero values fall back to the defaults.
 type PurgeConfig struct {
@@ -57,12 +119,26 @@ type PurgeConfig struct {
 	// planned batch (request batches additionally carry the tool rows
 	// attached to those requests). Default 500.
 	BatchSize int
+	// Rollups overrides the derived-storage refresher the runner calls after
+	// its last confirmed batch (tests inject fakes). Nil builds the loggerd
+	// rollup refresher on the runner's pool — the refresh is region-wide,
+	// not scoped to the purging organization.
+	Rollups DerivedRefresher
+	// RollupRegion pins the app.region GUC for the default refresher when
+	// the pool's connections do not already carry it via the regionrouter
+	// hook. Empty leaves the per-connection GUC in charge.
+	RollupRegion string
+	// Logger receives non-fatal derived-hook notices (unlock failures on a
+	// still-released connection). Nil = slog.Default.
+	Logger *slog.Logger
 }
 
 // PurgeRunner implements Runner for OpPurge.
 type PurgeRunner struct {
 	pool      *pgxpool.Pool
 	batchSize int
+	rollups   DerivedRefresher
+	logger    *slog.Logger
 }
 
 // NewPurgeRunner builds the purge runner. The caller MUST also wire
@@ -73,7 +149,18 @@ func NewPurgeRunner(pool *pgxpool.Pool, cfg PurgeConfig) *PurgeRunner {
 	if size <= 0 {
 		size = defaultPurgeBatchSize
 	}
-	return &PurgeRunner{pool: pool, batchSize: size}
+	rollups := cfg.Rollups
+	if rollups == nil {
+		rollups = &consumer.RollupRefresher{
+			DB:     consumer.NewRollupDB(pool),
+			Region: cfg.RollupRegion,
+		}
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &PurgeRunner{pool: pool, batchSize: size, rollups: rollups, logger: logger}
 }
 
 var _ Runner = (*PurgeRunner)(nil)
@@ -714,4 +801,74 @@ func (g *PurgeGrantGuard) BatchAllowed(ctx context.Context, job *Job, ids []stri
 	}
 	return Refuse(RefusalActiveGrant,
 		"%d live payload grant(s) cover request(s) in this batch", len(grants)).WithGrants(grants...)
+}
+
+// BeginDerived claims the derived-invalidation pass for this job: it takes
+// a job-scoped session advisory lock on a dedicated connection (held for the
+// whole pass — released only via the returned func) and returns every
+// hourly window the closed selection period overlaps. ErrDerivedDeferred
+// when another worker's hook for the same job already holds the pass: the
+// caller stands down and a later recovery re-drives the job.
+func (r *PurgeRunner) BeginDerived(ctx context.Context, job *Job) ([][2]time.Time, func(), error) {
+	if r.rollups == nil {
+		return nil, func() {}, nil
+	}
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("historyops: purge derived hook: %w", err)
+	}
+	claimed := false
+	defer func() {
+		if !claimed {
+			conn.Release()
+		}
+	}()
+	var got bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", jobHookLockKey(job.ID)).Scan(&got); err != nil {
+		return nil, nil, fmt.Errorf("historyops: purge derived hook lock: %w", err)
+	}
+	if !got {
+		return nil, nil, ErrDerivedDeferred
+	}
+	claimed = true
+	key := jobHookLockKey(job.ID)
+	// The advisory lock is session-scoped: handing the connection back to
+	// the pool keeps the lock granted until that connection is recycled,
+	// which defers (and with MaxAttempts eventually fails) every other
+	// worker's hook for this job. Unlock on the same connection first.
+	return derivedWindows(job.Selection.Period), func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", key); err != nil {
+			r.logger.Error("historyops: purge derived hook unlock failed", "job", job.ID, "err", err)
+		}
+		conn.Release()
+	}, nil
+}
+
+// InvalidateDerived refreshes one hourly window [from, to) of the job's
+// derived rollups. A concurrent refresher holding the rollup advisory lock
+// makes RefreshWindow report skipped; the runner waits bounded (a busy
+// loggerd schedule should not turn every purge into an engine-level retry)
+// and then fails the slice visibly — completing here would leave stale
+// rollups behind, exactly the defect this hook closes.
+func (r *PurgeRunner) InvalidateDerived(ctx context.Context, job *Job, from, to time.Time) error {
+	if r.rollups == nil {
+		return nil
+	}
+	for attempt := 0; ; attempt++ {
+		skipped, err := r.rollups.RefreshWindow(ctx, from, to)
+		if err != nil {
+			return fmt.Errorf("historyops: purge rollup refresh: %w", err)
+		}
+		if !skipped {
+			return nil
+		}
+		if attempt >= rollupSkipRetries {
+			return fmt.Errorf("historyops: purge rollup refresh: advisory lock still held after %d attempts", attempt+1)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(rollupSkipDelay):
+		}
+	}
 }

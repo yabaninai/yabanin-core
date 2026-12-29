@@ -33,7 +33,7 @@ type fakeMCPCredsStore struct {
 	srvSecret      string
 	srvKind        string
 	srvOK          bool
-	srvMode        string // credential_mode of the server row ("" = unmigrated → auto)
+	srvMode        string // credential_mode the mode lookup answers ("" falls through to the default chain)
 	modeErr        error  // simulates a mode-lookup failure (fail-closed path)
 	userRow        adminstore.MCPUserCredential
 	tokensSet      string

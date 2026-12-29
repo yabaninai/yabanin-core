@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -279,8 +280,10 @@ func (gw *gateway) finishAudioSpeech(rctx context.Context, w http.ResponseWriter
 
 // audioUsage parses the optional usage block of an upstream audio JSON
 // response (transcriptions). It returns the input/output token counts and
-// the usage source: "provider" only when the upstream actually reported a
-// usage object, "" otherwise (the caller maps "" to "none").
+// the usage source: "provider" only when the upstream reports a trustworthy
+// usage object — absent, malformed or hostile counts (negative values, or a
+// prompt+output sum that overflows int64) are unmeasured with the "" source,
+// the same no-fabrication contract as the images/rerank parsers.
 func audioUsage(body []byte) (int64, int64, string) {
 	var parsed struct {
 		Usage *struct {
@@ -302,6 +305,12 @@ func audioUsage(body []byte) (int64, int64, string) {
 	var out int64
 	if parsed.Usage.OutputTokens != nil {
 		out = *parsed.Usage.OutputTokens
+	}
+	// Hostile counts are never mirrored as provider truth: negatives or a
+	// wrapping sum report unmeasured, so a misreporting upstream cannot
+	// drive negative accounting spend or a negative bill.
+	if in < 0 || out < 0 || (out > 0 && in > math.MaxInt64-out) {
+		return 0, 0, ""
 	}
 	return in, out, provider.UsageSourceProvider
 }

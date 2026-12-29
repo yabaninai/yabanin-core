@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -427,14 +426,17 @@ func TestQueryDimensionalComponents_WindowIsHalfOpenAndScoped(t *testing.T) {
 	require.NotNil(t, components)
 	require.NoError(t, dimensionalTenantScopeOracle(countSQL, countArgs, dimensionalTestOrg, "team-a"))
 	require.Contains(t, countSQL, "request_id = $3")
-	require.Contains(t, countSQL, "(event_time_unix, event_time_nanos) >= ($4::numeric, $5::int)")
-	require.Contains(t, countSQL, "(event_time_unix, event_time_nanos) < ($6::numeric, $7::int)",
+	require.Contains(t, countSQL, "(event_time_unix_i, event_time_nanos) >= ($4::bigint, $5::int)",
+		"the window seeks the leakproof int64 carrier, not the numeric column the RLS barrier demotes to a filter")
+	require.Contains(t, countSQL, "(event_time_unix_i, event_time_nanos) < ($6::bigint, $7::int)",
 		"the window is half-open: an event exactly at `to` is excluded")
 	require.NotContains(t, countSQL, "<=")
-	wantBounds := []any{strconv.FormatInt(from.Unix(), 10), int32(0), strconv.FormatInt(to.Unix(), 10), int32(0)}
+	require.NotContains(t, countSQL, "(event_time_unix, event_time_nanos)",
+		"known-red control: the non-leakproof numeric row compare must never come back")
+	wantBounds := []any{from.Unix(), int32(0), to.Unix(), int32(0)}
 	require.Equal(t, wantBounds, countArgs[3:7], "the bounds bind the exact instant carrier")
 	require.Equal(t, []any{50, 50}, listArgs[len(listArgs)-2:], "LIMIT/OFFSET follow the bound filters")
-	require.Contains(t, listSQL, "(event_time_unix, event_time_nanos) < ($6::numeric, $7::int)",
+	require.Contains(t, listSQL, "(event_time_unix_i, event_time_nanos) < ($6::bigint, $7::int)",
 		"the page query carries the same half-open window as the count")
 	assert.Equal(t, countArgs, listArgs[:len(listArgs)-2])
 }
@@ -471,7 +473,8 @@ func TestQueryDimensionalComponents_ExternalIDFilterIsBoundBehindTheScope(t *tes
 	require.Equal(t, []any{dimensionalTestOrg, "team-a", "req-1", "csv-ext-41", 50, 0}, listArgs,
 		"LIMIT/OFFSET follow the bound filters")
 
-	where, args := dimensionalWindowWhere(dimensionalTestOrg, DimensionalComponentQuery{TenantID: "team-a"})
+	where, args, err := dimensionalWindowWhere(dimensionalTestOrg, DimensionalComponentQuery{TenantID: "team-a"})
+	require.NoError(t, err)
 	require.NotContains(t, where, "csv_external_id")
 	require.Len(t, args, 2)
 }
@@ -500,4 +503,58 @@ func TestQueryDimensionalComponents_RejectsEmptyWindowBeforeTransaction(t *testi
 	require.Equal(t, at.Add(time.Hour), refused.From)
 	require.Equal(t, at, refused.To)
 	require.False(t, began)
+}
+
+// TestQueryDimensionalComponents_RefusesPreFloorWindowBound: an instant
+// below the int64 window-second floor carries no event_time_unix_i carrier
+// (its stored rows have a NULL carrier and no int64-bounded window can
+// address them), so the bound is refused before the snapshot opens — the
+// convention the dimensional report path applies. The wire can never
+// produce such an instant (RFC3339 years all fit int64); this is the net for
+// programmatic callers.
+func TestQueryDimensionalComponents_RefusesPreFloorWindowBound(t *testing.T) {
+	var began bool
+	store := newForTest(&mockDB{beginAuditTxFn: func(context.Context) (auditTx, error) {
+		began = true
+		return &policyTxDouble{}, nil
+	}}, newTestLogger(), nil)
+	preFloor := dimensionalSecondFloor.Add(-time.Second)
+	at := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+
+	_, _, fromRefused := store.QueryDimensionalComponents(context.Background(), dimensionalTestOrg,
+		DimensionalComponentQuery{TenantID: "team-a", From: preFloor, To: at})
+	_, _, toRefused := store.QueryDimensionalComponents(context.Background(), dimensionalTestOrg,
+		DimensionalComponentQuery{TenantID: "team-a", To: preFloor})
+
+	for _, err := range []error{fromRefused, toRefused} {
+		require.ErrorContains(t, err, "below the int64 window-second floor")
+		var empty *DimensionalWindowError
+		require.NotErrorAs(t, err, &empty, "the carrier range is a binding refusal, not the empty-window contract")
+	}
+	require.False(t, began)
+}
+
+// TestDimensionalWindowWhere_BindsCarrierBounds: each set bound binds as the
+// (int64 second, int nanos) carrier pair the window index seeks, keeping the
+// report path's arg order; an open bound adds no window predicate and a
+// pre-floor bound is refused.
+func TestDimensionalWindowWhere_BindsCarrierBounds(t *testing.T) {
+	from := time.Date(2026, 11, 24, 3, 4, 5, 123456789, time.UTC)
+	to := from.Add(time.Second)
+
+	where, args, err := dimensionalWindowWhere(dimensionalTestOrg,
+		DimensionalComponentQuery{TenantID: "team-a", From: from, To: to})
+	require.NoError(t, err)
+	require.Contains(t, where, "(event_time_unix_i, event_time_nanos) >= ($3::bigint, $4::int)")
+	require.Contains(t, where, "(event_time_unix_i, event_time_nanos) < ($5::bigint, $6::int)")
+	require.Equal(t, []any{dimensionalTestOrg, "team-a", from.Unix(), int32(123456789), to.Unix(), int32(123456789)}, args)
+
+	_, _, preFloor := dimensionalWindowWhere(dimensionalTestOrg,
+		DimensionalComponentQuery{TenantID: "team-a", From: dimensionalSecondFloor.Add(-time.Second)})
+	require.ErrorContains(t, preFloor, "below the int64 window-second floor")
+
+	where, args, err = dimensionalWindowWhere(dimensionalTestOrg, DimensionalComponentQuery{TenantID: "team-a"})
+	require.NoError(t, err)
+	require.NotContains(t, where, "event_time_unix_i", "an open bound adds no window predicate")
+	require.Len(t, args, 2)
 }

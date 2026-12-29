@@ -111,8 +111,8 @@ func (h *bedrockStreamHandler) writeFrame(w http.ResponseWriter, flusher http.Fl
 	if chunk == "" {
 		return done, nil
 	}
-	if _, werr := fmt.Fprintf(w, "data: %s\n\n", chunk); werr != nil {
-		return false, fmt.Errorf("stream write failed: %w", werr)
+	if err := writeSSEData(w, chunk); err != nil {
+		return false, fmt.Errorf("stream write failed: %w", err)
 	}
 	flusher.Flush()
 	return done, nil

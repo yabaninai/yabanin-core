@@ -17,6 +17,7 @@ import (
 
 	"github.com/reireirei/yabanin/pkg/apiformat"
 	"github.com/reireirei/yabanin/pkg/metrics"
+	"github.com/reireirei/yabanin/pkg/provider"
 	"github.com/reireirei/yabanin/pkg/resolver"
 	"github.com/reireirei/yabanin/pkg/retry"
 	"github.com/reireirei/yabanin/pkg/toolpolicy"
@@ -682,4 +683,27 @@ func TestServeStream_ToolDeltaRegress_LivePassthrough_ValidatorFlags(t *testing.
 	// distinguishable at the fixture level, exactly the D2 boundary.
 	err := apiformat.ValidateChatStream(strings.Split(rec.Body.String(), "\n"))
 	assert.Error(t, err, "ValidateChatStream must flag the decreasing tool_call index")
+}
+
+// TestEmitUpstreamMetrics_UnmeasuredUsageSplit pins the reason split of
+// gateway_upstream_usage_unmeasured_total: explicit none sources count as
+// absent or invalid, while estimated fallbacks and zero Usages from failed
+// attempts (no metering observation at all) never count.
+func TestEmitUpstreamMetrics_UnmeasuredUsageSplit(t *testing.T) {
+	metrics.UpstreamUsageUnmeasuredTotal.Reset()
+	gw := &gateway{}
+	gw.emitUpstreamMetrics("openai", "split-m1", 200, time.Second,
+		provider.Usage{Source: provider.UsageSourceNone, MeteringInvalid: true}, 0)
+	gw.emitUpstreamMetrics("openai", "split-m1", 200, time.Second,
+		provider.Usage{Source: provider.UsageSourceNone}, 0)
+	// Not metering observations: estimated is measured, zero-Usage is a
+	// failed attempt that never saw a response body.
+	gw.emitUpstreamMetrics("anthropic", "split-m2", 200, time.Second,
+		provider.Usage{Source: provider.UsageSourceEstimated, MeteringInvalid: true}, 0)
+	gw.emitUpstreamMetrics("anthropic", "split-m2", 0, time.Second, provider.Usage{}, 0)
+
+	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "split-m1", "invalid")), 0.0001)
+	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("openai", "split-m1", "absent")), 0.0001)
+	assert.InDelta(t, 0.0, testutil.ToFloat64(metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("anthropic", "split-m2", "invalid")), 0.0001)
+	assert.InDelta(t, 0.0, testutil.ToFloat64(metrics.UpstreamUsageUnmeasuredTotal.WithLabelValues("anthropic", "split-m2", "absent")), 0.0001)
 }
