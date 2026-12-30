@@ -104,11 +104,32 @@ jobs:
           tags: ${{ env.LOCAL_IMAGE }}
           build-args: |
             SOURCE_DATE_EPOCH=${{ steps.epoch.outputs.epoch }}
-          # provenance: false keeps the payload a single plain manifest, so
-          # the digest output stays comparable to the later registry push
-          # (promote's digest-assert step fails closed on any mismatch).
-          # Provenance is attested in verify/promote on the same digest.
-          provenance: false
+          # BuildKit provenance, the same recipe as the release-evidence lane
+          # (docs/release-evidence.md "Retaining quickstart build receipts";
+          # scripts/release/oci_build_receipt.py check_image -> statement:
+          # a build receipt passes check_image ONLY with an in-index
+          # attestation manifest carrying the SLSA v1 provenance layer, which
+          # provenance: false could never produce — a workflow-built image
+          # could never satisfy the release evidence). The build result is an
+          # OCI index — the linux/amd64 image manifest plus the BuildKit
+          # attestation manifest — and the digest output below is that INDEX
+          # digest. It stays the ONE digest carried through the run: the
+          # payload save/load roundtrip preserves the index (docker load
+          # restores it as the image Id/RepoDigest, verified on the containerd
+          # image store of Docker 29), and promote pushes that same index, so
+          # the published digest still equals the verified built digest and
+          # promote's digest-assert step still fails closed on any mismatch
+          # (a daemon that dropped attestations at load would fail that assert
+          # loudly, never publish a mismatched image). The image manifest and
+          # rootfs bytes themselves stay SOURCE_DATE_EPOCH-deterministic; only
+          # the attestation metadata carries wall-clock fields, so index
+          # digests are NOT comparable across separate rebuilds — equal-digest
+          # rebuild checks must compare the platform image manifest/config
+          # digest (docs/release-evidence.md "Image build inputs").
+          # sbom: false mirrors the lane's --sbom=false: the SBOM travels as
+          # the verify job's artifact and is attested in promote.
+          provenance: mode=max
+          sbom: false
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           # BUILD29-CONTRACT §5.5 / REPRODUCIBLE-BUILDS:15: independent A/B
@@ -126,8 +147,10 @@ jobs:
           # no blank lines, no comments — written ATOMICALLY (temp file in the
           # same directory + mv) so a reader never observes a partial or
           # polluted file. Source of truth: the build output digest of the
-          # built manifest (R078 D-B) — never a local `docker images` lookup
-          # and never a hash of raw manifest JSON bytes.
+          # built payload's OCI index (R078 D-B; with provenance mode=max the
+          # index covers the image manifest and its attestation manifest) —
+          # never a local `docker images` lookup and never a hash of raw
+          # manifest JSON bytes.
           DIGESTS_FILE="artifacts/release/image-digests.txt"
           mkdir -p "$(dirname "$DIGESTS_FILE")"
           DIGEST="${{ steps.build.outputs.digest }}"
@@ -392,7 +415,13 @@ jobs:
         run: |
           IMAGE="${REGISTRY}/${IMAGE_NAME}-${{ matrix.service }}"
           # The validated producer digest-file content, cross-checked against
-          # the build output above.
+          # the build output above. With the build job's provenance mode=max
+          # this is the OCI INDEX digest (image manifest + BuildKit
+          # attestation manifest), not a plain single manifest: docker load
+          # of the payload restores the whole index and docker push publishes
+          # it byte-for-byte, so the assert below compares the published
+          # index digest against the verified built index digest — same
+          # check, same fail-closed behavior as before the provenance change.
           DIGEST="${{ steps.digest.outputs.digest }}"
           case "$GITHUB_REF" in
             refs/tags/v*) PUBLISH_TAGS=("${GITHUB_REF_NAME#v}") ;;
