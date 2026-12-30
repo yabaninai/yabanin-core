@@ -57,7 +57,15 @@ usage: delivered_inventory.sh --release-dir DIR [--image-tar FILE] [--npm-tarbal
                        (requires SHA256SUMS; recipe.json recommended)
   --image-tar FILE     docker-save / OCI layout archive of a delivered image
                        (repeatable; at least one tar layer is required for an
-                       image subject to carry a layer proof)
+                       image subject to carry a layer proof). The tar layout
+                       picks the syft reader: a manifest.json member at the
+                       tar root reads as docker-archive (every docker save
+                       export, including the hybrid OCI layout modern docker
+                       writes); a pure OCI layout (index.json + oci-layout,
+                       e.g. buildx type=oci exports) reads as oci-archive.
+                       Both carry index.json + blobs/, so the per-layer
+                       diff_id proof applies to either. Legacy docker-save
+                       archives without index.json are refused.
   --npm-tarball FILE   delivered npm tarball (repeatable)
   --out-dir DIR        inventory output directory (default: <release-dir>/delivered-inventory)
   --verify             do not regenerate: re-verify an existing inventory
@@ -661,12 +669,23 @@ for path in tars:
     with tf:
         names = set(tf.getnames())
         if "index.json" not in names:
-            raise SystemExit("FAIL: not an OCI docker-save archive (no index.json): %s" % path)
+            raise SystemExit("FAIL: not an inventoryable image archive (no index.json at the "
+                             "tar root — modern docker-save and OCI layout archives both "
+                             "carry one; legacy tar format without index.json is refused): %s" % path)
         top = load_json_blob_from_name(tf, "index.json", path)
         manifests = top.get("manifests") if isinstance(top, dict) else None
         if not isinstance(manifests, list) or not manifests:
             raise SystemExit("FAIL: OCI index.json in %s carries no manifests — nothing to inventory" % path)
         rec["oci_index_digest"] = manifests[0].get("digest", "").split(":", 1)[-1]
+        # syft reader selection (Stage 3), decided from the SAME parse so no
+        # second scan of a multi-GB archive is needed: a manifest.json member
+        # at the tar root means a docker-save archive (modern docker writes a
+        # hybrid: manifest.json view + full OCI layout), read as
+        # docker-archive; a layout without manifest.json (e.g. buildx
+        # type=oci exports) is a pure OCI layout, read as oci-archive. Both
+        # forms walk the same index.json + blobs/ chain above, so the
+        # per-layer diff_id proof applies to either.
+        rec["syft_scheme"] = "docker-archive" if "manifest.json" in names else "oci-archive"
         for desc in manifests:
             handle_descriptor(tf, desc, via="index.json", out_images=rec["images"], tar_name=path)
         if "manifest.json" in names:
@@ -709,16 +728,27 @@ done < "$PAYLOAD_LIST"
 for t in ${IMAGE_TARS[@]+"${IMAGE_TARS[@]}"}; do
     name=$(basename "$t")
     sha=$(sha_of "$t")
+    # The layout-detection decision comes from the Stage-2 parse of THIS run
+    # (images.json), not from re-scanning the archive here. Default keeps
+    # docker-archive for records produced by older runs of this tool.
+    scheme=$(python3 -c '
+import json, sys
+recs = {r["tar"]: r.get("syft_scheme") for r in json.load(open(sys.argv[1]))}
+print(recs.get(sys.argv[2]) or "docker-archive")' "$IMAGE_JSON" "$t")
+    case "$scheme" in
+        docker-archive|oci-archive) ;;
+        *) die "unrecognized image-archive scheme for $t: $scheme" ;;
+    esac
     emit_subject "$name" image "$t" "$sha"
     refuse_link "$SBOM_DIR/$name.spdx.json"
     refuse_link "$SBOM_DIR/$name.cdx.json"
-    "$SYFT_CMD" "docker-archive:$t" --source-name "$name" -o spdx-json 2>"$WORK/syft.err" \
+    "$SYFT_CMD" "$scheme:$t" --source-name "$name" -o spdx-json 2>"$WORK/syft.err" \
         | normalize_sbom spdx "$name" > "$SBOM_DIR/$name.spdx.json" \
         || die "syft SPDX failed for image $name: $(tail -2 "$WORK/syft.err")"
-    "$SYFT_CMD" "docker-archive:$t" --source-name "$name" -o cyclonedx-json 2>>"$WORK/syft.err" \
+    "$SYFT_CMD" "$scheme:$t" --source-name "$name" -o cyclonedx-json 2>>"$WORK/syft.err" \
         | normalize_sbom cdx "$name" > "$SBOM_DIR/$name.cdx.json" \
         || die "syft CycloneDX failed for image $name"
-    log "image subject: $name ($sha)"
+    log "image subject: $name ($sha, $scheme)"
 done
 
 for t in ${NPM_TARS[@]+"${NPM_TARS[@]}"}; do
