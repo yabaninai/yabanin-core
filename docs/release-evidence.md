@@ -407,7 +407,13 @@ from the promotion job in memory. The suite needs no Git history.
   not interpret arbitrary shell scripts or other Actions.
 
 Neither control builds the image. Equal digests for two builds of one
-commit at different wall-clock times remain a release-time check.
+commit at different wall-clock times remain a release-time check, and that
+check compares the linux/amd64 platform image manifest digest (or its config
+digest) reached through the index, never the published index digest: the
+Release workflow builds with `provenance: mode=max`, and the BuildKit
+attestation manifest carries wall-clock timestamps, so the index digest
+differs on every rebuild while the platform manifest, config and layer
+digests stay equal.
 
 ## Retaining quickstart build receipts
 

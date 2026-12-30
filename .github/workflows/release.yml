@@ -118,9 +118,10 @@ jobs:
           # restores it as the image Id/RepoDigest, verified on the containerd
           # image store of Docker 29), and promote pushes that same index, so
           # the published digest still equals the verified built digest and
-          # promote's digest-assert step still fails closed on any mismatch
-          # (a daemon that dropped attestations at load would fail that assert
-          # loudly, never publish a mismatched image). The image manifest and
+          # promote asserts the loaded image Id against that digest BEFORE
+          # its first push, so a classic daemon that dropped the attestations
+          # at load fails there and publishes nothing; the post-push registry
+          # assert then repeats the check on what landed. The image manifest and
           # rootfs bytes themselves stay SOURCE_DATE_EPOCH-deterministic; only
           # the attestation metadata carries wall-clock fields, so index
           # digests are NOT comparable across separate rebuilds — equal-digest
@@ -428,6 +429,14 @@ jobs:
             refs/heads/release) PUBLISH_TAGS=("sha-${GITHUB_SHA::7}" "latest") ;;
             *) echo "FATAL: promotion refused for ref '${GITHUB_REF}'" >&2; exit 1 ;;
           esac
+          # Assert the loaded bytes before the first push: on an image store
+          # without attestation support docker load keeps the plain manifest,
+          # and pushing it would publish a digest nobody verified.
+          LOADED="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")"
+          if [ "$LOADED" != "$DIGEST" ]; then
+            echo "FATAL: loaded image Id '${LOADED}' != verified built digest '${DIGEST}'; refusing to push" >&2
+            exit 1
+          fi
           for t in "${PUBLISH_TAGS[@]}"; do
             docker tag "$LOCAL_IMAGE" "${IMAGE}:${t}"
             docker push "${IMAGE}:${t}"
