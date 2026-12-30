@@ -18,6 +18,15 @@
 #   * NOTICE/THIRD-PARTY-NOTICES/NOTICE-litellm digests recorded in the
 #     handoff match the bytes on disk (swapped NOTICE -> BLOCK);
 #   * coverage-report ok=true, missing_from_disk=0, digest_drift=0;
+#   * the runtime dependency map is a clean verdict (ok=true, NOTICE
+#     provenance proven, no audit coverage gaps) AND its audit_source_sha256
+#     actually appears in THIRD-PARTY-NOTICES.md — a map that self-reports a
+#     provenance the notice bytes do not carry is forged (-> BLOCK);
+#   * the inventory generator was BYTE-verified against the repository syft
+#     pin (generator_pin_digest_verified=binary-sha256; a version match
+#     alone is not a byte proof -> BLOCK);
+#   * the handoff binds the dependency map and every license-bundle file —
+#     a bundle file the handoff does not list -> BLOCK;
 #   * handoff self-consistency: consolidated SPDX + license-bundle manifest
 #     digests match.
 #
@@ -43,7 +52,7 @@ usage_die() { usage >&2; echo "FAIL: gate: $*" >&2; exit 2; }
 RELEASE_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --release-dir) RELEASE_DIR="${2:-}"; shift 2 ;;
+        --release-dir) [ $# -ge 2 ] || usage_die "--release-dir requires a directory argument"; RELEASE_DIR="${2:-}"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage_die "unknown argument: $1" ;;
     esac
@@ -217,6 +226,10 @@ if meta.get("buildinfo_is_full_sbom") is not False:
     violations.append("buildinfo_is_full_sbom must be explicitly false")
 if meta.get("source_only_scan_is_layer_proof") is not False:
     violations.append("source_only_scan_is_layer_proof must be explicitly false")
+if meta.get("generator_pin_digest_verified") != "binary-sha256":
+    violations.append("inventory generator was not byte-verified against the repository syft pin "
+                      "(generator_pin_digest_verified=%r; need \"binary-sha256\" — a version "
+                      "match alone is not a byte proof)" % (meta.get("generator_pin_digest_verified"),))
 for s in subject_list:
     ref = s["reference"]
     if not os.path.isfile(ref) or fsha(ref) != s["subject_sha256"]:
@@ -251,6 +264,44 @@ if cov.get("missing_from_disk"):
 if cov.get("digest_drift"):
     violations.append("coverage digest drift: %s" % cov["digest_drift"])
 
+# ------------------------------------------------ dependency map verdict
+map_doc = load(os.path.join(inv, "runtime-dependency-map.json"))
+# Shape guards: a malformed map must fail as a NAMED violation — never a
+# bare traceback that hides which binding refused.
+if not isinstance(map_doc, dict):
+    violations.append("runtime dependency map is not a JSON object (got %s)" % type(map_doc).__name__)
+    map_doc = {}
+map_meta = map_doc.get("metadata")
+if not isinstance(map_meta, dict):
+    map_meta = {}
+families = map_doc.get("families")
+if not isinstance(families, dict) or not isinstance(families.get("go"), dict):
+    violations.append("runtime dependency map families.go is not an object (got %s)"
+                      % type(families if not isinstance(families, dict) else families.get("go")).__name__)
+    go_family = {}
+else:
+    go_family = families["go"]
+# A map that refused itself, that could not prove NOTICE provenance or that
+# has audit coverage gaps must never gate a release.
+if map_doc.get("ok") is not True:
+    violations.append("runtime dependency map is not ok (ok=%r) — a refused map cannot gate a release"
+                      % (map_doc.get("ok"),))
+if map_meta.get("notice_provenance_ok") is not True:
+    violations.append("dependency map NOTICE provenance not proven (notice_provenance_ok=%r)"
+                      % (map_meta.get("notice_provenance_ok"),))
+if go_family.get("audit_missing") != []:
+    violations.append("dependency map audit coverage gaps: %r" % (go_family.get("audit_missing"),))
+audit_sha = map_meta.get("audit_source_sha256")
+if not isinstance(audit_sha, str) or not audit_sha:
+    violations.append("dependency map records no audit_source_sha256 (license audit unbound to sources)")
+else:
+    # Forged self-report guard: the map claims NOTICE provenance itself; the
+    # claim counts only if the audit digest is actually IN the notice bytes.
+    with open(os.path.join(release, "THIRD-PARTY-NOTICES.md"), "rb") as fh:
+        if audit_sha.encode() not in fh.read():
+            violations.append("audit_source_sha256 absent from THIRD-PARTY-NOTICES.md — the map's "
+                              "NOTICE provenance claim is forged or stale")
+
 # --------------------------------------------------- handoff + notice swap
 h = load(os.path.join(inv, "sbom-handoff.json"))
 for rel, digest in sorted(h.get("notice_bundle", {}).items()):
@@ -263,10 +314,108 @@ cpath = os.path.join(inv, h.get("consolidated_spdx",
                                 "sbom-delivered-consolidated.spdx.json"))
 if not os.path.isfile(cpath) or fsha(cpath) != h.get("consolidated_spdx_sha256"):
     violations.append("consolidated SPDX digest mismatch")
+dm = h.get("dependency_map")
+map_rel = "delivered-inventory/runtime-dependency-map.json"
+if not isinstance(dm, dict):
+    violations.append("handoff carries no dependency_map binding (assemble_bundle.sh writes it)")
+else:
+    dm_path = os.path.join(release, dm.get("path", map_rel))
+    if dm.get("path") != map_rel or not os.path.isfile(dm_path) or fsha(dm_path) != dm.get("sha256"):
+        violations.append("handoff dependency_map path/digest mismatch: %r" % (dm.get("path"),))
+    if dm.get("audit_source_sha256") != audit_sha:
+        violations.append("handoff dependency_map audit_source_sha256 does not match the map")
+    if dm.get("notice_provenance_ok") is not True:
+        violations.append("handoff dependency_map notice_provenance_ok is not true")
 lb = h.get("license_bundle", {})
-mpath = os.path.join(inv, lb.get("root", "license-bundle"), "license-bundle-manifest.json")
+bundle_root_rel = lb.get("root", "license-bundle")
+mpath = os.path.join(inv, bundle_root_rel, "license-bundle-manifest.json")
 if not os.path.isfile(mpath) or fsha(mpath) != lb.get("manifest_sha256"):
     violations.append("license bundle manifest digest mismatch")
+full_doc_rel = lb.get("full_doc", os.path.join(bundle_root_rel, "THIRD-PARTY-LICENSES-FULL.md"))
+full_doc_path = os.path.join(inv, full_doc_rel)
+if not os.path.isfile(full_doc_path) or fsha(full_doc_path) != lb.get("full_doc_sha256"):
+    violations.append("license bundle full-doc digest mismatch")
+bundle_files = lb.get("files")
+if not isinstance(bundle_files, list) or not bundle_files:
+    violations.append("handoff license bundle records no per-file list")
+else:
+    # Every bundle byte must be handoff-listed and byte-verified, and the
+    # bundle on disk must contain NOTHING beyond the verified set — a file
+    # added after assembly cannot ride into the signing stage.
+    verified = {os.path.normpath(full_doc_rel), os.path.normpath(
+        os.path.join(bundle_root_rel, "license-bundle-manifest.json"))}
+    for f in bundle_files:
+        if not isinstance(f, dict) or "path" not in f or "sha256" not in f:
+            violations.append("handoff license bundle file entry malformed: %r" % (f,))
+            continue
+        fp = os.path.join(inv, bundle_root_rel, f["path"])
+        if not os.path.isfile(fp) or fsha(fp) != f["sha256"]:
+            violations.append("license bundle file drift: %s" % f["path"])
+        verified.add(os.path.normpath(os.path.join(bundle_root_rel, f["path"])))
+    for dirpath, _dirnames, filenames in os.walk(os.path.join(inv, bundle_root_rel)):
+        for fn in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, fn), inv)
+            if os.path.normpath(rel) not in verified:
+                violations.append("license bundle contains an unlisted file: %s" % rel)
+
+# ----------------------------------------- produced-set walks + top allowlist
+# The same rule the license-bundle walk applies, extended to every produced
+# inventory directory: each is bound to its LIST (the subject docs / the
+# handoff), not merely to SHA256SUMS-FULL coverage — a digest-covered but
+# unlisted file must refuse, and a symlinked entry must refuse even when
+# coverage hashes through the link to matching bytes.
+def walk_bound(dir_rel, bound, label):
+    base = os.path.join(inv, dir_rel)
+    if not os.path.isdir(base):
+        return  # absent produced dirs are named by the mandatory-asset checks
+    for dirpath, dirnames, filenames in os.walk(base):
+        for name in dirnames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                violations.append("produced inventory dir contains a symlinked entry: %s"
+                                  % os.path.relpath(os.path.join(dirpath, name), inv))
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            if os.path.islink(p):
+                violations.append("produced inventory dir contains a symlinked entry: %s"
+                                  % os.path.relpath(p, inv))
+            rel = os.path.relpath(p, inv)
+            if os.path.normpath(rel) not in bound:
+                violations.append("%s contains an unlisted file: %s" % (label, rel))
+
+sbom_bound = set()
+for s in subject_list:
+    for key in ("sbom_spdx", "sbom_cdx"):
+        if isinstance(s.get(key), str):
+            sbom_bound.add(os.path.normpath(s[key]))
+walk_bound("sbom", sbom_bound, "sbom dir")
+
+handoff_subjects = h.get("sbom_subjects")
+normalized_bound = set()
+if isinstance(handoff_subjects, list):
+    for s in handoff_subjects:
+        if isinstance(s, dict) and isinstance(s.get("sbom_spdx_normalized"), str):
+            normalized_bound.add(os.path.normpath(s["sbom_spdx_normalized"]))
+walk_bound("sbom-normalized", normalized_bound, "normalized sbom set")
+
+# delivered-inventory/ itself carries no entry outside the documented set:
+# the three produced dirs plus the fixed metadata docs. An interrupted-run
+# tmp-* scratch entry, a smuggled payload or any foreign file refuses here.
+produced_dirs = {"sbom", "sbom-normalized", "license-bundle"}
+produced_files = {
+    "SBOM-SUBJECTS.json", "asset-inventory.json", "cache-scan.json",
+    "coverage-report.json", "runtime-dependency-map.json",
+    "sbom-normalization-receipt.json", "sbom-delivered-consolidated.spdx.json",
+    "sbom-handoff.json", "signature-composition.json",
+}
+for entry in sorted(os.listdir(inv)):
+    p = os.path.join(inv, entry)
+    if os.path.islink(p):
+        violations.append("delivered inventory contains a symlinked entry: %s" % entry)
+    elif os.path.isdir(p):
+        if entry not in produced_dirs:
+            violations.append("delivered inventory contains an unlisted entry: %s" % entry)
+    elif entry not in produced_files:
+        violations.append("delivered inventory contains an unlisted entry: %s" % entry)
 
 if violations:
     print("gate: BLOCK")

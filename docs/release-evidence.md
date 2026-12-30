@@ -38,6 +38,22 @@ file resolution disabled. It requires no daemon, running containers or pull.
   stripped. Contributing npm packages are recorded with the legal files
   available in `node_modules`, and lucide-react (ISC, Feather/MIT
   attribution in its LICENSE) is proven present in the chunk graph. The
+  build delivers every contributing package's legal text byte-identically
+  into `web/dashboard/dist/licenses/packages/<name>/` (the nginx runtime
+  stage ships `dist/`, so the notices accompany the built output); the
+  verifier requires a bound per-package delivery manifest whose entries
+  hash to the recorded legal bytes. Attribution is leftmost
+  (`node_modules/<name>`), and a source that sits under nested
+  `node_modules` (`node_modules/A/node_modules/B/...`) fails the build
+  unless the nested package's name, version and legal-file hashes equal a
+  directly attributed package whose notice is delivered — a nested-only
+  dependency can never ship silently under its parent's notice. Each
+  package's delivered legal texts must additionally contain at least one
+  recognised permissive licence marker, so a text carrying no licence
+  grant fails even when the lockfile metadata is permissive; both marker
+  lists (and the SPDX allowlist) are read from
+  `scripts/quality/license_check.py` with explicitly accepted regex flags,
+  and any unparsed row or flag token fails the policy load. The
   `--astra-*` design tokens are bound from `design/astra-tokens.css`
   through the real `@import` in `web/dashboard/src/index.css` into the
   emitted CSS, with exactly one recorded minifier equivalence
@@ -59,7 +75,14 @@ file resolution disabled. It requires no daemon, running containers or pull.
 - **Dashboard packages**: the contributing package set is bound to the
   sourcemap chunk origins in both directions; each record needs a concrete
   version and at least one hash-bound legal text, and an empty or deleted
-  `contributing_packages` array fails.
+  `contributing_packages` array fails. The delivered npm notices under
+  `web/dashboard/dist/licenses/` are bound the same way: `notice_delivery`
+  must be `bound` with a non-empty per-package manifest, EVERY contributing
+  package covered, every delivered file inside `web/dashboard/dist/` with
+  bytes hashing to that package's recorded legal text (Lucide's ISC and
+  Feather-derived MIT attribution included). A missing, extra or tampered
+  delivered file is recorded honestly as `not_bound` and fails as a
+  PENDING gap, never waived.
 - **NOTICE**: the root `NOTICE` must carry the Apache-2.0 statement for
   project-authored code exactly once, reference `LICENSING.md`, and contain
   neither the removed `enterprise/LICENSE` reference nor the absent-dated
@@ -101,13 +124,6 @@ A documented gap is not a pass. `verify` reports `PENDING gap: ...` lines
   replays the selected OCI image layers and checks these inputs against the
   committed mock-provider manifest. Missing proof stays pending. See
   [retaining the mock-provider proof](#retaining-the-mock-provider-proof);
-- dashboard npm package notices do not accompany the built output (the
-  nginx stage ships `dist/` only; closing requires a product change mapping
-  emitted npm code and assets to full notices, including Lucide's ISC and
-  applicable Feather-derived MIT attribution). A bound delivery requires
-  EVERY contributing package covered, the delivered files INSIDE
-  `web/dashboard/dist/`, and each file's bytes equal to the package's
-  RECORDED legal-file bytes;
 - the pgvector `vector.control` image-filesystem extraction stays pending:
   the local hash-bound observation is recorded, but a bound closure needs
   a hash-bound `extension_collection` record whose collected `image_id`
@@ -296,16 +312,21 @@ technical verification and must not be bypassed.
 ## Usage
 
 ```bash
-# 1. dashboard map build (same inputs -> same chunk hashes as dist/)
+# 1. dashboard build: dist/, the sourcemapped reference build (dist-maps/,
+#    byte-equal to dist/ minus the map trailer) and the delivered npm
+#    notices (dist/licenses/) in one pipeline; `npm run build` also enforces
+#    the licence policy (allowlist + forbidden markers) and fails on any
+#    missing legal text
 cd web/dashboard
-npx vite build --outDir <map-root> --sourcemap --manifest
+npm run build
+cd ../..
 
 # 2. release artifacts + notice payloads
 make licenses-report
 RELEASE_DIR=dist/release bash scripts/release/release-artifacts.sh
 
 # 3. evidence
-python3 scripts/release/dashboard_evidence.py --map-root <map-root>
+python3 scripts/release/dashboard_evidence.py --map-root web/dashboard/dist-maps
 python3 scripts/release/release_evidence.py generate
 python3 scripts/release/release_evidence.py verify [--expected-head <commit>]
 
