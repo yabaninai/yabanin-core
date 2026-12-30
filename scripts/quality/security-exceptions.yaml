@@ -59,6 +59,46 @@ exceptions:
     expires: "2026-12-31"
     scanner: dep_audit
     development: true
+  - id: site-html-minifier-terser-v7-build-only
+    path: node_modules/html-minifier-terser
+    vulnerability_id: CVE-2026-162103
+    package: html-minifier-terser
+    version: 7.2.0
+    scope: web/site/package-lock.json
+    reason: build-only HTML minifier of the static documentation site (via html-webpack-plugin); processes only the site's own templates, no external input; not shipped in the product or to site visitors; no upstream fix listed; owner-approved limited exposure 2026-12-30
+    owner: yabanin
+    expires: "2027-03-31"
+    scanner: dep_audit
+  - id: site-html-minifier-terser-v7-build-only-c2
+    path: node_modules/html-minifier-terser
+    vulnerability_id: CVE-2026-162110
+    package: html-minifier-terser
+    version: 7.2.0
+    scope: web/site/package-lock.json
+    reason: build-only HTML minifier of the static documentation site (via html-webpack-plugin); processes only the site's own templates, no external input; not shipped in the product or to site visitors; no upstream fix listed; owner-approved limited exposure 2026-12-30
+    owner: yabanin
+    expires: "2027-03-31"
+    scanner: dep_audit
+  - id: site-html-minifier-terser-v6-build-only
+    path: node_modules/html-webpack-plugin/node_modules/html-minifier-terser
+    vulnerability_id: CVE-2026-162103
+    package: html-minifier-terser
+    version: 6.1.0
+    scope: web/site/package-lock.json
+    reason: build-only HTML minifier of the static documentation site (via html-webpack-plugin); processes only the site's own templates, no external input; not shipped in the product or to site visitors; no upstream fix listed; owner-approved limited exposure 2026-12-30
+    owner: yabanin
+    expires: "2027-03-31"
+    scanner: dep_audit
+  - id: site-html-minifier-terser-v6-build-only-c2
+    path: node_modules/html-webpack-plugin/node_modules/html-minifier-terser
+    vulnerability_id: CVE-2026-162110
+    package: html-minifier-terser
+    version: 6.1.0
+    scope: web/site/package-lock.json
+    reason: build-only HTML minifier of the static documentation site (via html-webpack-plugin); processes only the site's own templates, no external input; not shipped in the product or to site visitors; no upstream fix listed; owner-approved limited exposure 2026-12-30
+    owner: yabanin
+    expires: "2027-03-31"
+    scanner: dep_audit
   - id: dashboard-picomatch-v4-extglob-redos
     path: node_modules/tinyglobby/node_modules/picomatch
     vulnerability_id: CVE-2026-112366
