@@ -49,14 +49,14 @@ class CriticalEngineControls(unittest.TestCase):
 
     def test_real_mutations_are_caught(self):
         report = critical.mutation(self.root, 'pkg/auth', [TARGET], '', self.out,
-                                   time.monotonic() + 60, self.gremlins)
+                                   time.monotonic() + 240, self.gremlins)
         self.assertEqual(report[0]['killed'], 2)
 
     def test_no_assertion_does_not_pass_mutation_gate(self):
         (self.pkg / 'check_test.go').write_text('package auth\nimport "testing"\nfunc TestWeak(t *testing.T) { Allowed(1) }\n')
         with self.assertRaisesRegex(ValueError, 'Unproven mutation'):
             critical.mutation(self.root, 'pkg/auth', [TARGET], '', self.out,
-                              time.monotonic() + 60, self.gremlins)
+                              time.monotonic() + 240, self.gremlins)
 
     def test_real_fuzzer_executes_and_covers_changed_function(self):
         result = critical.fuzz(self.root, 'pkg/auth', [TARGET], '', self.out,

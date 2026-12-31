@@ -18,7 +18,9 @@ Known-red controls remove the shadow rewrite or the installer from the
 current inputs in memory; neither requires a Git checkout.
 Missing shell tooling is never a pass: the host shell is required, and an
 absent busybox is reported as a skip. Nothing here builds the image:
-matching digests across rebuilds stay a release-time check.
+matching platform manifest and config digests across rebuilds stay a
+release-time check; the published index digest differs per build because the
+attestation manifest carries wall-clock timestamps.
 """
 
 import os

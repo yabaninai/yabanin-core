@@ -114,10 +114,15 @@ def build_layer_tar(files):
     return buf.getvalue()
 
 
-def build_image_tar(path, subject_bytes=b"probe release subject\n"):
+def build_image_tar(path, subject_bytes=b"probe release subject\n", legacy_manifest=True):
     """Minimal OCI layout archive (blobs/ + index.json + manifest.json +
     oci-layout). One real layer with diff_id-consistent config, so the
-    inventory records a genuine diff_id-verified layer proof."""
+    inventory records a genuine diff_id-verified layer proof.
+
+    legacy_manifest=False omits the manifest.json member, producing a PURE
+    OCI layout — the shape of buildx `type=oci` exports, which syft's
+    docker-archive reader cannot open ("file manifest.json not found in
+    tar") and which the inventory must route to oci-archive instead."""
     layer = build_layer_tar([("etc/marker", subject_bytes, 0o644)])
     layer_dig = "sha256:" + hashlib.sha256(layer).hexdigest()
     cfg, cfg_dig = blob_dict({"architecture": "amd64", "os": "linux",
@@ -144,11 +149,12 @@ def build_image_tar(path, subject_bytes=b"probe release subject\n"):
                    ("blobs/sha256/" + man_dig[7:], man),
                    ("blobs/sha256/" + index_dig[7:], index),
                    ("index.json", index),
-                   ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}'),
-                   ("manifest.json", json.dumps([{
-                       "Config": "blobs/sha256/" + cfg_dig[7:],
-                       "RepoTags": ["yabanin-probe:test"],
-                       "Layers": ["blobs/sha256/" + layer_dig[7:]]}]).encode())]
+                   ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')]
+        if legacy_manifest:
+            entries.append(("manifest.json", json.dumps([{
+                "Config": "blobs/sha256/" + cfg_dig[7:],
+                "RepoTags": ["yabanin-probe:test"],
+                "Layers": ["blobs/sha256/" + layer_dig[7:]]}]).encode()))
         for name, data in entries:
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -287,6 +293,9 @@ class ReleaseInventoryToolChain(unittest.TestCase):
         image = assets["images"][0]["images"][0]
         self.assertTrue(image["layers"], "layer proof must exist")
         self.assertTrue(all(l["diff_id_match"] for l in image["layers"]))
+        # a docker-save archive (hybrid: manifest.json + OCI layout) keeps the
+        # docker-archive syft reader
+        self.assertEqual(assets["images"][0]["syft_scheme"], "docker-archive")
         handoff = json.loads((inv / "sbom-handoff.json").read_text())
         self.assertEqual(handoff["notice_bundle"]["THIRD-PARTY-NOTICES.md"],
                          sha256_file(fx.release / "THIRD-PARTY-NOTICES.md"))
@@ -311,6 +320,47 @@ class ReleaseInventoryToolChain(unittest.TestCase):
                           env_extra={"SYFT_BIN": str(self.syft)})
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("input file not found", proc.stderr)
+
+    def test_pure_oci_layout_tar_routes_to_oci_archive(self):
+        """A buildx type=oci export (index.json + oci-layout, NO manifest.json)
+        must scan through the oci-archive syft reader while keeping the same
+        index.json-driven diff_id layer proof the docker-save form gets."""
+        fx = self.fixture()
+        build_image_tar(fx.base / "probe-oci.tar", legacy_manifest=False)
+        fx.image_tar = fx.base / "probe-oci.tar"
+        proc = fx.run_inventory(env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        inv = fx.release / "delivered-inventory"
+        assets = json.loads((inv / "asset-inventory.json").read_text())
+        rec = assets["images"][0]
+        self.assertEqual(rec["syft_scheme"], "oci-archive")
+        self.assertEqual(rec["tar"], str(fx.image_tar))
+        image = rec["images"][0]
+        self.assertTrue(image["layers"], "layer proof must exist for the OCI layout")
+        self.assertTrue(all(l["diff_id_match"] for l in image["layers"]))
+        # the subject was actually scanned by syft and bound into the chain
+        subjects = json.loads((inv / "SBOM-SUBJECTS.json").read_text())
+        subject = next(s for s in subjects["subjects"] if s["subject"] == "probe-oci.tar")
+        self.assertEqual(subject["kind"], "image")
+        sbom = json.loads((inv / subject["sbom_spdx"]).read_text())
+        self.assertEqual(sbom.get("name"), "probe-oci.tar")
+        self.assertTrue(sbom.get("packages"), "syft oci-archive must catalog packages")
+
+    def test_indexless_image_tar_refused(self):
+        """Neither a docker-save nor an OCI layout: a legacy tar without
+        index.json carries no digest-mapped layer descriptors, so no layer
+        proof is possible — refused by name, never silently accepted."""
+        fx = self.fixture()
+        with tarfile.open(fx.base / "legacy.tar", "w", format=tarfile.USTAR_FORMAT) as tf:
+            info = tarfile.TarInfo("oci-layout")
+            payload = b'{"imageLayoutVersion":"1.0.0"}'
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+        proc = run_script("delivered_inventory.sh", "--release-dir", str(fx.release),
+                          "--image-tar", str(fx.base / "legacy.tar"),
+                          env_extra={"SYFT_BIN": str(self.syft)})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("no index.json", proc.stderr)
 
     def test_missing_npm_tarball_refused(self):
         fx = self.fixture()
